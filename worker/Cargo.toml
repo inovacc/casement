@@ -1,0 +1,17 @@
+[package]
+name = "casement-worker"
+version = "0.2.0"
+description = "The runtime of one Casement domain: a process with no window, started by the shell"
+authors = ["InovaCC"]
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "casement-worker"
+path = "src/main.rs"
+
+# No interface framework, no database driver, no vault: `crates/ipc/tests/architecture.rs` checks the closure.
+[dependencies]
+ipc = { path = "../crates/ipc" }
+# One crate per domain; `--domain` picks which one a process serves.
+jobs = { path = "../domains/jobs" }

@@ -1,0 +1,13 @@
+[package]
+name = "jobs-store"
+version = "0.1.0"
+description = "The statements and migrations behind the stored operations of Casement's jobs domain; linked by the shell only"
+authors = ["InovaCC"]
+edition = "2021"
+publish = false
+
+# Data access only. No domain crate, no runtime: `crates/ipc/tests/architecture.rs` checks the closure.
+[dependencies]
+jobs-contract = { path = "../../contracts/jobs" }
+rusqlite = { version = "0.41", features = ["bundled"] }
+serde_json = "1"

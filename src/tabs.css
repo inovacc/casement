@@ -1,0 +1,75 @@
+/* The tab strip: the window's only chrome, across the whole width, with the theme control at its right end. Colours, spaces and
+   radii are the `--lumi-*` tokens of the library, so light and dark follow them. */
+/* The shape is a browser's: the strip is the darker ground, each tab stands on its bottom edge with rounded top corners, and the
+   active tab has the colour of the content below it and no line under it, so the two read as one sheet. An idle tab has no body
+   of its own, only its mark, its title and a hairline between it and the next. */
+.tabs { --tab-radius: 9px; position: fixed; top: 0; left: 0; right: 0; z-index: 3; display: flex; align-items: flex-end; gap: 0; height: var(--casement-tabs); box-sizing: border-box; padding: 0 var(--lumi-space-3, 8px); background: var(--lumi-surface-panel, #e9e9ee); box-shadow: inset 0 -1px 0 var(--lumi-border, #ccc); }
+.tabs__list { display: flex; align-items: flex-end; flex: 0 1 auto; gap: 0; min-width: 0; height: 100%; padding-left: var(--tab-radius); }
+.tabs__tab { position: relative; display: flex; align-items: center; flex: 0 1 220px; min-width: 72px; height: 30px; box-sizing: border-box; padding-left: var(--lumi-space-3, 8px); border-radius: var(--tab-radius) var(--tab-radius) 0 0; color: var(--lumi-muted, #666); }
+/* The hairline between two idle tabs; none beside the active tab or a hovered one. */
+.tabs__tab:not(.tabs__tab--active)::after { content: ""; position: absolute; right: 0; top: 8px; bottom: 8px; width: 1px; background: var(--lumi-border, #ccc); }
+.tabs__tab:not(.tabs__tab--active):hover { background: var(--lumi-surface-card-hi, #ddd); }
+.tabs__tab:hover::after, .tabs__tab:has(+ .tabs__tab--active)::after, .tabs__tab:has(+ .tabs__tab:hover)::after { display: none; }
+.tabs__tab--active { z-index: 1; background: var(--lumi-surface-card, #fff); color: var(--lumi-text, #1a1a1a); box-shadow: 0 0 0 1px var(--lumi-border, #ccc); clip-path: inset(-2px -12px 0 -12px); }
+/* The active tab's feet: the two outward curves where it meets the strip's bottom edge. */
+.tabs__tab--active::before, .tabs__tab--active::after { content: ""; position: absolute; bottom: 0; width: var(--tab-radius); height: var(--tab-radius); background: radial-gradient(circle at var(--foot-x) 0, transparent calc(var(--tab-radius) - 1px), var(--lumi-border, #ccc) calc(var(--tab-radius) - 1px), var(--lumi-border, #ccc) var(--tab-radius), var(--lumi-surface-card, #fff) var(--tab-radius)); }
+.tabs__tab--active::before { --foot-x: 0; left: calc(-1 * var(--tab-radius)); }
+.tabs__tab--active::after { --foot-x: 100%; right: calc(-1 * var(--tab-radius)); }
+.tabs button { border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.tabs button:focus-visible { outline: 2px solid var(--lumi-accent, #3484f4); outline-offset: -2px; }
+/* The tab's mark, where a browser draws the site's icon: the first letter of the application or the site. */
+.tabs__mark { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; border-radius: 4px; background: var(--lumi-token-bg, #6b7280); color: var(--lumi-token-fg, #fff); font-size: 10px; font-weight: 700; line-height: 1; }
+.tabs__mark--icon { background: transparent; }
+.tabs__mark--icon img { width: 16px; height: 16px; object-fit: contain; }
+.tabs__select { flex: 1 1 auto; min-width: 0; height: 100%; padding: 0 var(--lumi-space-3, 8px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; font-size: 12px; }
+/* The tab's unread count (`unread.ts`): a small pill before the close button, in the failure colour like the taskbar's disc. */
+.tabs__badge { flex: none; min-width: 16px; height: 16px; margin-right: 2px; padding: 0 5px; box-sizing: border-box; border-radius: 8px; background: var(--lumi-err, #d92d20); color: #fff; font-size: 10px; font-weight: 700; line-height: 16px; text-align: center; }
+.tabs__close { flex: none; width: 18px; height: 18px; margin-right: var(--lumi-space-3, 8px); border-radius: 50%; font-size: 14px; line-height: 1; }
+.tabs__close:hover, .tabs__new:hover, .tabs__theme:hover { background: var(--lumi-surface-card-hi, #ddd); }
+.tabs__new, .tabs__theme { flex: none; align-self: center; width: 26px; height: 26px; border-radius: 50%; font-size: 16px; line-height: 1; }
+.tabs__new { margin-left: var(--tab-radius); }
+.tabs__spacer { flex: 1 1 auto; }
+
+/* Home: the applications as large tiles, the browser first. It fills the area under the strip, left of the panel. */
+.apps { position: fixed; top: var(--casement-tabs); left: 0; right: var(--area-right, 0px); bottom: 0; overflow: auto; box-sizing: border-box; padding: var(--lumi-space-5, 16px); background: var(--lumi-surface-card, #fff); }
+.apps[hidden] { display: none; }
+
+/* The lock panel (`lock-screen.ts`): stands in the page area of a tab whose account is locked behind the PIN, whose page has no area. */
+.lock { position: fixed; top: var(--casement-tabs); left: 0; right: var(--area-right, 0px); bottom: 0; z-index: 3; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; box-sizing: border-box; padding: 16px; background: var(--lumi-surface-card, #fff); color: var(--lumi-text, #1a1a1a); }
+.lock[hidden] { display: none; }
+.lock__title { margin: 0; font-size: 16px; font-weight: 600; }
+.lock__text, .lock__message { margin: 0; font-size: 13px; color: var(--lumi-muted, #666); }
+.lock__message { color: var(--lumi-err, #a00); }
+.lock__message[hidden] { display: none; }
+.lock__form { display: flex; gap: 8px; }
+.lock__pin { width: 160px; height: 32px; box-sizing: border-box; padding: 0 12px; border: 1px solid var(--lumi-border, #ccc); border-radius: 8px; background: var(--lumi-surface-panel, #f6f6f6); color: inherit; font: inherit; letter-spacing: 0.2em; }
+.lock__button { padding: 6px 14px; border: 1px solid transparent; border-radius: 8px; background: var(--lumi-accent, #3484f4); color: var(--lumi-on-accent, #fff); font: inherit; cursor: pointer; }
+.lock__button:disabled { opacity: 0.5; cursor: default; }
+.apps__title { margin: 0 0 var(--lumi-space-4, 12px); font-size: 14px; font-weight: 600; }
+.apps__categories { display: flex; gap: 7px; margin: 0 0 16px; overflow-x: auto; scrollbar-width: thin; }
+.apps__category { flex: none; padding: 8px 16px; border: 1px solid var(--lumi-border, #ccc) !important; border-radius: 18px; background: var(--lumi-surface-panel, #f6f6f6) !important; color: var(--lumi-muted, #666) !important; font-size: 13px !important; }
+.apps__category[aria-pressed="true"] { border-color: var(--lumi-accent, #3484f4) !important; background: var(--lumi-accent, #3484f4) !important; color: #fff !important; }
+/* The size of an application's mark on Home. 104 px was "exaggeratedly big" (operator, 2026-11-25), 26 px was then too
+   small for a page that showed every application at once; with one category at a time over the whole width (operator,
+   2026-12-04: "estíralo más para que ocupe más espacio de la pantalla"), 56 px. */
+.apps { --apps-mark: 56px; }
+.apps__grid { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(max(150px, calc((100% - 5 * 12px) / 6)), 1fr)); }
+.apps__tile { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; width: 100%; min-height: 132px; padding: 16px 8px; border: 1px solid var(--lumi-border, #e5e5e5); border-radius: 14px; background: var(--lumi-surface-panel, #f8f8f8); color: var(--lumi-text, #1a1a1a); font: inherit; cursor: pointer; }
+.apps__grid > li[hidden] { display: none; }
+.apps__tile:hover { background: var(--lumi-surface-card-hi, #eee); }
+.apps__tile:focus-visible { outline: 2px solid var(--lumi-accent, #3484f4); outline-offset: 2px; }
+.apps__mark { display: inline-flex; flex: none; align-items: center; justify-content: center; box-sizing: border-box; width: var(--apps-mark); height: var(--apps-mark); padding: 6px; border: 1px solid rgba(0,0,0,.08); border-radius: 12px; background: #fff; color: var(--lumi-token-fg, #fff); font-size: calc(var(--apps-mark) * 0.5); font-weight: 700; box-shadow: 0 1px 2px rgba(0,0,0,.12); }
+.apps__mark--x { background: #000; border-color: #000; }
+.apps__official-icon { display: block; width: 100%; height: 100%; object-fit: contain; }
+.apps__name { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 500; }
+/* An application whose signed-in session is still being brought at the start: it cannot be pressed and says so. */
+.apps__tile:disabled { cursor: progress; opacity: 0.55; }
+.apps__tile:disabled:hover { background: var(--lumi-surface-panel, #f6f6f6); }
+.apps__vault { margin: var(--lumi-space-5, 16px) 0 0; font-size: 12px; color: var(--lumi-text-muted, #6b7280); }
+.apps__words { margin-top: var(--lumi-space-3, 8px); }
+.apps__words-button { padding: 6px 12px; border: 1px solid var(--lumi-border, #ccc); border-radius: var(--lumi-radius, 8px); background: var(--lumi-surface-panel, #f6f6f6); color: var(--lumi-text, #1a1a1a); font: inherit; font-size: 12px; cursor: pointer; }
+.apps__words-button:hover { background: var(--lumi-surface-card-hi, #eee); }
+.apps__dialog { max-width: 520px; padding: var(--lumi-space-5, 16px); border: 1px solid var(--lumi-border, #ccc); border-radius: var(--lumi-radius, 8px); background: var(--lumi-surface-card, #fff); color: var(--lumi-text, #1a1a1a); font-size: 13px; }
+.apps__dialog::backdrop { background: rgba(0, 0, 0, 0.5); }
+.apps__dialog-list { columns: 3; margin: var(--lumi-space-4, 12px) 0; padding-left: 2em; }
+

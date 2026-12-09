@@ -1,0 +1,24 @@
+{
+  "format": 1,
+  "id": "linkedin-jobs",
+  "version": "0.2.2",
+  "title": "LinkedIn Jobs",
+  "description": "Reads the job postings listed on a LinkedIn jobs page that is open: title, company, place and link.",
+  "match": [
+    "https://www.linkedin.com/jobs/",
+    "https://www.linkedin.com/jobs/search/*",
+    "https://www.linkedin.com/jobs/collections/*",
+    "https://www.linkedin.com/jobs/search-results",
+    "https://www.linkedin.com/jobs/search-results/*"
+  ],
+  "permissions": { "read": ["dom"] },
+  "extractors": [
+    {
+      "name": "listing",
+      "file": "extract/listing.js",
+      "output": "jobs.listing",
+      "modules": ["lib/cards.js"],
+      "limits": { "max_runtime_ms": 4000, "max_output_bytes": 20000, "min_interval_ms": 2000 }
+    }
+  ]
+}

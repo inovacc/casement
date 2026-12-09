@@ -1,0 +1,23 @@
+{
+  "rows": [
+    { "title": "Backend Engineer", "company": "Acme Fixtures Ltd", "place": "Lisbon, Portugal", "url": "https://www.linkedin.com/jobs/view/1001/" },
+    { "title": "Data Analyst", "company": "Bolt Example Co", "place": "Austin, TX", "url": "https://www.linkedin.com/jobs/view/1002/" },
+    { "title": "Site Reliability Engineer", "company": "Cedar Sample GmbH", "place": "Remote", "url": "https://www.linkedin.com/jobs/view/1003/" },
+    { "title": "<img src=x onerror=alert(1)>", "company": "Delta Demo Inc", "place": "Porto, Portugal", "url": "https://www.linkedin.com/jobs/view/1004/" },
+    { "title": "Product Designer", "company": "Echo Mock SA", "place": "Madrid, Spain", "url": "https://www.linkedin.com/jobs/view/1005/" },
+    { "title": "QA Engineer", "company": "Foxtrot Test BV", "place": "Utrecht, Netherlands", "url": "https://www.linkedin.com/jobs/view/1006/" },
+    { "title": "Support Lead", "company": "Golf\u001bSample Works", "place": "Dublin, Ireland", "url": "https://www.linkedin.com/jobs/view/1007/" },
+    { "title": "Platform Engineer", "company": "Hotel Example LLC", "place": "Berlin, Germany", "url": "https://www.linkedin.com/jobs/view/1009/" },
+    { "title": "Cloud Engineer", "company": "India Sample Pty", "place": "Sydney, Australia", "url": "https://www.linkedin.com/jobs/view/2001/" },
+    { "title": "Security Analyst", "company": "Juliet Demo AG", "place": "Zurich, Switzerland", "url": "https://www.linkedin.com/jobs/view/2002/" },
+    { "title": "Mobile Developer", "company": "Kilo Fixture Oy", "place": "Helsinki, Finland", "url": "https://www.linkedin.com/jobs/view/2003/" },
+    { "title": "Go Engineer", "company": "Oscar Fixture SA", "place": "Brazil (Remote)", "url": "https://www.linkedin.com/jobs/view/2010/" },
+    { "title": "Staff Engineer", "company": "Papa Example Ltda", "place": "Curitiba, PR (Híbrido)", "url": "https://www.linkedin.com/jobs/view/2011/" },
+    { "title": "Rust Engineer", "company": "Quebec Sample Inc", "place": "United States", "url": "https://www.linkedin.com/jobs/view/2012/" },
+    { "title": "Data Engineer", "company": "Romeo Mock LLC", "place": "San Francisco Bay Area", "url": "https://www.linkedin.com/jobs/view/2013/" },
+    { "title": "Systems Engineer", "company": "Sierra Demo SAS", "place": "", "url": "https://www.linkedin.com/jobs/view/2014/" },
+    { "title": "Network Engineer", "company": "Tango Fixture AB", "place": "", "url": "https://www.linkedin.com/jobs/view/2015/" }
+  ],
+  "seen": 17,
+  "hidden": 4
+}

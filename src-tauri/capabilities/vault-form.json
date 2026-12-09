@@ -1,0 +1,11 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "vault-form",
+  "description": "The vault's secret form (src/vault-form.ts): it may close itself and nothing else of the core; the one command it uses, vault_form_save, refuses every other webview",
+  "windows": [
+    "vault-form"
+  ],
+  "permissions": [
+    "core:window:allow-close"
+  ]
+}

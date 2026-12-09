@@ -1,0 +1,31 @@
+/* The chrome's heights, shared with the Rust side (`TABS` and `BAR` in src-tauri/src/lib.rs): the tab strip is the window's only
+   chrome; the bar belongs to the Browser tab and sits right under the strip, left of the panel (`--area-right`, set by src/tabs.ts). */
+:root { --casement-tabs: 36px; --casement-bar: 40px; }
+html, body { margin: 0; height: 100%; }
+body { background: var(--lumi-surface-card, #fff); color: var(--lumi-text, #1a1a1a); font-family: var(--lumi-font-ui, system-ui, sans-serif); font-size: 13.5px; }
+.lumi-body { background: transparent; overflow: hidden; }
+#root { height: 100vh; }
+
+.bar { position: fixed; top: var(--casement-tabs); left: 0; right: var(--area-right, 0px); z-index: 2; display: flex; align-items: center; gap: 6px; height: var(--casement-bar); box-sizing: border-box; padding: 0 8px; border-bottom: 1px solid var(--lumi-border, #ccc); background: var(--lumi-surface-panel, #f6f6f6); }
+.bar[hidden] { display: none; }
+.bar button { width: 28px; height: 28px; border: 1px solid var(--lumi-border, #ccc); border-radius: 6px; background: var(--lumi-surface-card, #fff); color: inherit; font-size: 16px; line-height: 1; cursor: pointer; }
+.bar__form { flex: 0 1 50%; display: flex; }
+.bar__form input { flex: 1 0 0; height: 28px; box-sizing: border-box; padding: 0 10px; border: 1px solid var(--lumi-border, #ccc); border-radius: 14px; background: var(--lumi-surface-card, #fff); color: inherit; font: inherit; }
+/* The error line sits under the tab strip; in a Browser tab, under its bar as well. */
+.bar__error { z-index: 4; position: absolute; top: calc(var(--casement-tabs) + 4px); left: 8px; margin: 0; padding: 2px 8px; border-radius: 6px; background: var(--lumi-err-bg, #fde8e8); color: var(--lumi-err, #a00); }
+body[data-kind="browser"] .bar__error { top: calc(var(--casement-tabs) + var(--casement-bar) + 4px); }
+
+/* A change of the theme repaints at once; when the operating system asks for reduced motion nothing animates or fades while it does (R-13.48). */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; }
+}
+
+/* The vault form, a card at the end of Lumi's message list (src/vault-login.tsx), apart from the composer (spec/10 R-10.57). */
+.vault-login { display: flex; flex-direction: column; gap: var(--lumi-space-2-5); }
+.vault-login__title { font-weight: 600; }
+.vault-login__note, .vault-login__info { font-size: 12px; line-height: 16px; color: var(--lumi-muted); }
+.vault-login label { display: flex; flex-direction: column; gap: var(--lumi-space-2); font-size: 12px; color: var(--lumi-muted); }
+.vault-login .lumi-textarea { min-height: 0; field-sizing: fixed; color: var(--lumi-text); }
+.vault-login__buttons { display: flex; justify-content: flex-end; gap: var(--lumi-space-2); }
+/* The card of /action (src/action-picker.tsx): one row per source, its reason under it. */
+.action-pick__row { flex-direction: column; gap: 2px; color: var(--lumi-text) !important; }

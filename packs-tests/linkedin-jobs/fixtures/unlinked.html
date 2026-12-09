@@ -1,0 +1,34 @@
+<!-- A hand-made page for the probe of R-17a: it lists cards and holds no rendered link of either posting form
+     (no /jobs/view/<digits>, and the key currentJobId holds more than digits).
+     It is a fixture written for this test, not LinkedIn's markup. -->
+<header>
+  <a href="https://www.linkedin.com/feed/">Home</a>
+  <a href="https://www.linkedin.com/in/Some-Person-Example-1234567/">A person</a>
+  <a href="https://www.linkedin.com/company/acme-fixtures-with-a-very-long-slug-indeed/about/">A company</a>
+  <a href="https://example.test/Jobs/View/42?q=secret%20words">Elsewhere</a>
+  <a href="https://[broken">Broken</a>
+  <a>No address</a>
+</header>
+<main>
+  <h1>Jobs for the fixture</h1>
+  <ul>
+    <li data-occludable-job-id="1001" data-JOB-Posting="fixture text that must not leave">
+      <a href="https://www.linkedin.com/jobs/collections/recommended/?currentJobId=card-1001&amp;refId=private-words">Backend Engineer</a>
+      <span>Acme Fixtures Ltd</span>
+    </li>
+    <li data-occludable-job-id="1002">
+      <a href="https://www.linkedin.com/jobs/collections/recommended/?currentJobId=card-1002">Data Analyst</a>
+      <div role="button" data-job-id="1002">Save</div>
+    </li>
+    <li>
+      <a href="https://www.linkedin.com/jobs/search-results/?keywords=private%20words">Show all</a>
+      <a href="https://www.linkedin.com/jobs/tracker/saved/9988/">Tracker</a>
+      <a href="https://www.linkedin.com/jobs/">Jobs</a>
+      <button>Dismiss</button>
+    </li>
+    <li style="display: none">
+      <a href="https://www.linkedin.com/jobs/view/1003/">Site Reliability Engineer, not rendered</a>
+    </li>
+  </ul>
+  <iframe title="an embedded frame"></iframe>
+</main>

@@ -1,0 +1,34 @@
+{
+  "url": "https://www.linkedin.com/messaging/thread/new/",
+  "state": "ok",
+  "items": [
+    {
+      "rank": 1,
+      "participants": "Ana Exemplo",
+      "unread": true,
+      "time": "Oct 15",
+      "snippet": "Ana: Oi, tudo bem? Podemos conversar amanhã?",
+      "unread_count": 1
+    },
+    {
+      "rank": 2,
+      "participants": "Bruno Teste and Carla Modelo",
+      "unread": false,
+      "time": "Oct 9",
+      "snippet": "You: Combinado, obrigado."
+    },
+    {
+      "rank": 3,
+      "participants": "Recrutadora Ficticia",
+      "unread": true,
+      "time": "Sep 21",
+      "snippet": "Vaga de engenharia em Sao Paulo",
+      "label": "InMail"
+    }
+  ],
+  "unread_total": 2,
+  "more_available": true,
+  "conversation_open": false,
+  "truncated": false,
+  "rows_not_drawn": 1
+}

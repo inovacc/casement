@@ -1,0 +1,12 @@
+[package]
+name = "broker"
+version = "0.1.0"
+description = "Casement's persistence broker: the only opener of a domain's database file; linked by the shell only"
+authors = ["InovaCC"]
+edition = "2021"
+publish = false
+
+# It knows no domain: the shell hands it each store crate's migrations and operations.
+[dependencies]
+ipc = { path = "../ipc" }
+rusqlite = { version = "0.41", features = ["bundled"] }

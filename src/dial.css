@@ -1,0 +1,57 @@
+/* The Browser application's start page, drawn by the main webview below the tab strip and the bar and left of the panel
+   (`--dial-right` is the width the panel covers, set by src/dial.ts). Colours are the `--lumi-*` tokens of the library, so light
+   and dark follow them. */
+.dial { position: fixed; top: calc(var(--casement-tabs) + var(--casement-bar)); left: 0; right: var(--dial-right, 0px); bottom: 0; overflow: auto; box-sizing: border-box; padding: 16px; background: var(--lumi-surface-card, #fff); }
+.dial[hidden] { display: none; }
+.dial__column { max-width: 1500px; margin: 0 auto; --dial-chrome: 210px; }
+.dial button, .dial select, .dial input { font: inherit; font-size: 12.5px; color: var(--lumi-text, #1a1a1a); }
+.dial button { padding: 6px 12px; border: 1px solid transparent; border-radius: 8px; background: var(--lumi-surface-panel, #f6f6f6); cursor: pointer; }
+.dial button:hover:not(:disabled) { background: var(--lumi-surface-card-hi, #eee); }
+.dial button:disabled { opacity: 0.4; cursor: default; }
+.dial button:focus-visible, .dial input:focus-visible, .dial select:focus-visible { outline: 2px solid var(--lumi-accent, #3484f4); outline-offset: 1px; }
+.dial .dial__accent { background: var(--lumi-accent, #3484f4); color: var(--lumi-on-accent, #fff); }
+.dial .dial__accent:hover:not(:disabled) { background: var(--lumi-accent, #3484f4); filter: brightness(1.1); }
+.dial input[type="text"], .dial select { height: 32px; box-sizing: border-box; min-width: 0; padding: 0 12px; border: 1px solid var(--lumi-border, #ccc); border-radius: 8px; background: var(--lumi-surface-panel, #f6f6f6); }
+.dial input[type="text"]:focus { border-color: var(--lumi-accent, #3484f4); }
+
+.dial__search { display: flex; gap: 8px; max-width: 640px; margin: 8px auto 12px; }
+.dial__search input { flex: 1 1 auto; height: 40px; padding: 0 18px; border-radius: 20px; font-size: 14px; }
+.dial__search select { height: 40px; border-radius: 20px; }
+.dial__search button { padding: 0 18px; border-radius: 20px; }
+.dial__top { display: flex; justify-content: center; gap: 8px; margin-bottom: 12px; }
+.dial__note { margin: 0 0 10px; padding: 8px 12px; border-radius: 8px; background: var(--lumi-info-bg, #eef4ff); color: var(--lumi-muted, #666); font-size: 12.5px; }
+
+.dial__form { display: flex; flex-direction: column; gap: 10px; max-width: 520px; margin: 0 auto 16px; padding: 14px; border-radius: 10px; background: var(--lumi-surface-panel, #f6f6f6); border: 1px solid var(--lumi-border, #ccc); }
+.dial__form h2 { margin: 0; font-size: 14px; font-weight: 600; }
+.dial__form label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--lumi-muted, #666); }
+.dial__form input[type="text"] { background: var(--lumi-surface-card, #fff); }
+.dial__actions { display: flex; justify-content: flex-end; gap: 8px; }
+
+/* N by N equal cells of 16:10; the grid is as wide as the area allows without being taller than it. */
+.dial__grid { list-style: none; margin: 0 auto; padding: 0; display: grid; gap: 12px; aspect-ratio: 16 / 10; width: min(100%, calc((100vh - var(--dial-chrome)) * 1.6)); grid-template-columns: repeat(var(--dial-grid, 4), minmax(0, 1fr)); grid-template-rows: repeat(var(--dial-grid, 4), minmax(0, 1fr)); }
+.dial__cell { position: relative; min-width: 0; min-height: 0; border-radius: 10px; }
+.dial__cell--over { outline: 2px dashed var(--lumi-accent, #3484f4); outline-offset: 3px; }
+.dial__cell--empty { display: flex; align-items: center; justify-content: center; padding: 8px; box-sizing: border-box; border: 2px dashed var(--lumi-border, #ccc); }
+.dial__hint { text-align: center; font-size: 12.5px; line-height: 1.35; color: var(--lumi-muted, #666); }
+.dial .dial__open { display: flex; flex-direction: column; width: 100%; height: 100%; padding: 0; overflow: hidden; border-radius: 10px; background: var(--lumi-surface-panel, #f6f6f6); border: 1px solid var(--lumi-border, #ccc); text-align: left; }
+.dial__shot { position: relative; display: block; flex: 1 1 auto; min-height: 0; overflow: hidden; background: var(--lumi-neutral-bg, #e8e8e8); }
+.dial__letter { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 40px; font-weight: 700; color: var(--lumi-muted, #666); }
+.dial__label { display: flex; flex: none; align-items: center; gap: 8px; min-width: 0; padding: 6px 10px; }
+.dial__badge { flex: none; width: 16px; height: 16px; border-radius: 4px; display: inline-flex; align-items: center; justify-content: center; background: var(--lumi-token-bg, #6b7280); color: var(--lumi-token-fg, #fff); font-size: 10px; font-weight: 700; }
+.dial__title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }
+
+/* The actions of a tile appear on hover and on focus inside it, so the keyboard reaches them. */
+.dial__actions { position: absolute; top: 6px; right: 6px; display: flex; gap: 4px; opacity: 0; pointer-events: none; }
+.dial__cell:hover .dial__actions, .dial__cell:focus-within .dial__actions { opacity: 1; pointer-events: auto; }
+.dial .dial__cell .dial__actions button { min-width: 26px; height: 26px; padding: 0 6px; border-radius: 6px; line-height: 1; background: var(--lumi-surface-card, #fff); border-color: var(--lumi-border, #ccc); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25); }
+.dial .dial__cell .dial__actions .dial__danger { background: var(--lumi-err, #d93025); border-color: var(--lumi-err, #d93025); color: var(--lumi-surface-card, #fff); }
+
+.dial__pager { display: flex; justify-content: center; align-items: center; gap: 6px; margin-top: 12px; }
+.dial .dial__pager button { min-width: 30px; height: 30px; padding: 0 6px; border-radius: 50%; }
+.dial .dial__pager .dial__dot { min-width: 24px; font-size: 9px; color: var(--lumi-muted, #666); }
+.dial .dial__pager .dial__dot--on { color: var(--lumi-accent-text, #2f5ca0); }
+
+@media (prefers-reduced-motion: no-preference) {
+  .dial__open { transition: transform 0.12s ease; }
+  .dial__open:hover { transform: translateY(-2px); }
+}

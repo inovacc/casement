@@ -1,0 +1,490 @@
+[
+  {
+    "id": "linkedin-jobs",
+    "name": "LinkedIn Jobs",
+    "group": "board",
+    "url": "https://www.linkedin.com/jobs/",
+    "ats": "own",
+    "evidence": "Casement's Job Search application (apps.rs, id jobs)",
+    "manual": true,
+    "app": "linkedin"
+  },
+  {
+    "id": "indeed",
+    "name": "Indeed Brasil",
+    "group": "board",
+    "url": "https://br.indeed.com/",
+    "ats": "own",
+    "evidence": "opened in Casement through casement --lumi on 2026-12-03; address from the job-board list of an earlier application",
+    "manual": true,
+    "app": "indeed",
+    "lang": "pt",
+    "search": "https://br.indeed.com/jobs?q={q}"
+  },
+  {
+    "id": "glassdoor",
+    "name": "Glassdoor Brasil",
+    "group": "board",
+    "url": "https://www.glassdoor.com.br/",
+    "ats": "own",
+    "evidence": "opened in Casement through casement --lumi on 2026-12-03; address from the job-board list of an earlier application",
+    "app": "glassdoor"
+  },
+  {
+    "id": "catho",
+    "name": "Catho",
+    "group": "board",
+    "url": "https://www.catho.com.br/",
+    "ats": "own",
+    "evidence": "opened in Casement through casement --lumi on 2026-12-03; address from the job-board list of an earlier application; search and posting rule read in the live page 2026-12-03 with /sources try: 19 postings at /vagas/desenvolvedor/, links /vagas/<slug>/<id> with no trailing slash",
+    "app": "catho",
+    "search": "https://www.catho.com.br/vagas/{slug}/",
+    "lang": "pt",
+    "posting": "^www\\.catho\\.com\\.br/vagas/[a-z0-9-]+/\\d+/?$"
+  },
+  {
+    "id": "gupy",
+    "name": "Gupy",
+    "group": "board",
+    "url": "https://portal.gupy.io/",
+    "ats": "gupy",
+    "evidence": "opened in Casement through casement --lumi on 2026-12-03; address from the job-board list of an earlier application",
+    "app": "gupy",
+    "search": "https://portal.gupy.io/job-search/term={q}",
+    "lang": "pt",
+    "posting": "^[a-z0-9-]+\\.gupy\\.io/job/[A-Za-z0-9_=-]+",
+    "data": {
+      "selector": "script#__NEXT_DATA__",
+      "path": "props.pageProps.initialJobList.data",
+      "title": "name",
+      "url": "jobUrl",
+      "company": "careerPageName"
+    }
+  },
+  {
+    "id": "infojobs",
+    "name": "InfoJobs Brasil",
+    "group": "board",
+    "url": "https://www.infojobs.com.br/",
+    "ats": "own",
+    "evidence": "opened in Casement through casement --lumi on 2026-12-03; address from the job-board list of an earlier application; search and posting rule read in the live page 2026-12-03 with /sources try: 20 postings at empregos.aspx?palabra=desenvolvedor",
+    "app": "infojobs",
+    "search": "https://www.infojobs.com.br/empregos.aspx?palabra={q}",
+    "lang": "pt",
+    "posting": "^www\\.infojobs\\.com\\.br/vaga-de-[a-z0-9-]+__\\d+\\.aspx$"
+  },
+  {
+    "id": "vagas",
+    "name": "Vagas.com",
+    "group": "board",
+    "url": "https://www.vagas.com.br/",
+    "ats": "own",
+    "evidence": "opened in Casement through casement --lumi on 2026-12-03; address from the job-board list of an earlier application",
+    "app": "vagas",
+    "search": "https://www.vagas.com.br/vagas-de-{slug}",
+    "lang": "pt",
+    "posting": "^www\\.vagas\\.com\\.br/vagas/v\\d+/"
+  },
+  {
+    "id": "bumeran",
+    "name": "Bumeran",
+    "group": "board",
+    "url": "https://www.bumeran.com.ar/",
+    "ats": "own",
+    "evidence": "opened in Casement through casement --lumi on 2026-12-03; address from the job-board list of an earlier application",
+    "app": "bumeran"
+  },
+  {
+    "id": "remoteok",
+    "name": "RemoteOK",
+    "group": "tech",
+    "url": "https://remoteok.com/",
+    "ats": "own",
+    "evidence": "opened in Casement through casement --lumi on 2026-12-03; address from the job-board list of an earlier application",
+    "app": "remoteok",
+    "search": "https://remoteok.com/?search={q}",
+    "lang": "en",
+    "posting": "^remoteok\\.com/remote-jobs/[^/]+-\\d+/?$"
+  },
+  {
+    "id": "weworkremotely",
+    "name": "We Work Remotely",
+    "group": "tech",
+    "url": "https://weworkremotely.com/",
+    "ats": "own",
+    "evidence": "opened in Casement through casement --lumi on 2026-12-03; address from the job-board list of an earlier application",
+    "app": "weworkremotely",
+    "search": "https://weworkremotely.com/remote-jobs/search?term={q}",
+    "lang": "en",
+    "posting": "^weworkremotely\\.com/remote-jobs/(?!search|find-your-plan|new)[^/]+/?$"
+  },
+  {
+    "id": "github-vagas",
+    "name": "GitHub backend-br/vagas",
+    "group": "tech",
+    "url": "https://github.com/backend-br/vagas/issues",
+    "ats": "own",
+    "evidence": "opened in Casement through casement --lumi on 2026-12-03; address from the job-board list of an earlier application",
+    "app": "github-vagas"
+  },
+  {
+    "id": "greenhouse",
+    "name": "Greenhouse boards",
+    "group": "board",
+    "url": "https://job-boards.greenhouse.io/",
+    "ats": "greenhouse",
+    "evidence": "opened in Casement through casement --lumi on 2026-12-03; address from the job-board list of an earlier application; the start address went to www.greenhouse.com"
+  },
+  {
+    "id": "lever",
+    "name": "Lever boards",
+    "group": "board",
+    "url": "https://jobs.lever.co/",
+    "ats": "lever",
+    "evidence": "opened in Casement through casement --lumi on 2026-12-03; address from the job-board list of an earlier application; the start address went to www.lever.co"
+  },
+  {
+    "id": "itau-carreiras",
+    "name": "Itaú carreiras",
+    "group": "bank",
+    "url": "https://carreiras.itau.com.br/",
+    "ats": "unknown",
+    "evidence": "host carreiras.itau.com.br listed in the sitemap read in the map of 2026-12-02"
+  },
+  {
+    "id": "empregos-com-br",
+    "name": "Empregos.com.br",
+    "group": "board",
+    "url": "https://www.empregos.com.br/vagas",
+    "ats": "own",
+    "evidence": "web research 2026-12-03, confirmed: https://www.empregos.com.br/; 'Busca de Vagas' link read from fetched home page."
+  },
+  {
+    "id": "bne",
+    "name": "BNE - Banco Nacional de Empregos",
+    "group": "board",
+    "url": "https://www.bne.com.br/vagas-de-emprego",
+    "ats": "own",
+    "evidence": "web research 2026-12-03, confirmed: https://www.bne.com.br/; Link read from fetched home page."
+  },
+  {
+    "id": "trabalha-brasil",
+    "name": "Trabalha Brasil",
+    "group": "board",
+    "url": "https://www.trabalhabrasil.com.br/vagas-de-emprego",
+    "ats": "own",
+    "evidence": "web research 2026-12-03, confirmed: https://www.trabalhabrasil.com.br/; 'Buscar vagas' link read from fetched home page."
+  },
+  {
+    "id": "emprega-brasil",
+    "name": "Emprega Brasil (MTE/SINE)",
+    "group": "public",
+    "url": "https://empregabrasil.mte.gov.br/",
+    "ats": "own",
+    "evidence": "web research 2026-12-03, not confirmed: https://empregabrasil.mte.gov.br/; Fetch failed with SSL handshake error; address not verified."
+  },
+  {
+    "id": "jooble-br",
+    "name": "Jooble Brasil",
+    "group": "board",
+    "url": "https://br.jooble.org/",
+    "ats": "own",
+    "evidence": "web research 2026-12-03, confirmed: https://br.jooble.org/; Home fetched; listings under /vagas-de-emprego/<city>."
+  },
+  {
+    "id": "jobrapido-br",
+    "name": "Jobrapido Brasil",
+    "group": "board",
+    "url": "https://br.jobrapido.com/",
+    "ats": "own",
+    "evidence": "web research 2026-12-03, not confirmed: https://br.jobrapido.com/?w=&l=Brasil; www.jobrapido.com 302-redirects here; second fetch 403."
+  },
+  {
+    "id": "programathor",
+    "name": "ProgramaThor",
+    "group": "tech",
+    "url": "https://programathor.com.br/jobs",
+    "ats": "own",
+    "evidence": "web research 2026-12-03, confirmed: https://programathor.com.br/jobs; Fetched: list of developer vacancies with filters."
+  },
+  {
+    "id": "geekhunter",
+    "name": "GeekHunter",
+    "group": "tech",
+    "url": "https://www.geekhunter.com/pt/vagas",
+    "ats": "own",
+    "evidence": "web research 2026-12-03, confirmed: https://www.geekhunter.com/pt/vagas; geekhunter.com.br/vagas 301-redirects here; fetched, 516 vagas."
+  },
+  {
+    "id": "revelo",
+    "name": "Revelo",
+    "group": "tech",
+    "url": "https://www.revelo.com/work",
+    "ats": "own",
+    "evidence": "web research 2026-12-03, not confirmed: https://www.revelo.com.br/; revelo.com.br 301-redirects to this; redirect target not fetched, may be a company-side page."
+  },
+  {
+    "id": "remotar",
+    "name": "Remotar",
+    "group": "tech",
+    "url": "https://remotar.com.br/",
+    "ats": "own",
+    "evidence": "web research 2026-12-03, confirmed: https://remotar.com.br/; Home fetched (remote jobs); vacancies tab link not exposed."
+  },
+  {
+    "id": "trampos-co",
+    "name": "Trampos.co",
+    "group": "board",
+    "url": "https://trampos.co/oportunidades",
+    "ats": "own",
+    "evidence": "web research 2026-12-03, confirmed: https://trampos.co/oportunidades; Page fetched, title confirms; listings not visible in fetched text (probably JS-rendered)."
+  },
+  {
+    "id": "99jobs",
+    "name": "99jobs",
+    "group": "board",
+    "url": "https://www.99jobs.com/",
+    "ats": "own",
+    "evidence": "web research 2026-12-03, confirmed: https://www.99jobs.com/; Fetched; job links of form https://99jobs.com/<company>/jobs/<id>-<slug>."
+  },
+  {
+    "id": "solides-vagas",
+    "name": "Solides Vagas",
+    "group": "board",
+    "url": "https://vagas.solides.com.br/",
+    "ats": "solides",
+    "evidence": "web research 2026-12-03, confirmed: https://vagas.solides.com.br/; Fetched: job board home with search and region/state lists."
+  },
+  {
+    "id": "workana",
+    "name": "Workana (freelance projects)",
+    "group": "board",
+    "url": "https://www.workana.com/jobs?language=pt",
+    "ats": "own",
+    "evidence": "web research 2026-12-03, not confirmed: https://www.workana.com/jobs?language=pt; Fetch 403; freelance projects, not vagas."
+  },
+  {
+    "id": "pandape",
+    "name": "Pandape",
+    "group": "board",
+    "url": "https://www.pandape.com/br/",
+    "ats": "pandape",
+    "evidence": "web research 2026-12-03, confirmed: https://www.pandape.com/br/; This is an employer-side ATS; no candidate vacancies page. Not a vacancy source; low score expected. pandape.com.br 302-redirects here."
+  },
+  {
+    "id": "github-frontendbr",
+    "name": "frontendbr/vagas (GitHub issues)",
+    "group": "tech",
+    "url": "https://github.com/frontendbr/vagas",
+    "ats": "own",
+    "evidence": "web research 2026-12-03, confirmed: https://github.com/frontendbr/vagas; Jobs posted as issues; issues list at /issues."
+  },
+  {
+    "id": "itau-gupy",
+    "name": "Itau Unibanco - Vem pra Itau (Gupy)",
+    "group": "bank",
+    "url": "https://vemproitau.gupy.io/",
+    "ats": "gupy",
+    "evidence": "web research 2026-12-03, confirmed: https://vemproitau.gupy.io/; Fetched: Itau job board, 77 positions, 'Powered by Gupy'. Read in Casement 2026-12-03: /sources shape script#__NEXT_DATA__ :: props.pageProps.jobs is a list of 82 rows (id, title, type, department, workplace, quickApply); the page's links are vemproitau.gupy.io/jobs/<number>, 10 drawn; ?jobName=analista changed neither",
+    "lang": "pt",
+    "posting": "^vemproitau\\.gupy\\.io/jobs/\\d+$",
+    "data": {
+      "selector": "script#__NEXT_DATA__",
+      "path": "props.pageProps.jobs",
+      "title": "title",
+      "link": "/jobs/{id}",
+      "employer": "Itaú Unibanco"
+    }
+  },
+  {
+    "id": "bradesco-trabalhe-conosco",
+    "name": "Bradesco - Trabalhe Conosco",
+    "group": "bank",
+    "url": "https://banco.bradesco/trabalheconosco/",
+    "ats": "unknown",
+    "evidence": "web research 2026-12-03, confirmed: https://banco.bradesco/trabalheconosco/; Shown in search results; direct fetch of /carreiras/ returned 403. Press mentions bradesco.csod.com portal (Cornerstone), unverified."
+  },
+  {
+    "id": "bradesco-carreiras",
+    "name": "Bradesco - Carreiras",
+    "group": "bank",
+    "url": "https://banco.bradesco/carreiras/",
+    "ats": "unknown",
+    "evidence": "web research 2026-12-03, confirmed: https://banco.bradesco/carreiras/; Shown in search results; fetch 403."
+  },
+  {
+    "id": "santander-carreiras",
+    "name": "Santander Brasil - Carreiras",
+    "employer": "Santander",
+    "group": "bank",
+    "url": "https://www.santander.com.br/institucional/trabalhe-conosco/carreiras",
+    "ats": "workday",
+    "evidence": "web research 2026-12-03, confirmed: https://www.santander.com.br/institucional/trabalhe-conosco/carreiras; Shown in search results; fetch 403. Workday attribution is from older news, unverified. Read in Casement 2026-12-04: the careers page's one vacancy link ('Acesse nossas vagas') goes to https://santander.wd3.myworkdayjobs.com/pt-BR/SantanderCareers, a Workday board of every country (Wien, CDMX, Lisboa, RIO-DE-JANEIRO), 20 job links per page; ?q=analista%20dados listed 20 'Analista …' titles, some without 'dados', so its search reads more than the title. Its country filter is not read yet",
+    "lang": "pt",
+    "search": "https://santander.wd3.myworkdayjobs.com/pt-BR/SantanderCareers?q={q}",
+    "posting": "^santander\\.wd3\\.myworkdayjobs\\.com/(pt-BR/)?SantanderCareers/job/",
+    "every_word": true
+  },
+  {
+    "id": "caixa",
+    "name": "Caixa Economica Federal - Trabalhe na Caixa",
+    "group": "bank",
+    "url": "https://www.caixa.gov.br/sobre-a-caixa/trabalhe-na-caixa/Paginas/default.aspx",
+    "ats": "own",
+    "evidence": "web research 2026-12-03, confirmed: https://www.caixa.gov.br/sobre-a-caixa/trabalhe-na-caixa/Paginas/default.aspx; Shown in search results; fetch failed (too many redirects). Hiring by concurso; internships via CIEE."
+  },
+  {
+    "id": "nubank-greenhouse",
+    "name": "Nubank (Greenhouse board)",
+    "employer": "Nubank",
+    "group": "bank",
+    "url": "https://job-boards.greenhouse.io/nubank",
+    "ats": "greenhouse",
+    "evidence": "web research 2026-12-03, confirmed: https://job-boards.greenhouse.io/nubank; Fetched; showed 'no current openings' at fetch time. Opened in Casement 2026-12-04: still 'There are no current openings.' (page capture 2026-12-04), 0 vacancy links; not searched, Nubank's vacancies are elsewhere (nubank-careers)"
+  },
+  {
+    "id": "nubank-careers",
+    "name": "Nubank - careers Brazil",
+    "group": "bank",
+    "url": "https://international.nubank.com.br/careers/brazil",
+    "ats": "greenhouse",
+    "evidence": "web research 2026-12-03, confirmed: https://international.nubank.com.br/careers/brazil; Shown in search results; nubank.com.br/carreiras 301-redirects to international.nubank.com.br/pt-br/carreiras/."
+  },
+  {
+    "id": "inter",
+    "name": "Banco Inter - Carreiras",
+    "group": "bank",
+    "url": "https://inter.co/carreiras",
+    "ats": "unknown",
+    "evidence": "web research 2026-12-03, confirmed: https://carreiras.inter.co/; carreiras.inter.co fetched; page links to inter.co/carreiras for jobs (link text read from page)."
+  },
+  {
+    "id": "btg",
+    "name": "BTG Pactual - Carreiras",
+    "group": "bank",
+    "url": "https://www.btgpactual.com/carreiras",
+    "ats": "unknown",
+    "evidence": "web research 2026-12-03, not confirmed: https://www.btgpactual.com/carreiras; Fetch returned BTG home content, not a careers page; address not verified."
+  },
+  {
+    "id": "c6-greenhouse",
+    "name": "C6 Bank (Greenhouse board)",
+    "employer": "C6 Bank",
+    "group": "bank",
+    "url": "https://job-boards.greenhouse.io/c6bank",
+    "ats": "greenhouse",
+    "evidence": "web research 2026-12-03, not confirmed: https://job-boards.greenhouse.io/c6bank/jobs/4087343005; Job page under /c6bank seen in search; board root not fetched. c6bank.com.br/carreiras fetch 403. Confirmed in Casement 2026-12-03: the tab stayed at https://job-boards.greenhouse.io/c6bank; /sources try ^job-boards\\.greenhouse\\.io/c6bank/jobs/\\d+$ read 30 postings with their titles; ?keyword=dados changed the list (Analytics Engineer | Dados in, Analista de Compliance out) but kept titles without the word, so its search reads more than the title",
+    "lang": "pt",
+    "search": "https://job-boards.greenhouse.io/c6bank?keyword={q}",
+    "posting": "^job-boards\\.greenhouse\\.io/c6bank/jobs/\\d+$",
+    "every_word": true
+  },
+  {
+    "id": "sicoob",
+    "name": "Sicoob - Trabalhe Conosco",
+    "group": "bank",
+    "url": "https://www.sicoob.com.br/pt/web/sicoob/trabalhe-conosco",
+    "ats": "unknown",
+    "evidence": "web research 2026-12-03, confirmed: https://www.sicoob.com.br/pt/web/sicoob/trabalhe-conosco; Shown in search results; redirects to Empregare platform per regional pages; each cooperative has its own page."
+  },
+  {
+    "id": "sicredi-gupy",
+    "name": "Sicredi (Gupy)",
+    "group": "bank",
+    "url": "https://sicredi.gupy.io/",
+    "ats": "gupy",
+    "evidence": "web research 2026-12-03, confirmed: https://sicredi.gupy.io/; Fetched: 801 open positions. Also techsicredi.gupy.io for IT (from search, unfetched). Read in Casement 2026-12-03: /sources shape script#__NEXT_DATA__ :: props.pageProps.jobs is a list of 828 rows (id, title, type, department, workplace, quickApply); the page's links are sicredi.gupy.io/jobs/<number>, 10 drawn",
+    "lang": "pt",
+    "posting": "^sicredi\\.gupy\\.io/jobs/\\d+$",
+    "data": {
+      "selector": "script#__NEXT_DATA__",
+      "path": "props.pageProps.jobs",
+      "title": "title",
+      "link": "/jobs/{id}",
+      "employer": "Sicredi"
+    }
+  },
+  {
+    "id": "sicredi-carreiras",
+    "name": "Sicredi - Carreiras",
+    "group": "bank",
+    "url": "https://www.sicredi.com.br/site/carreiras/",
+    "ats": "gupy",
+    "evidence": "web research 2026-12-03, confirmed: https://www.sicredi.com.br/site/carreiras/; Shown in search results."
+  },
+  {
+    "id": "pagbank-gupy",
+    "name": "PagBank/PagSeguro (Gupy)",
+    "group": "bank",
+    "url": "https://pagseguro.gupy.io/",
+    "ats": "gupy",
+    "evidence": "web research 2026-12-03, not confirmed: https://clickpetroleoegas.com.br/pagbank-em-um-dos-maiores-bancos-digitais-do-brasil-busca-mais-de-400-profissionais-para-vagas-de-emprego-em-diversas-areas-e-niveis-de-escolaridade-fcmo87/; Address from search summary only (snippet also had a garbled variant gupy.pagseguro.io); not fetched. Confirmed in Casement 2026-12-03: the tab stayed at https://pagseguro.gupy.io/; /sources shape script#__NEXT_DATA__ :: props.pageProps.jobs is a list of 901 rows (id, title, type, department, workplace, quickApply); the page's links are pagseguro.gupy.io/jobs/<number>, 10 drawn",
+    "lang": "pt",
+    "posting": "^pagseguro\\.gupy\\.io/jobs/\\d+$",
+    "data": {
+      "selector": "script#__NEXT_DATA__",
+      "path": "props.pageProps.jobs",
+      "title": "title",
+      "link": "/jobs/{id}",
+      "employer": "PagBank"
+    }
+  },
+  {
+    "id": "xp-greenhouse",
+    "name": "XP Inc (Greenhouse board)",
+    "employer": "XP Inc",
+    "group": "bank",
+    "url": "https://job-boards.greenhouse.io/xpinc",
+    "ats": "greenhouse",
+    "evidence": "web research 2026-12-03, not confirmed: https://job-boards.greenhouse.io/xpinc?error=true; Board path seen in search; official page xpinc.com/carreiras mentioned in a posting, not fetched. Confirmed in Casement 2026-12-04: the tab stayed at https://job-boards.greenhouse.io/xpinc, 30 vacancy links with titles; ?keyword=analista%20dados listed 7, among them titles without 'dados' ('Analista Fiscal Senior'), so its search reads more than the title",
+    "lang": "pt",
+    "search": "https://job-boards.greenhouse.io/xpinc?keyword={q}",
+    "posting": "^job-boards\\.greenhouse\\.io/xpinc/jobs/\\d+$",
+    "every_word": true
+  },
+  {
+    "id": "b3-vagas",
+    "name": "B3 - Vagas",
+    "employer": "B3",
+    "group": "exchange",
+    "url": "https://vagas.b3.com.br/",
+    "ats": "successfactors",
+    "evidence": "web research 2026-12-03, confirmed: https://vagas.b3.com.br/; Fetched; SuccessFactors inferred from asset hosts and /go/todas-vagas/ path. Read in Casement 2026-12-04: scripts from hcm19.sapsf.com; 'Ver todas as vagas' goes to /go/todas-vagas/4559419/, 10 vacancy links at vagas.b3.com.br/job/<place-title>/<number>/ with titles; /search/?q=analista listed 10, every title an 'Analista …'; /search/?q=dados listed 'Analista de Riscos Corporativos' and 'Product Owner Sênior', so the search reads more than the title (every_word). /sources try @b3-vagas: 10 rows, company B3",
+    "lang": "pt",
+    "search": "https://vagas.b3.com.br/search/?q={q}",
+    "posting": "^vagas\\.b3\\.com\\.br/job/",
+    "every_word": true
+  },
+  {
+    "id": "b3-trabalhe",
+    "name": "B3 - Trabalhe na B3",
+    "group": "exchange",
+    "url": "https://b3.com.br/pt_br/b3/institucional/trabalhe-na-b3/",
+    "ats": "own",
+    "evidence": "web research 2026-12-03, confirmed: https://b3.com.br/pt_br/b3/institucional/trabalhe-na-b3/; Shown in search results; institutional page."
+  },
+  {
+    "id": "pci-concursos",
+    "name": "PCI Concursos",
+    "group": "public",
+    "url": "https://www.pciconcursos.com.br/concursos/",
+    "ats": "own",
+    "evidence": "web research 2026-12-03, confirmed: https://www.pciconcursos.com.br/concursos/; Fetched: aggregator of open concursos (41,664 vagas); not official but main listing."
+  },
+  {
+    "id": "gov-concursos",
+    "name": "gov.br - consultar concursos",
+    "group": "public",
+    "url": "https://www.gov.br/pt-br/servicos/consultar-concursos-publicos",
+    "ats": "own",
+    "evidence": "web research 2026-12-03, not confirmed: https://www.gov.br/pt-br/servicos/consultar-concursos-publicos; Fetch returned 404; address invalid or moved."
+  },
+  {
+    "id": "bcb-concursos",
+    "name": "Banco Central do Brasil - concursos",
+    "group": "public",
+    "url": "https://www.bcb.gov.br/acessoinformacao/concursos",
+    "ats": "own",
+    "evidence": "web research 2026-12-03, not confirmed: https://www.bcb.gov.br/acessoinformacao/concursos; Fetch returned only the generic title; address not verified as a concursos page."
+  }
+]

@@ -1,0 +1,12 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "The bar's webview and the panel's webview only, never the whole window (R-10.4: commands go to the webview that draws the panel); the page's webview matches no entry, so the web page reaches no command",
+  "webviews": [
+    "main",
+    "lumi"
+  ],
+  "permissions": [
+    "core:default"
+  ]
+}

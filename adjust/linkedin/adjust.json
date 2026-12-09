@@ -1,0 +1,19 @@
+{
+  "global": "__casementAdjust",
+  "adjustments": [
+    {
+      "name": "payment_banner",
+      "setting": "hide_payment_banner",
+      "selectors": [],
+      "by_role": ["[role=\"alert\"]", "[aria-live]"],
+      "by_attr": ["[class*=\"global-alert\"]", "[data-view-name*=\"alert\"]"],
+      "phrases": [
+        "there was a problem processing your payment. please update your payment method(s).",
+        "ocorreu um problema ao processar seu pagamento. atualize sua(s) forma(s) de pagamento.",
+        "hubo un problema al procesar tu pago. actualiza tu(s) método(s) de pago."
+      ],
+      "slack": 40,
+      "levels": 8
+    }
+  ]
+}

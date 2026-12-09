@@ -1,0 +1,18 @@
+[package]
+name = "jobs"
+version = "0.1.0"
+description = "The runtime side of Casement's jobs domain (Job Search): its rules, asked of the shell's broker through ipc"
+authors = ["InovaCC"]
+edition = "2021"
+publish = false
+
+# Linked by the worker only. No interface framework, no database driver, no store crate, no broker:
+# `crates/ipc/tests/architecture.rs` checks the closure.
+[dependencies]
+jobs-contract = { path = "../../contracts/jobs" }
+ipc = { path = "../../crates/ipc" }
+# The canonical posting key (`posting_key.rs`, absorbed from ai-job-search): NFKD/NFC, the Latin-script test, full case folding, the short SHA-1.
+unicode-normalization = "0.1"
+unicode-script = "0.5"
+caseless = "0.2"
+sha1 = "0.11"

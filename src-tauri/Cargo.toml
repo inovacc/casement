@@ -1,0 +1,122 @@
+[package]
+name = "casement"
+version = "0.2.0"
+description = "Casement: one Windows workspace where each web platform runs as an application in its own tab, with Lumi beside it"
+authors = ["InovaCC"]
+edition = "2021"
+publish = false
+
+[lib]
+name = "casement_lib"
+# Only the rlib: the desktop binary links it. The template's `staticlib` and `cdylib` are for iOS and Android (deferred,
+# Windows first) and cost every debug build a 2.27 GiB `casement_lib.lib`, a 952 MiB temporary archive and a 29 MiB DLL
+# nothing loads, measured 2026-11-28 in C:\cargo-target\casement-cross-mail (9.24 GiB written by one build).
+crate-type = ["rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+# `unstable` enables `Window::add_child`, which puts the page and the panel in webviews of one window.
+# `tray-icon` is the tray the shell stays in when its window is closed (`shell.rs`).
+tauri = { version = "2", features = ["unstable", "tray-icon"] }
+serde = { version = "1", features = ["derive"] }
+# The protocol the supervisor speaks with a domain's runtime (`supervisor.rs`).
+ipc = { path = "../crates/ipc" }
+# `unbounded_depth`: the protocol's document is read with serde_json's own recursion limit (128) lifted, after `protocol.rs` has bounded the nesting itself; with the limit on, a page nested about 60 elements deep does not parse.
+serde_json = { version = "1", features = ["unbounded_depth"] }
+# The site map host parses an address with the URL crate (`sitemap_host.rs`, `site_of_url`) instead of cutting it by hand; already in the lock file (Tauri's `Url` is this crate's).
+url = "2"
+# The operation ids the engine sends to the model platform (`engine.rs`) and the vault's random bytes (`vault/error.rs`).
+rand = "0.8"
+# Secret values held in memory are wiped when dropped (`credential.rs`, `vault/`).
+zeroize = "1"
+# The PIN lock's verifier, an Argon2id PHC string (`lock.rs`): the version and the features `shared/masterkey` and `shared/safe` already resolve in the lock file (0.6.0, `alloc` and `zeroize`), with `password-hash` for the PHC string; no `getrandom` (the salt is made in `lock.rs`).
+argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "password-hash", "zeroize"] }
+# The real transport behind `lumi::transport::wire::Post` (`https.rs`, ported from an earlier application): rustls with the operating system's trust store.
+ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
+sha2 = "0.10"
+# The audit history (`history.rs`): one SQLite file of its own, the version and the feature an earlier application declares.
+rusqlite = { version = "0.41", features = ["bundled"] }
+# The mailbox file of a Google Takeout export, read as a stream (`/mail import`).
+mailbox = { path = "../crates/mailbox" }
+# The integrity check of third-party text before the model reads it (`guard.rs`, absorbed from ai-job-search).
+posting-guard = { path = "../crates/posting-guard" }
+# Where the mail is kept and searched (D:\casement\database.sqlite), through the broker like every store.
+mail-store = { path = "../stores/mail" }
+# The search by meaning over the kept mail: multilingual-e5-small on ONNX Runtime, on this computer (operator, 2026-11-25).
+# No image models; the model is downloaded once from Hugging Face and the runtime's binaries at build time.
+fastembed = { version = "7", default-features = false, features = ["hf-hub-native-tls", "ort-download-binaries-native-tls", "onig"] }
+# A classifier of recruiting mail (pt/en/es, sender verification), pinned in a shared submodule. Its store crate
+# comes with it (it holds the classes), which is why rusqlite follows its 0.41.
+jobsignals = { path = "../shared/hubblr/crates/jobs/signals" }
+# The client of the platform, for the decision model (`consent.rs`; operator, 2026-11-25).
+platformknowledge = { path = "../shared/hubblr/crates/platform/knowledge" }
+# A video extractor (a port of yt-dlp), for the file a video knowledge base is made from (`video_kb.rs`, BACKLOG B-102).
+ytdlp = { path = "../shared/amber/apps/service/crates/ytdlp", features = ["net"] }
+# The join of a video's picture and sound into one file, in-process libav (a build needs FFMPEG_DIR and libclang; the
+# program needs the libav DLLs on its path). Extracted into inovacc-shared/media.
+mux = { path = "../shared/media/mux" }
+# The outbound collector decodes the files a request carries in base64 (`outbound.rs`).
+base64 = "0.22"
+# The history's times (UTC, RFC 3339 with milliseconds) and the local day of `/history`; already in the lock file.
+chrono = "0.4"
+async-trait = "0.1"
+peers = { path = "../shared/peers" }
+tokio = { version = "1", features = ["sync", "time"] }
+ulid = "1"
+# The configuration file of the supervisor (`supervisor/config.rs`); already in the lock file (Tauri reads its own configuration with it).
+toml = "1"
+# A second start focuses the window of the first and ends (`lib.rs`, `run`).
+tauri-plugin-single-instance = "2"
+# The start with Windows (`shell.rs`): off until the person turns it on with `/startup on`.
+tauri-plugin-autostart = "2"
+# The startup and scheduled update (spec/06, R-6.1 to R-6.9): the control plane through the ecosystem's client `update`
+# (submodule `shared/update`, its own workspace root), the official updater plugin for the signature check and the install,
+# and the process plugin for the relaunch after it.
+update = { path = "../shared/update" }
+tauri-plugin-updater = "2"
+tauri-plugin-process = "2"
+# The feature list is kept as it was copied (ST-02 of docs/designs/casement-unification.md removed this repository's test tools and endpoints, not the library's crates):
+# the features q-26-22 (`lumi::companion`), q-26-32 (`lumi::page`), q-14-8 (`lumi::team`) and q-14-10 (`lumi::sessions`) are compiled in and nothing in this repository calls them.
+# The feature q-26-47 hands out the measure crate (`lumi::measure`): the measurement of every act and its seven-day store (spec/26 section 27, H-168); on in this example only.
+# The feature q-26-65 hands out the site map crate (`lumi::sitemap`, PROPOSED, spec/26 sections 29.6 and 29.7): URL templates, views, blocks, expiry, the curl export; on in this example only, and off until the person types `/map start`.
+# Lumi's one Rust entry; the engine, the records, the tools and the transport are reached through it (lumi::turn, ...).
+lumi = { path = "../shared/specs/lumi/core/rust/lumi", features = ["q-26-22", "q-26-32", "q-14-8", "q-26-47", "q-14-10", "q-26-65"] }
+
+# The vault (`src/vault/`): a KDBX4 database (`safe`) keyed by a subkey of the `masterkey` chain. Both are shared crates, pinned as submodules and taken by path; each is its own workspace root with its own `[profile]`, which a path dependency ignores. `safe` is edition 2021 with `rust-version = "1.98"`.
+safe = { path = "../shared/safe" }
+masterkey = { path = "../shared/masterkey" }
+# A DPAPI wrapper (current user, `CryptUnprotectData`, wiped output): opens the `master.dpapi` of a password-keyed store (`vault/donor/dpapi_vault.rs`).
+dpapi = { path = "../shared/hubblr/crates/os/dpapi" }
+# The person's own Google account (`google_command.rs`, `/google`): OAuth with PKCE, read-only Gmail; pinned as a submodule like the crates above.
+google = { path = "../shared/google" }
+
+# The domains' stores (`stores.rs`; docs/designs/platform-architecture.md, "Persistence"): the broker is the only opener of a domain's database file, a contract crate holds a domain's types and a store crate its statements and migrations. The shell links these and never a `domains/*` crate (`crates/ipc/tests/architecture.rs`).
+broker = { path = "../crates/broker" }
+jobs-contract = { path = "../contracts/jobs" }
+jobs-store = { path = "../stores/jobs" }
+# The packs (`pack_host.rs`; docs/designs/packs-and-page-scripts.md): per-site manifests and page scripts compiled into the shell, with their guard and result checks. Only the shell links it; a runtime never holds a script's text.
+packs = { path = "../crates/packs" }
+# Casement's own sealed records (`sealed.rs`): AES-256-GCM.
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc", "zeroize"] }
+windows-future = "0.3"
+# The companion page (`companion/`, `/companion on`): the pairing picture is written as a PNG, because the panel's note draws a PNG or JPEG data URL and not an SVG path. Already in the lock file (Tauri's own).
+png = "0.18"
+rfd = { version = "0.15", default-features = false, features = ["common-controls-v6"] }
+svix-ksuid = "0.10.0"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[target.'cfg(windows)'.dependencies]
+hand = { package = "motus", git = "https://github.com/inovacc/motus.git", rev = "e643931ef6d508ea11c4c9fbb0f58251b9f3f8ba", default-features = false, features = ["capture"] }
+# The site map observer (`observer.rs`, PROPOSED, spec/26 section 29.6 item 12) calls the engine's developer protocol through WebView2's COM interfaces: the two crates Tauri's own webview layer uses, at the versions already in the lock file.
+webview2-com = "0.39"
+# The supervisor (`supervisor/os.rs`) adds `Win32_System_IO` (the port a job object tells its memory limit on), `Win32_System_JobObjects` (the job object of a runtime), `Win32_System_Threading` (process times, the no-window flag), `Win32_System_ProcessStatus` (private memory) and `Win32_Security` (the attributes parameter of `CreateJobObjectW`).
+# The vault's Windows Hello signer (`vault/hello.rs`, `KeyCredentialManager`) adds `Foundation`, `Security_Credentials`, `Security_Cryptography` and `Storage_Streams` (the features the vault needs).
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security_Credentials", "Foundation", "Security_Credentials", "Security_Credentials_UI", "Security_Cryptography", "Win32_System_WinRT", "Storage_Streams", "Win32_Security", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_ProcessStatus", "Win32_System_Threading", "UI_Notifications", "Data_Xml_Dom"] }
+# The toast (`toast.rs`): `UI_Notifications` and `Data_Xml_Dom` (the windows crate above) show it; `windows-registry` writes its identity under HKCU Software Classes AppUserModelId, at the version already in the lock file.
+windows-registry = "0.6"
+
+[dev-dependencies]
+# Only the tests may count the loopback as a private address, so a test can run the companion's server on 127.0.0.1. The feature is never on in a build that ships: a dev-dependency's features reach `cargo test` and nothing else (resolver 2).
+companion_loopback = { package = "companion", path = "../shared/specs/lumi/core/rust/companion", features = ["loopback"] }

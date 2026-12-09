@@ -1,0 +1,11 @@
+[package]
+name = "mail-store"
+version = "0.1.0"
+description = "The person's mail as Casement keeps it (operator, 2026-11-25: D:\\casement\\database.sqlite): every message an import read, its text, and a full-text index; linked by the shell only"
+authors = ["InovaCC"]
+edition = "2021"
+publish = false
+
+# Data access only, like the other store crates: the shell's broker hands it a connection.
+[dependencies]
+rusqlite = { version = "0.41", features = ["bundled"] }

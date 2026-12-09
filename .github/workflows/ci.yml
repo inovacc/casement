@@ -1,0 +1,43 @@
+# Builds and tests the workspace on Windows (docs/designs/platform-architecture.md, slice P1a; acceptance rows 7 and 13).
+#
+# It runs only when started by hand: a run is billed, and turning it on for pushes or pull requests is the operator's
+# decision. The three submodules are private repositories of another organization, which the default token of this
+# repository cannot read; the run needs a secret named SUBMODULES_TOKEN holding a token that can.
+name: ci
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          token: ${{ secrets.SUBMODULES_TOKEN }}
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      # `shared/safe` and `shared/masterkey` declare rust-version 1.98.
+      - run: rustup update stable && rustup default stable
+
+      - run: pnpm install --frozen-lockfile
+
+      # `src-tauri/build.rs` refuses to build without the compiled permission watchers.
+      - run: pnpm build:watchers
+
+      # The packs' page scripts against their fixtures and the front end's own tests (vitest, jsdom).
+      - run: pnpm test
+
+      - run: cargo test --workspace --locked

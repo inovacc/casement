@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Casement</title>
+    <script type="module" src="/src/main.ts"></script>
+  </head>
+  <body>
+    <!-- The window's only chrome: the tabs (src/tabs.ts) and, at the right end, the theme control (src/bar.ts). -->
+    <nav class="tabs" id="tabs" aria-label="Tabs">
+      <div class="tabs__list" id="tabs-list" role="tablist"></div>
+      <button type="button" class="tabs__new" id="tab-new" aria-label="New tab">+</button>
+      <span class="tabs__spacer"></span>
+      <button type="button" class="tabs__theme" id="theme" aria-label="Theme: system. Press to switch to light.">&#x25D0;</button>
+    </nav>
+    <p class="bar__error" id="error" role="alert" hidden></p>
+    <!-- Home: the applications grid, drawn here while the active tab holds no application (src/home.ts). -->
+    <main class="apps" id="apps" aria-label="Applications"></main>
+    <!-- The Browser application's bar, inside its tab. The page itself is a native webview drawn below it (src-tauri/src/lib.rs). -->
+    <header class="bar" id="bar" hidden>
+      <button type="button" id="home" aria-label="Start page">&#x2302;</button>
+      <button type="button" id="back" aria-label="Back">&#x2039;</button>
+      <button type="button" id="forward" aria-label="Forward">&#x203A;</button>
+      <button type="button" id="reload" aria-label="Reload">&#x21BB;</button>
+      <form id="go" class="bar__form">
+        <input id="address" type="text" spellcheck="false" autocomplete="off" placeholder="Type an address" aria-label="Address" />
+      </form>
+    </header>
+    <!-- The Browser's start page: drawn here while its page webview has no area (src/dial.ts). -->
+    <main class="dial" id="dial" hidden aria-label="Start page"></main>
+  </body>
+</html>

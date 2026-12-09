@@ -1,0 +1,15 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "splash",
+  "description": "The startup splash window: created hidden, it shows itself once its mark is drawn (src/splash.ts). Showing itself is the only window act it may do. It runs the startup update check (spec/04 R-4.4): the updater plugin installs what the check found, and the process plugin relaunches after it (src/splash.ts, src-tauri/src/updates.rs); the shell, not this window, shows the main window and closes the splash (src/splash.rs). It also listens to the theme-changed event, so a change of the theme repaints it (src/theme.ts)",
+  "windows": [
+    "splashscreen"
+  ],
+  "permissions": [
+    "core:window:allow-show",
+    "updater:default",
+    "process:allow-restart",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten"
+  ]
+}

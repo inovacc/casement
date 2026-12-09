@@ -1,0 +1,23 @@
+# The workspace of Casement (docs/designs/platform-architecture.md, "Cargo workspace").
+#
+# `shared/` holds submodules that are each their own workspace root (`shared/safe`, `shared/masterkey`,
+# `shared/specs/lumi/core/rust`). A path dependency under a workspace root is taken as a member unless it is excluded,
+# and a second root inside the first is refused, so the folder is excluded: its crates stay path dependencies.
+[workspace]
+resolver = "2"
+members = ["src-tauri", "worker", "crates/ipc", "crates/broker", "crates/packs", "crates/mailbox", "crates/posting-guard", "contracts/jobs", "stores/jobs", "stores/mail", "domains/jobs"]
+exclude = ["shared"]
+
+# Dependencies are built without debug information in a debug build: every link reads their rlibs, and with full
+# debug information they made the target folder 58.5 GiB and filled the system file cache (2026-11-28). Casement's own
+# crates keep theirs, so a backtrace and a debugger still see Casement's code line by line.
+[profile.dev.package."*"]
+debug = false
+
+# Moved from `src-tauri/Cargo.toml`: a profile outside the workspace root is ignored.
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true

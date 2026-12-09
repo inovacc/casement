@@ -1,0 +1,13 @@
+[package]
+name = "posting-guard"
+version = "0.1.0"
+description = "The integrity check of third-party text before Lumi's model reads it: invisible characters removed and decoded, instruction-shaped lines quoted, mixed-script words listed"
+authors = ["InovaCC"]
+edition = "2021"
+publish = false
+
+# Pure: no input or output, no interface, no storage. The shell links it (`mail_lumi.rs`, `engine.rs`).
+[dependencies]
+# Python's patterns use look-ahead and look-behind, which the `regex` crate does not have.
+fancy-regex = "0.19"
+serde = { version = "1", features = ["derive"] }

@@ -1,0 +1,39 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+*.local
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+/target
+src-tauri/target
+src-tauri/gen
+# The runtime worker copied here by task package, for bundle.externalBin
+src-tauri/binaries/
+.scripts/
+.env
+*.sqlite*
+*.kdbx
+*.mbox
+.env.*
+
+# Task's checksums of sources/generates (Taskfile.yml)
+.task/

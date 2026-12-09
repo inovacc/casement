@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Vault — add a value</title>
+    <script type="module" src="/src/vault-form.ts"></script>
+    <style>
+      body { font: 14px system-ui, sans-serif; margin: 20px; color: #1b1b1f; background: #f6f6f8; }
+      @media (prefers-color-scheme: dark) { body { color: #e8e8ee; background: #1d1d22; } input { background: #2a2a31; color: inherit; } }
+      label { display: block; margin: 12px 0 4px; font-weight: 600; }
+      input { width: 100%; box-sizing: border-box; padding: 8px; border: 1px solid #8888; border-radius: 6px; font: inherit; }
+      .row { display: flex; gap: 8px; justify-content: flex-end; margin-top: 18px; }
+      button { padding: 8px 16px; border-radius: 6px; border: 1px solid #8888; font: inherit; cursor: pointer; }
+      button[type=submit] { background: #5b4bdb; color: white; border-color: #5b4bdb; }
+      p.note { font-size: 12px; opacity: .75; } p#status { min-height: 1.2em; }
+    </style>
+  </head>
+  <body>
+    <form id="form" autocomplete="off">
+      <label for="site">Entry (site)</label>
+      <input id="site" name="site" required pattern="[a-z0-9_:.\-]{1,48}" />
+      <label for="field">Field</label>
+      <input id="field" name="field" required pattern="[a-z0-9_:.\-]{1,48}" value="password" />
+      <label for="value">Value</label>
+      <input id="value" name="value" type="password" required />
+      <p class="note">The value goes from this window to the vault on this computer. It is never shown again, never sent to Lumi or the model, and never written to a log.</p>
+      <p id="status" role="status"></p>
+      <div class="row"><button type="button" id="cancel">Cancel</button><button type="submit">Save in the vault</button></div>
+    </form>
+  </body>
+</html>

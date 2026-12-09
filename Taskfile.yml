@@ -1,0 +1,256 @@
+version: '3'
+
+# Casement's commands. CARGO_TARGET_DIR is set by the session, outside the repository (AGENTS.md of B:\platform).
+
+vars:
+  JOBS: '{{.JOBS | default "2"}}'
+
+tasks:
+  # What the Rust build reads but git does not hold: src-tauri/build.rs refuses to start without the watchers bundle, and the
+  # theme test embeds tokens.css. Each step runs only when its output is missing or older than its sources, so a fresh
+  # checkout compiles with no step done by hand.
+  prepare:
+    desc: Make the generated files the Rust build reads (frontend dependencies, page watchers bundle, Lumi tokens stylesheet)
+    cmds:
+      - task: ui:install
+      - task: ui:watchers
+      - task: tokens:build
+
+  ui:watchers:
+    desc: Build the page watchers bundle src-tauri/watchers-dist/watchers.js that src-tauri/build.rs requires
+    sources: [src/**/*.ts, vite.watchers.config.ts, package.json]
+    generates: [src-tauri/watchers-dist/watchers.js]
+    cmds:
+      - pnpm build:watchers
+
+  build:
+    desc: Build the desktop application and its runtime worker (debug)
+    cmds:
+      - task: prepare
+      - task: build:worker
+      - cargo build -j {{.JOBS}} -p casement
+
+  # The supervisor starts `casement-worker.exe` beside `casement.exe` (src-tauri/src/supervisor/mod.rs); without it every
+  # runtime (browser, jobs) fails "worker executable not found" and is quarantined (BUGS.md B-runtimes-worker-missing).
+  build:worker:
+    desc: Build the runtime worker that the supervisor starts beside the application (debug)
+    cmds:
+      - cargo build -j {{.JOBS}} --locked -p casement-worker
+
+  run:
+    desc: Build and start the desktop application with its runtime worker (debug; needs task ui:dev serving port 1440)
+    cmds:
+      - task: build:worker
+      - cargo build -j {{.JOBS}} -p casement
+      - '"${CARGO_TARGET_DIR:-target}/debug/casement{{exeExt}}"'
+
+  lumi:say:
+    desc: "Hand the running Casement one line for Lumi: task lumi:say -- --lumi '/tab url' --lumi-reply r1 (the answer is r1.txt in the agent folder of Casement's data root, src-tauri/src/paths.rs: D:/casement/agent on the operator's machine)"
+    cmds:
+      - '"$CARGO_TARGET_DIR/debug/casement.exe" {{.CLI_ARGS}}'
+
+  tokens:build:
+    desc: Build the Lumi tokens stylesheet the theme test reads (shared/specs/lumi/core/web/tokens/dist/tokens.css)
+    sources: [shared/specs/lumi/core/web/tokens/src/**/*.scss]
+    generates: [shared/specs/lumi/core/web/tokens/dist/tokens.css]
+    cmds:
+      - pnpm exec sass --no-source-map shared/specs/lumi/core/web/tokens/src/tokens.scss shared/specs/lumi/core/web/tokens/dist/tokens.css
+
+  test:
+    desc: "Test the application library (pass a filter after --: task test -- app_store)"
+    cmds:
+      - task: prepare
+      - cargo test -j {{.JOBS}} -p casement --lib {{.CLI_ARGS}}
+
+  test:crate:
+    desc: "Test one crate of the workspace (task test:crate PKG=mail_store -- <filter>)"
+    cmds:
+      - cargo test -j {{.JOBS}} -p {{.PKG}} {{.CLI_ARGS}}
+
+  test:packs:
+    desc: Test the packs crate
+    cmds:
+      - cargo test -j {{.JOBS}} -p packs {{.CLI_ARGS}}
+
+  ui:dev:
+    desc: Serve the frontend with hot reload on port 1440 (keeps running)
+    cmds:
+      - pnpm dev
+
+  ui:typecheck:
+    desc: Typecheck the frontend
+    cmds:
+      - pnpm exec tsc --noEmit
+
+  # The tasks below come from PR #3 (chore/taskfile), rewritten for this workspace (BACKLOG B-76): no --manifest-path,
+  # no CARGO_TARGET_DIR in the file, the worker built before any run.
+
+  ui:install:
+    desc: Install the frontend dependencies from the lockfile
+    sources: [package.json, pnpm-lock.yaml]
+    generates: [node_modules/.modules.yaml]
+    cmds:
+      - pnpm install --frozen-lockfile
+
+  ui:build:
+    desc: Typecheck and build the frontend and the page watchers bundle
+    cmds:
+      - pnpm build
+      - pnpm build:watchers
+
+  ui:test:
+    desc: Run the frontend tests (vitest)
+    cmds:
+      - pnpm test
+
+  build:release:
+    desc: Build the frontend, the runtime worker and the application (release)
+    cmds:
+      - task: ui:build
+      - cargo build -j {{.JOBS}} --locked --release -p casement-worker
+      - cargo build -j {{.JOBS}} --locked --release -p casement
+
+  run:built:
+    desc: Start the application already built by task build, compiling nothing, so no build slot is needed (needs task ui:dev)
+    cmds:
+      - '"${CARGO_TARGET_DIR:-target}/debug/casement{{exeExt}}" {{.CLI_ARGS}}'
+
+  # The copy the installer of task package put on this computer (per user, under %LOCALAPPDATA%\Casement): the release
+  # build with its worker beside it, the frontend inside it, no task ui:dev needed.
+  run:installed:
+    desc: Start the Casement the installer put on this computer (release build; install it first with the file task package makes)
+    cmds:
+      - '"${LOCALAPPDATA}/Casement/casement{{exeExt}}" {{.CLI_ARGS}}'
+
+  run:portable:
+    desc: Start the Casement of an unpacked portable archive (task run:portable DIR=<the unpacked Casement folder>; default, the folder task package:portable left)
+    vars:
+      DIR: '{{.DIR | default "${CARGO_TARGET_DIR:-target}/release/bundle/portable/Casement"}}'
+    cmds:
+      - '"{{.DIR}}/casement{{exeExt}}" {{.CLI_ARGS}}'
+
+  # The same, with the DevTools protocol open on this computer only. Every profile is a browser of its own, so one fixed
+  # port serves the first browser that starts and no other; CDP_PORT=0 lets each browser take a free port and write it to
+  # the file DevToolsActivePort in its own data folder (<app data>/profiles/<profile>/EBWebView).
+  run:built:cdp:
+    desc: Start the built application with WebView2's DevTools protocol on CDP_PORT (default 0, a free port per profile; needs task ui:dev)
+    vars:
+      CDP_PORT: '{{.CDP_PORT | default "0"}}'
+    env:
+      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: --remote-debugging-port={{.CDP_PORT}}
+    cmds:
+      - '"${CARGO_TARGET_DIR:-target}/debug/casement{{exeExt}}" {{.CLI_ARGS}}'
+
+  # The platform key through a pipe, never a screen, a file or a command line (credential.rs). Run the built binary, so they
+  # compile nothing: `task -s platform-key:export | <credential tool> vault payload …`, `<credential tool> vault tenant-key <tenant> | task -s platform-key:import`.
+  platform-key:export:
+    desc: Write the stored platform key to a pipe (refuses a terminal; -s keeps Task's own lines off the pipe)
+    cmds:
+      - '"${CARGO_TARGET_DIR:-target}/debug/casement{{exeExt}}" --platform-key-export'
+
+  platform-key:import:
+    desc: Store the platform key read from a pipe, replacing the stored one (refuses a terminal)
+    cmds:
+      - '"${CARGO_TARGET_DIR:-target}/debug/casement{{exeExt}}" --platform-key-import'
+
+  run:debug:
+    desc: Build and start the application with RUST_LOG=debug and full backtraces (needs task ui:dev)
+    env:
+      RUST_LOG: '{{.RUST_LOG | default "debug"}}'
+      RUST_BACKTRACE: full
+    cmds:
+      - task: build:worker
+      - cargo build -j {{.JOBS}} -p casement
+      - '"${CARGO_TARGET_DIR:-target}/debug/casement{{exeExt}}" {{.CLI_ARGS}}'
+
+  run:without:
+    desc: "Start the application with some of its own page parts left out, to find which one a page reacts to: task run:without WITHOUT=watchers,cookies,adjust,loaded,ads (needs task ui:dev)"
+    vars:
+      WITHOUT: '{{.WITHOUT | default "watchers,cookies,adjust,loaded"}}'
+    env:
+      CASEMENT_PAGE_WITHOUT: '{{.WITHOUT}}'
+    cmds:
+      - task: build:worker
+      - cargo build -j {{.JOBS}} -p casement
+      - '"${CARGO_TARGET_DIR:-target}/debug/casement{{exeExt}}"'
+
+  run:dev:
+    desc: tauri dev, the frontend and the application together, with reload
+    cmds:
+      - pnpm tauri dev {{.CLI_ARGS}}
+
+  run:dev:cdp:
+    desc: tauri dev with WebView2's DevTools protocol on CDP_PORT (default 9333)
+    vars:
+      CDP_PORT: '{{.CDP_PORT | default "9333"}}'
+    env:
+      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: --remote-debugging-port={{.CDP_PORT}}
+    cmds:
+      - pnpm tauri dev {{.CLI_ARGS}}
+
+  lint:
+    desc: clippy over the workspace with warnings as errors, and the frontend typecheck
+    cmds:
+      - task: prepare
+      - cargo clippy -j {{.JOBS}} --locked --workspace --all-targets -- -D warnings
+      - task: ui:typecheck
+
+  lint:fix:
+    desc: Apply clippy's own suggestions over the workspace (it rewrites files; review the diff, then task lint)
+    cmds:
+      - task: prepare
+      - cargo clippy --fix --allow-dirty -j {{.JOBS}} --locked --workspace --all-targets
+
+  fmt:
+    desc: Format the Rust code of the workspace members (not the submodules under shared/, which belong to their own repositories)
+    cmds:
+      - cargo fmt
+
+  fmt:check:
+    desc: Check the Rust formatting without changing files
+    cmds:
+      - cargo fmt --check
+
+  check:
+    desc: fmt:check, lint and test, in that order
+    cmds:
+      - task: fmt:check
+      - task: lint
+      - task: test
+
+  # The installer carries the worker beside casement.exe, where the supervisor looks for it (src-tauri/src/supervisor/mod.rs).
+  # `bundle.externalBin` lives in src-tauri/tauri.package.conf.json, given to this one command with --config: in
+  # tauri.conf.json it would make every cargo build of the application (tauri-build, lib.rs:748) require the copy in
+  # src-tauri/binaries/ and overwrite the worker cargo built in the target folder. tauri build compiles the application in
+  # release with the parallelism of CARGO_BUILD_JOBS. The installer is written under
+  # ${CARGO_TARGET_DIR:-target}/release/bundle/nsis/ (not verified in this tree: the Tauri CLI's source is not in it).
+  package:
+    desc: Build the NSIS installer with the runtime worker inside (release; pass tauri build's options after --)
+    env:
+      CARGO_BUILD_JOBS: '{{.JOBS}}'
+    cmds:
+      - task: prepare
+      - cargo build -j {{.JOBS}} --release --locked -p casement-worker
+      - mkdir -p src-tauri/binaries
+      - 'cp "${CARGO_TARGET_DIR:-target}/release/casement-worker{{exeExt}}" src-tauri/binaries/casement-worker-x86_64-pc-windows-msvc.exe'
+      - pnpm tauri build --config src-tauri/tauri.package.conf.json {{.CLI_ARGS}}
+
+  # The portable archive, as another InovaCC application's release makes its own ("portable ZIP"):
+  # the release executables in one folder, zipped, nothing installed. The worker sits beside casement.exe, where the
+  # supervisor looks for it. It compiles nothing: task package builds both executables first.
+  package:portable:
+    desc: Zip the release build into Casement_<VERSION>_windows_x64-portable.zip beside the installer (run task package first; task package:portable VERSION=0.2.0)
+    requires:
+      vars: [VERSION]
+    vars:
+      OUT: '${CARGO_TARGET_DIR:-target}/release/bundle/portable'
+    preconditions:
+      - sh: 'test -f "${CARGO_TARGET_DIR:-target}/release/casement{{exeExt}}"'
+        msg: 'No release build of casement: run task package first'
+      - sh: 'test -f "${CARGO_TARGET_DIR:-target}/release/casement-worker{{exeExt}}"'
+        msg: 'No release build of casement-worker: run task package first'
+    cmds:
+      - 'rm -rf "{{.OUT}}"'
+      - 'mkdir -p "{{.OUT}}/Casement"'
+      - 'cp "${CARGO_TARGET_DIR:-target}/release/casement{{exeExt}}" "${CARGO_TARGET_DIR:-target}/release/casement-worker{{exeExt}}" "{{.OUT}}/Casement/"'
+      - 'pwsh -NoProfile -Command "Compress-Archive -Path ''{{.OUT}}/Casement'' -DestinationPath ''{{.OUT}}/Casement_{{.VERSION}}_windows_x64-portable.zip''"'

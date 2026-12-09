@@ -1,0 +1,10 @@
+[package]
+name = "mailbox"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Reads a mailbox file (mbox, as Google Takeout exports Gmail) as a stream: each message of a time window, its sender, subject, text, labels and the receiving server's authentication results. No network, no store."
+
+[dependencies]
+# The MIME parser and the mbox reader (Stalwart's, Apache-2.0 OR MIT); `full_encoding` reads the multi-byte charsets mail in pt/es/ja arrives in.
+mail-parser = { version = "1.0", features = ["full_encoding"] }

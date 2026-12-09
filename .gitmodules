@@ -1,0 +1,27 @@
+[submodule "shared/specs"]
+	path = shared/specs
+	url = https://github.com/inovacc-shared/specs.git
+[submodule "shared/safe"]
+	path = shared/safe
+	url = https://github.com/inovacc-shared/safe
+[submodule "shared/masterkey"]
+	path = shared/masterkey
+	url = https://github.com/inovacc-shared/masterkey
+[submodule "shared/hubblr"]
+	path = shared/hubblr
+	url = https://github.com/inovacc/hubblr.git
+[submodule "shared/peers"]
+	path = shared/peers
+	url = https://github.com/inovacc-shared/peers.git
+[submodule "shared/google"]
+	path = shared/google
+	url = https://github.com/inovacc-shared/google
+[submodule "shared/update"]
+	path = shared/update
+	url = https://github.com/inovacc-shared/update.git
+[submodule "shared/amber"]
+	path = shared/amber
+	url = https://github.com/inovacc/amber.git
+[submodule "shared/media"]
+	path = shared/media
+	url = https://github.com/inovacc-shared/media.git

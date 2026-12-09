@@ -1,0 +1,14 @@
+[package]
+name = "packs"
+version = "0.1.0"
+description = "Casement's packs: per-site manifests and page scripts shipped in the application, their guard, address patterns, composed text and result checks; linked by the shell only"
+authors = ["InovaCC"]
+edition = "2021"
+publish = false
+
+# No workspace crate and no Tauri type (docs/designs/packs-and-page-scripts.md, R-1, R-3): all of it is tested with no webview.
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = "2"
+sha2 = "0.10"
