@@ -77,6 +77,7 @@ mod progress;
 mod protocol;
 mod recruiters;
 mod registry;
+mod release_manifest;
 mod schedule;
 mod sealed;
 mod seam;
@@ -445,6 +446,10 @@ fn announce_url(app: &AppHandle, url: &Url) {
 pub fn run() {
     // `--platform-key-export` and `--platform-key-import` move the platform key through a pipe and end here, before any window (`credential.rs`).
     if let Some(code) = credential::command_line(std::env::args().skip(1)) {
+        std::process::exit(code);
+    }
+    // `release-manifest` writes the updater's `latest.json` and ends here, before any window (`release_manifest.rs`).
+    if let Some(code) = release_manifest::command_line(std::env::args().skip(1)) {
         std::process::exit(code);
     }
     // This run's clock starts here, and whether it was started to show no window (`shell.rs`).
