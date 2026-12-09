@@ -875,7 +875,7 @@ dependencies = [
 
 [[package]]
 name = "casement"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -933,7 +933,7 @@ dependencies = [
 
 [[package]]
 name = "casement-worker"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "ipc",
  "jobs",

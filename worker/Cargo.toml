@@ -1,6 +1,6 @@
 [package]
 name = "casement-worker"
-version = "0.2.1"
+version = "0.2.2"
 description = "The runtime of one Casement domain: a process with no window, started by the shell"
 authors = ["InovaCC"]
 edition = "2021"
