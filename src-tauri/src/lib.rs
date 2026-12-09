@@ -494,7 +494,7 @@ pub fn run() {
         .manage(splash::SafetyNet::default())
         // The startup update gate (spec/04 R-4.4): what the reveal of the main window waits for.
         .manage(splash::Gate::default())
-        // The update (spec/06, `updates.rs`): the updater plugin only in a build enrolled on the control plane; the process
+        // The update (spec/06, `updates.rs`): the updater plugin, set by `plugins.updater` (GitHub endpoint); the process
         // plugin relaunches after an install.
         .plugin_boxed(updates::plugin())
         .plugin(tauri_plugin_process::init())
@@ -532,6 +532,7 @@ pub fn run() {
             splash::update_outcome,
             splash::update_installing,
             updates::update_check,
+            updates::update_run,
             action::action_sources,
             action::action_run,
             icons::app_icons,

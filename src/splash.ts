@@ -81,7 +81,8 @@ type Available = {
 
 /** What `update_check` answers (R-6.6). */
 export type Outcome = {
-  outcome: "not_configured" | "up_to_date" | "available" | "unavailable";
+  outcome: "not_configured" | "up_to_date" | "available" | "unavailable" | "portable_available";
+  message?: string;
   code?: string;
   update?: Available;
 };
@@ -95,6 +96,8 @@ export function outcomeText(result: Outcome | "timed_out" | "skipped"): string {
       return "Casement is up to date.";
     case "available":
       return result.update ? `Version ${result.update.version} is available.` : "An update is available.";
+    case "portable_available":
+      return result.message ?? "A newer version is available; this copy is portable and does not update itself.";
     case "not_configured":
       return "Starting…";
     default:
