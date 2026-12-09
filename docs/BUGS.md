@@ -1,6 +1,6 @@
 # Bugs
 
-<!-- rev:081 (RFC 3339) 2026-12-09T18:12:30Z -->
+<!-- rev:082 (RFC 3339) 2026-12-09T23:33:29Z -->
 
 Defects found in Casement, one row each. `docs/STABILIZATION.md` groups them by what closing them needs.
 
@@ -241,3 +241,6 @@ The six rows of the Codex session's own `BUGS.md` (CAS-001 to CV-001, on PR #7) 
 | B-tab-url-prints-a-sign-in-token | 2026-12-09 | `/tab url` answered Atlassian's sign-in address with its `token=` query value whole, into the reply file and Lumi's panel. | open: an address is told without the values of its query (as `/diagnose` already does) |
 | B-lumi-say-becomes-the-application | 2026-12-09 | `task lumi:say` with no Casement running starts Casement itself and never returns; the reply file is not written and a later `task run:built` exits at once as the second instance. | open: with no running instance, say so and exit non-zero |
 | B-vault-groups-keep-the-import-source-name | 2026-12-09 | `/vault` lists each entry with its group, and an entry imported before 2026-12-09 sits in a group named after the application it came from; the code no longer names those applications, but the person still reads the names in the list. The same holds for older rows of the conversation history, whose label keys carry the former id of the jobs domain. Seen in the running application on the operator's data after the renaming. | open: a vault step that moves those entries to a neutral group once (no general rename of a group exists, only of an entry), and a history batch for the label keys |
+| B-hidden-page-does-not-load-older-messages | 2026-12-09 | Asked: read a whole ChatGPT conversation in the ChatGPT app. The page reported `visibilityState: hidden` and showed only its last 11 turns under "Loading older messages…"; scrolling its list to the top from `/tab run` loaded nothing in 6 rounds, and page timers ran about once in 8 s. The earlier turns and the generated images were not read. | open: a tab Casement is asked to read is shown to the page as visible while it is read, or the reader says the page is hidden and what was not loaded |
+| B-tab-run-stops-at-20-seconds | 2026-12-09 | `/tab run` answers "The page's promise did not settle in 20 s." for a page act that needs longer (loading a long list by steps); the act had to be started without waiting and polled by hand. | open: a page act may run past 20 s with its progress told, or a documented way to start one and read its state |
+| B-hand-cannot-wake-or-capture | 2026-12-09 | Asked: wake the computer and look at the screen. `/hand` has no capture and no wake, `/hand key shift` is refused as an unknown key, and `/hand state` answered `paused_by_human`. | open: the hand can tell whether the screen is on and the session unlocked, and capture the Casement window |
