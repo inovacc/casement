@@ -18,7 +18,14 @@
 //! - **`plugins.updater` is not in `tauri.conf.json`** (R-6.2): its `pubkey` is the release key, which does not exist yet; an
 //!   enrolled build gets it with the key and registers the plugin.
 //! - **Not yet: the schedule (R-6.9) and the settings line (R-6.14)**; the manual check is Lumi's `/update`.
-//! - Their second route, the release page of GitHub as a static endpoint, is not copied: R-6.1 forbids it.
+//! - The release page of GitHub as a static endpoint (R-6.1 forbids it) is now **the route in use**: the owner's decision of
+//!   2026-12-09 ("copy the auto-update the reference application already has"). `plugins.updater` in `tauri.conf.json` carries
+//!   the minisign public key and `https://github.com/inovacc/casement/releases/latest/download/latest.json`, as the reference
+//!   application's `crates/app/tauri.conf.json:59-65` does; the plugin verifies the installer's signature and installs it
+//!   (`github_check`, `update_run`). The control-plane code above stays and answers only a build configured with a host, a
+//!   link id and a secret (`Deployment::configured`), which no build is today.
+//! - A **portable** copy (no NSIS uninstaller beside the executable, `installed_beside`) never installs: it says a newer
+//!   version exists and where the portable zip is. The reference application has no such detection; this one is Casement's.
 
 use serde::Serialize;
 use tauri::{AppHandle, Manager as _, Runtime};
@@ -127,6 +134,9 @@ pub(crate) struct Outcome {
     pub current_version: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub update: Option<Available>,
+    /// A sentence for the person, set when the outcome has nothing to install (a portable copy: where the zip is).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 /// The metadata `@tauri-apps/plugin-updater`'s `Update` class is built from.
@@ -145,26 +155,135 @@ pub(crate) struct Available {
 
 impl Outcome {
     fn new(outcome: &'static str, trigger: &'static str, code: Option<&str>) -> Self {
-        Self { outcome, trigger, code: code.map(str::to_owned), current_version: env!("CARGO_PKG_VERSION").to_owned(), update: None }
+        Self {
+            outcome,
+            trigger,
+            code: code.map(str::to_owned),
+            current_version: env!("CARGO_PKG_VERSION").to_owned(),
+            update: None,
+            message: None,
+        }
     }
 }
 
-/// The updater plugin when the build is configured, else an empty plugin in its place (see the module's differences):
+/// The updater plugin, configured by `plugins.updater` in `tauri.conf.json` (public key and the GitHub endpoint):
 /// registered after `single-instance`, which must come first (R-4.5).
 pub(crate) fn plugin<R: Runtime>() -> Box<dyn tauri::plugin::Plugin<R>> {
-    if Deployment::compiled().configured() {
-        Box::new(tauri_plugin_updater::Builder::new().build())
-    } else {
-        Box::new(tauri::plugin::Builder::<R>::new("casement-updater-off").build())
+    Box::new(tauri_plugin_updater::Builder::new().build())
+}
+
+/// The installer the NSIS bundle writes into the install folder; a folder without it holds a portable copy.
+const UNINSTALLER: &str = "uninstall.exe";
+
+/// `true` when `dir` (the executable's folder) holds the NSIS uninstaller, that is, Casement was installed by its installer.
+fn installed_beside(dir: &std::path::Path) -> bool {
+    dir.join(UNINSTALLER).is_file()
+}
+
+/// `true` when this executable is not an installed one. An executable whose folder cannot be read is treated as portable:
+/// the safe side, since a portable copy only reports.
+fn is_portable() -> bool {
+    std::env::current_exe().ok().and_then(|exe| exe.parent().map(installed_beside)).is_none_or(|installed| !installed)
+}
+
+/// Where the portable zip of `version` is (`task package:portable` names it `Casement_<version>_windows_x64-portable.zip`),
+/// or `None` when `version` holds a character a release tag does not: it comes from the network and goes into a link.
+fn portable_zip_url(version: &str) -> Option<String> {
+    let clean = !version.is_empty()
+        && version.len() <= 64
+        && version.starts_with(|c: char| c.is_ascii_digit())
+        && version.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'));
+    clean.then(|| format!("https://github.com/inovacc/casement/releases/download/v{version}/Casement_{version}_windows_x64-portable.zip"))
+}
+
+/// What a portable copy says about a newer version: it does not install itself.
+fn portable_sentence(version: &str) -> String {
+    match portable_zip_url(version) {
+        Some(url) => format!("Version {version} is available. This copy is portable and does not update itself: download {url} and unpack it over this folder."),
+        None => format!("Version {version} is available. This copy is portable and does not update itself: download the portable zip from https://github.com/inovacc/casement/releases/latest."),
     }
 }
 
-/// One check (R-6.5 to R-6.7): never installs.
+/// The sentence `/update check` answers.
+fn check_sentence(current: &str, newest: Option<&str>, portable: bool) -> String {
+    match newest {
+        None => format!("Casement {current} is the newest version."),
+        Some(v) if portable => format!("Casement {current} is running. {}", portable_sentence(v)),
+        Some(v) => format!("Casement {current} is running; version {v} is available. Type /update install to install it."),
+    }
+}
+
+/// The updater plugin's check against the GitHub endpoint of `plugins.updater`: the newer release, or `None`.
+async fn github_check(app: &AppHandle) -> Result<Option<tauri_plugin_updater::Update>, String> {
+    use tauri_plugin_updater::UpdaterExt as _;
+    app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())
+}
+
+fn describe(found: &tauri_plugin_updater::Update, rid: u32) -> Available {
+    Available {
+        rid,
+        current_version: found.current_version.clone(),
+        version: found.version.clone(),
+        date: found.date.map(|d| d.to_string()),
+        body: found.body.clone(),
+        raw_json: found.raw_json.clone(),
+    }
+}
+
+/// `/update [check | install]`, typed in the Lumi panel: what it found, or what it did, in plain sentences.
+#[tauri::command]
+pub(crate) async fn update_run(args: String, app: AppHandle) -> String {
+    let current = env!("CARGO_PKG_VERSION");
+    let verb = args.trim().to_ascii_lowercase();
+    if !matches!(verb.as_str(), "" | "check" | "install") {
+        return format!("/update knows check and install; not `{}`.", args.trim());
+    }
+    let found = match github_check(&app).await {
+        Ok(found) => found,
+        Err(error) => {
+            eprintln!("update: the check failed: {error}");
+            return format!("Casement {current} could not check for a newer version: {error}");
+        }
+    };
+    let portable = is_portable();
+    if verb != "install" {
+        return check_sentence(current, found.as_ref().map(|f| f.version.as_str()), portable);
+    }
+    let Some(found) = found else { return check_sentence(current, None, portable) };
+    if portable {
+        return check_sentence(current, Some(&found.version), true);
+    }
+    match found.download_and_install(|_, _| {}, || {}).await {
+        Ok(()) => {
+            app.restart();
+        }
+        Err(error) => {
+            eprintln!("update: the install failed: {error}");
+            format!("Casement {current} could not install version {}: {error}", found.version)
+        }
+    }
+}
+
+/// One check (R-6.5 to R-6.7): never installs. A build configured for the control plane asks it; every other build asks GitHub.
 #[tauri::command]
 pub(crate) async fn update_check(trigger: String, app: AppHandle) -> Outcome {
     let trigger = self::trigger(&trigger);
     let Some(client) = Deployment::compiled().client() else {
-        return Outcome::new("not_configured", trigger, Some("update.not_configured"));
+        return match github_check(&app).await {
+            Ok(None) => Outcome::new("up_to_date", trigger, None),
+            Ok(Some(found)) if is_portable() => {
+                Outcome { message: Some(portable_sentence(&found.version)), ..Outcome::new("portable_available", trigger, None) }
+            }
+            Ok(Some(found)) => {
+                let available = describe(&found, 0);
+                let rid = app.resources_table().add(found);
+                Outcome { update: Some(Available { rid, ..available }), ..Outcome::new("available", trigger, None) }
+            }
+            Err(error) => {
+                eprintln!("update: the GitHub check failed: {error}");
+                Outcome::new("unavailable", trigger, Some("update.unreachable"))
+            }
+        };
     };
     let manifest = match client.fetch_link_manifest().await {
         Ok(Some(manifest)) => manifest,
@@ -201,14 +320,7 @@ async fn check_through_plugin(app: &AppHandle, raw: Vec<u8>) -> Result<Option<Av
         .map_err(|e| e.to_string())?;
     drop(served);
     let Some(found) = found else { return Ok(None) };
-    let available = Available {
-        rid: 0,
-        current_version: found.current_version.clone(),
-        version: found.version.clone(),
-        date: found.date.map(|d| d.to_string()),
-        body: found.body.clone(),
-        raw_json: found.raw_json.clone(),
-    };
+    let available = describe(&found, 0);
     let rid = app.resources_table().add(found);
     Ok(Some(Available { rid, ..available }))
 }
@@ -248,6 +360,45 @@ mod tests {
         }
         assert_eq!(value(Some("  ")), None);
         assert_eq!(value(Some(" x ")), Some("x"));
+    }
+
+    #[test]
+    fn a_folder_is_an_install_only_when_the_nsis_uninstaller_is_a_file_in_it() {
+        let folder = crate::stores::TestFolder::new("updates-portable");
+        std::fs::create_dir_all(&folder.0).unwrap();
+        assert!(!installed_beside(&folder.0), "an empty folder is portable");
+        assert!(!installed_beside(&folder.0.join("missing")), "a folder that is not there is portable");
+        std::fs::create_dir(folder.0.join(UNINSTALLER)).unwrap();
+        assert!(!installed_beside(&folder.0), "a folder named like the uninstaller is not the uninstaller");
+        std::fs::remove_dir(folder.0.join(UNINSTALLER)).unwrap();
+        std::fs::write(folder.0.join(UNINSTALLER), b"x").unwrap();
+        assert!(installed_beside(&folder.0));
+    }
+
+    #[test]
+    fn the_portable_zip_link_is_made_only_from_a_version_a_release_tag_can_hold() {
+        assert_eq!(
+            portable_zip_url("0.2.1").as_deref(),
+            Some("https://github.com/inovacc/casement/releases/download/v0.2.1/Casement_0.2.1_windows_x64-portable.zip")
+        );
+        assert!(portable_zip_url("0.2.1-rc.1+b5").is_some());
+        assert!(portable_zip_url(&format!("1{}", "0".repeat(63))).is_some(), "64 characters is the longest");
+        assert!(portable_zip_url(&format!("1{}", "0".repeat(64))).is_none(), "65 characters is refused");
+        for bad in ["", "v0.2.1", "0.2.1/../x", "0.2.1 ", "0.2.1?x=1", "0.2.1\n", "-1"] {
+            assert!(portable_zip_url(bad).is_none(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_sentences_say_the_current_version_the_newest_and_what_a_portable_copy_does() {
+        assert_eq!(check_sentence("0.2.1", None, false), "Casement 0.2.1 is the newest version.");
+        assert_eq!(check_sentence("0.2.1", None, true), "Casement 0.2.1 is the newest version.");
+        let installed = check_sentence("0.2.1", Some("0.2.2"), false);
+        assert!(installed.contains("0.2.1") && installed.contains("0.2.2") && installed.contains("/update install"));
+        let portable = check_sentence("0.2.1", Some("0.2.2"), true);
+        assert!(portable.contains("portable") && portable.contains("Casement_0.2.2_windows_x64-portable.zip"));
+        assert!(!portable.contains("/update install"));
+        assert!(portable_sentence("0.2.2/..").contains("releases/latest"), "a version that cannot make a link points at the release page");
     }
 
     #[test]

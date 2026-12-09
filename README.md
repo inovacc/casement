@@ -37,3 +37,12 @@ The app depends on private submodules (inovacc-shared/specs, safe, masterkey, pe
 Casement brings together three earlier applications (job search, Instagram, browser). The app list and their current domain/pack connections live in `src-tauri/src/apps.rs`; Lumi's domain tool registry lives in `src-tauri/src/registry.rs`. The Lumi web panel is consumed from the `shared/specs` submodule.
 
 Casement is licensed under BSD 3-Clause; see [LICENSE](LICENSE).
+
+## Releasing
+
+Needs `TAURI_SIGNING_PRIVATE_KEY` (the updater signing key, from the owner's vault) in the environment; `task package` refuses to run without it. Each step is a Task command, in this order:
+
+1. `task package` builds the signed installer `Casement_<version>_x64-setup.exe` and its `.sig` under `${CARGO_TARGET_DIR}/release/bundle/nsis/`.
+2. `task package:portable VERSION=<version>` zips the release build as `Casement_<version>_windows_x64-portable.zip`.
+3. `task package:manifest VERSION=<version>` writes `latest.json` beside the installer (the application's `casement release-manifest` mode composes it).
+4. Upload the installer, its `.sig`, the portable zip, their `.sha256` files and `latest.json` to the release `v<version>` of `inovacc/casement`. Installed copies read `https://github.com/inovacc/casement/releases/latest/download/latest.json`.

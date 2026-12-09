@@ -77,6 +77,7 @@ mod progress;
 mod protocol;
 mod recruiters;
 mod registry;
+mod release_manifest;
 mod schedule;
 mod sealed;
 mod seam;
@@ -447,6 +448,10 @@ pub fn run() {
     if let Some(code) = credential::command_line(std::env::args().skip(1)) {
         std::process::exit(code);
     }
+    // `release-manifest` writes the updater's `latest.json` and ends here, before any window (`release_manifest.rs`).
+    if let Some(code) = release_manifest::command_line(std::env::args().skip(1)) {
+        std::process::exit(code);
+    }
     // This run's clock starts here, and whether it was started to show no window (`shell.rs`).
     let started = std::time::Instant::now();
     let hidden = shell::starts_hidden(std::env::args().skip(1));
@@ -494,7 +499,7 @@ pub fn run() {
         .manage(splash::SafetyNet::default())
         // The startup update gate (spec/04 R-4.4): what the reveal of the main window waits for.
         .manage(splash::Gate::default())
-        // The update (spec/06, `updates.rs`): the updater plugin only in a build enrolled on the control plane; the process
+        // The update (spec/06, `updates.rs`): the updater plugin, set by `plugins.updater` (GitHub endpoint); the process
         // plugin relaunches after an install.
         .plugin_boxed(updates::plugin())
         .plugin(tauri_plugin_process::init())
@@ -532,6 +537,7 @@ pub fn run() {
             splash::update_outcome,
             splash::update_installing,
             updates::update_check,
+            updates::update_run,
             action::action_sources,
             action::action_run,
             icons::app_icons,

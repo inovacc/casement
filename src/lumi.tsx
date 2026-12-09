@@ -388,6 +388,17 @@ Use /app <name> [words], or /app close <name>.`;
       },
     },
     {
+      name: "update",
+      aliases: [],
+      line: "Asks GitHub for a newer Casement and, on an installed copy, installs it and restarts; a portable copy only says where the newer zip is.",
+      usage: "/update [check | install]",
+      kind: "action",
+      run: async (args) => {
+        try { return await invoke<string>("update_run", { args: args.trim() }); }
+        catch (error) { return String(error).replace(/^Error:\s*/, ""); }
+      },
+    },
+    {
       name: "companion",
       aliases: [],
       line: "The companion page: a phone on this local network pairs with a QR code, chats with Lumi and can keep a site login in the vault.",

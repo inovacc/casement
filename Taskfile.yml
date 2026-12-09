@@ -225,7 +225,10 @@ tasks:
   # release with the parallelism of CARGO_BUILD_JOBS. The installer is written under
   # ${CARGO_TARGET_DIR:-target}/release/bundle/nsis/ (not verified in this tree: the Tauri CLI's source is not in it).
   package:
-    desc: Build the NSIS installer with the runtime worker inside (release; pass tauri build's options after --)
+    desc: Build the signed NSIS installer and its .sig with the runtime worker inside (release; needs TAURI_SIGNING_PRIVATE_KEY in the environment; pass tauri build's options after --)
+    preconditions:
+      - sh: 'test -n "$TAURI_SIGNING_PRIVATE_KEY"'
+        msg: 'TAURI_SIGNING_PRIVATE_KEY is empty: set it to the updater signing key (and TAURI_SIGNING_PRIVATE_KEY_PASSWORD if it has one) before task package'
     env:
       CARGO_BUILD_JOBS: '{{.JOBS}}'
     cmds:
@@ -254,3 +257,17 @@ tasks:
       - 'mkdir -p "{{.OUT}}/Casement"'
       - 'cp "${CARGO_TARGET_DIR:-target}/release/casement{{exeExt}}" "${CARGO_TARGET_DIR:-target}/release/casement-worker{{exeExt}}" "{{.OUT}}/Casement/"'
       - 'pwsh -NoProfile -Command "Compress-Archive -Path ''{{.OUT}}/Casement'' -DestinationPath ''{{.OUT}}/Casement_{{.VERSION}}_windows_x64-portable.zip''"'
+
+  # latest.json is written by the application (src-tauri/src/release_manifest.rs), not by a script. Tauri names the
+  # installer Casement_<VERSION>_x64-setup.exe and its signature beside it with .sig added.
+  package:manifest:
+    desc: Write latest.json beside the installer from its .sig (run task package first; task package:manifest VERSION=0.2.1; optional NOTES)
+    requires:
+      vars: [VERSION]
+    vars:
+      NSIS: '${CARGO_TARGET_DIR:-target}/release/bundle/nsis'
+    preconditions:
+      - sh: 'test -f "{{.NSIS}}/Casement_{{.VERSION}}_x64-setup.exe.sig"'
+        msg: 'No Casement_{{.VERSION}}_x64-setup.exe.sig under the nsis folder: run task package first'
+    cmds:
+      - '"${CARGO_TARGET_DIR:-target}/release/casement{{exeExt}}" release-manifest --version {{.VERSION}} --signature "{{.NSIS}}/Casement_{{.VERSION}}_x64-setup.exe.sig" --out "{{.NSIS}}/latest.json"{{if .NOTES}} --notes "{{.NOTES}}"{{end}}'
