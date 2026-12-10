@@ -347,8 +347,8 @@ Use /app <name> [words], or /app close <name>.`;
     {
       name: "kb",
       aliases: [],
-      line: "The knowledge base: keeps the page open in a tab, answers what the kept pages and the kept mail say about a topic (each line with its source and a reference), lists the kept pages, and makes the knowledge base of a video on the platform (transcript, statements, frames) kept on this computer.",
-      usage: "/kb add [@<app>[:<account>]] [#tag ...] · /kb about <words> [#tag ...] [@source] · /kb list [#tag ...] [@source] · /kb sync calendar [days-back] [days-ahead] · /kb video <YouTube address> [language] · /kb status [video id]",
+      line: "The knowledge base: keeps the page open in a tab or a file of meeting minutes or a transcript (.txt, .md, .vtt, .srt), answers what the kept pages and the kept mail say about a topic (each line with its source and a reference), lists the kept pages, and makes the knowledge base of a video on the platform (transcript, statements, frames) kept on this computer.",
+      usage: "/kb add [@<app>[:<account>]] [#tag ...] · /kb add file <path> [#tag ...] · /kb about <words> [#tag ...] [@source] · /kb list [#tag ...] [@source] · /kb sync calendar [days-back] [days-ahead] · /kb video <YouTube address> [language] · /kb status [video id]",
       kind: "action",
       run: async (args) => {
         // `/kb add|about|list|sync` are `src-tauri/src/knowledge.rs`; `/kb video` and `/kb status` stay in `video_kb.rs`.

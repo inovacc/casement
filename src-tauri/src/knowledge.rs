@@ -8,7 +8,10 @@
 //! shown is stripped of control characters and capped ([`display`]). The search is deterministic (SQLite FTS5 and the mail
 //! store's own search); no language model is involved.
 //!
-//! NOT built yet: deleting an item, items from sources other than a page, a Gmail link for a message (the mail store's `Hit` has
+//! Besides pages, mail and calendar events, `/kb add file <path>` keeps a file of meeting minutes (`.txt`, `.md`) or a meeting
+//! transcript (`.vtt`, `.srt`) as one item of the source `meeting`; the pure part is `kb_files.rs`.
+//!
+//! NOT built yet: deleting an item, items from sources other than a page, a calendar and a meeting file, a Gmail link for a message (the mail store's `Hit` has
 //! no such field), a bound on the size of the page's answer before Rust receives it (`crate::tabs::run_in` returns it whole; the
 //! page cuts its text to [`MAX_TEXT`] characters itself).
 
@@ -20,6 +23,7 @@ use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use tauri::{AppHandle, Manager};
 
+use crate::kb_files;
 use crate::page_images::{all_tags, answer_value, clean_host, valid_tag};
 use crate::stores::MAIL;
 
@@ -49,8 +53,15 @@ const KIND_PAGE: &str = "page";
 /// The name `/kb about` gives the mail block, and the source word that selects mail alone.
 const MAIL_SOURCE: &str = "mail";
 
-const KB_USAGE: &str = "Use `/kb add [@<app>[:<account>]] [#tag ...]`, `/kb about <words> [#tag ...] [@source]`, `/kb list [#tag ...] [@source]`, `/kb sync calendar [days-back] [days-ahead]`, `/kb video <YouTube address> [language]` or `/kb status [video id]`.";
-const ADD_USAGE: &str = "Usage: /kb add [@<app>[:<account>]] [#tag ...]";
+/// The source of an item kept from a file of meeting minutes or a meeting transcript (`/kb add file`, `kb_files.rs`), and the source
+/// word that selects those alone (`/kb about <words> @meeting`).
+const MEETING_SOURCE: &str = "meeting";
+/// The audit name of the write of a file.
+const FILE_KEPT: &str = "kb_item.file_kept";
+const FILE_ADD_USAGE: &str = "Usage: /kb add file <path> [#tag ...] (the path may be in double quotes; .txt, .md, .vtt and .srt files)";
+
+const KB_USAGE: &str = "Use `/kb add [@<app>[:<account>]] [#tag ...]`, `/kb add file <path> [#tag ...]`, `/kb about <words> [#tag ...] [@source]`, `/kb list [#tag ...] [@source]`, `/kb sync calendar [days-back] [days-ahead]`, `/kb video <YouTube address> [language]` or `/kb status [video id]`.";
+const ADD_USAGE: &str = "Usage: /kb add [@<app>[:<account>]] [#tag ...] or /kb add file <path> [#tag ...]";
 const ABOUT_USAGE: &str = "Usage: /kb about <words> [#tag ...] [@source]";
 const LIST_USAGE: &str = "Usage: /kb list [#tag ...] [@source]";
 
@@ -79,8 +90,38 @@ fn clean_text(text: &str) -> String {
     text.chars().filter(|c| *c == '\n' || *c == '\t' || !c.is_control()).take(MAX_TEXT).collect()
 }
 
+/// The address of an item kept from a file: a `file:` address with no host, no query and no fragment, a path that does not end in `/`,
+/// at most 2000 characters. [`clean_url`] still refuses a `file:` address, so a page can never supply one: only `/kb add file` builds
+/// this one, from the path it read.
+fn clean_file_url(raw: &str) -> Result<String, String> {
+    let refused = || "The file's address is not a plain file address, so nothing was kept.".to_owned();
+    let parsed = url::Url::parse(raw.trim()).map_err(|_| refused())?;
+    if parsed.scheme() != "file"
+        || parsed.host_str().is_some_and(|h| !h.is_empty())
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || parsed.path().len() <= 1
+        || parsed.path().ends_with('/')
+        || parsed.as_str().chars().count() > MAX_URL
+    {
+        return Err(refused());
+    }
+    Ok(parsed.as_str().to_owned())
+}
+
+/// What a line of `/kb about` or `/kb list` shows as the reference of an item: the file name for a meeting item, the address
+/// for every other.
+fn shown_reference(source: &str, url: &str) -> String {
+    if source == MEETING_SOURCE {
+        if let Some(name) = kb_files::file_name_of_url(url) {
+            return name;
+        }
+    }
+    url.to_owned()
+}
+
 /// `text` for a reply line: control characters become spaces, runs of spaces one, at most `max` characters.
-fn display(text: &str, max: usize) -> String {
+pub(crate) fn display(text: &str, max: usize) -> String {
     let spaced: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
     spaced.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(max).collect()
 }
@@ -413,7 +454,7 @@ fn about_text(words: &str, items: &[ItemHit], loosened: bool, mail: &MailPart<'_
             let own: Vec<&ItemHit> = items.iter().filter(|i| i.source == source).collect();
             lines.push(format!("{} ({})", display(source, LINE_MAX), own.len()));
             for item in own {
-                entry(&day(item.at, offset), &item.title, &item.url, &item.snippet, &mut lines);
+                entry(&day(item.at, offset), &item.title, &shown_reference(&item.source, &item.url), &item.snippet, &mut lines);
             }
         }
         if !messages.is_empty() {
@@ -440,7 +481,13 @@ fn list_text(rows: &[Listed], offset: FixedOffset) -> String {
         let title = display(&r.title, LINE_MAX);
         let title = if title.is_empty() { "(untitled)".to_owned() } else { title };
         lines.push(display(
-            &format!("{} {} {} {}", day(r.at, offset), display(&r.source, LINE_MAX), title, display(&r.url, LINE_MAX)),
+            &format!(
+                "{} {} {} {}",
+                day(r.at, offset),
+                display(&r.source, LINE_MAX),
+                title,
+                display(&shown_reference(&r.source, &r.url), LINE_MAX)
+            ),
             LINE_MAX,
         ));
     }
@@ -494,6 +541,70 @@ fn add(app: &AppHandle, view: &tauri::Webview, app_word: &str, typed: &[String])
         })
         .map_err(|_| "The database refused the item; nothing was kept.".to_owned())?;
     Ok(add_text(stored, &page, kept_chars, &tags))
+}
+
+/// What `/kb add file` was asked: the path (what follows `file` up to the first ` #` tag, one pair of double quotes removed) and the
+/// tags typed.
+fn parse_add_file(rest: &str) -> Result<(String, Vec<String>), String> {
+    let (path, tail) = kb_files::split_path(rest).ok_or_else(|| FILE_ADD_USAGE.to_owned())?;
+    let mut tags: Vec<String> = Vec::new();
+    for word in tail.split_whitespace() {
+        if !word.starts_with('#') {
+            return Err(FILE_ADD_USAGE.to_owned());
+        }
+        let tag = valid_tag(word)?;
+        if !tags.contains(&tag) {
+            tags.push(tag);
+        }
+    }
+    Ok((path, tags))
+}
+
+/// A file's [`kb_files::Prepared`] as the row to keep: the source `meeting`, the `file:` address (checked by [`clean_file_url`]) as the
+/// key and the link.
+fn file_item(p: &kb_files::Prepared, now: i64) -> Result<NewItem, String> {
+    let url = clean_file_url(&p.url)?;
+    Ok(NewItem {
+        source: MEETING_SOURCE.to_owned(),
+        kind: p.kind.to_owned(),
+        key: url.clone(),
+        title: p.title.clone(),
+        body: p.body.clone(),
+        url,
+        at: p.at,
+        hash: sha256_hex(&p.body),
+        added_at: now,
+    })
+}
+
+fn outcome(stored: Stored) -> kb_files::Outcome {
+    match stored {
+        Stored::Added(_) => kb_files::Outcome::Added,
+        Stored::Updated(_) => kb_files::Outcome::Updated,
+        Stored::Unchanged(_) => kb_files::Outcome::Unchanged,
+    }
+}
+
+/// `/kb add file <path> [#tag ...]`: reads the file, keeps it as one item of the source `meeting`. Blocking.
+fn add_file(app: &AppHandle, path_text: &str, tags: &[String]) -> Result<String, String> {
+    let path = std::path::Path::new(path_text);
+    let read = kb_files::read_file(path)?;
+    let now = Utc::now().timestamp();
+    let prepared = kb_files::prepare(path, read.format, &read.text, read.modified, now, MAX_TEXT, MAX_TITLE)?;
+    let item = file_item(&prepared, now)?;
+    let Some(broker) = app.try_state::<Arc<Broker>>() else {
+        return Err("The database is not available; nothing was kept.".to_owned());
+    };
+    let stamp = crate::app_state::stamp_now();
+    let stored = broker
+        .shell_write(crate::app_state::DOMAIN, &format!("kb-{stamp}"), FILE_KEPT, |conn| {
+            let stored = put_item(conn, &item)?;
+            add_tags(conn, stored.id(), tags)?;
+            Ok((stored, 1))
+        })
+        .map_err(|_| "The database refused the item; nothing was kept.".to_owned())?;
+    let file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    Ok(kb_files::kept_text(outcome(stored), &prepared, &file_name, tags, read.replacement_chars))
 }
 
 /// The source of a calendar item, and the source word that selects the calendar alone (`/kb about <words> @calendar`).
@@ -693,13 +804,18 @@ fn about(broker: &Broker, filters: &Filters, offset: FixedOffset) -> Result<Stri
     Ok(about_text(&filters.words.join(" "), &items, loosened, &mail, offset))
 }
 
-/// `/kb add [@<app>[:<account>]] [#tag ...]`, `/kb about <words> [#tag ...] [@source]`, `/kb list [#tag ...] [@source]`.
+/// `/kb add [@<app>[:<account>]] [#tag ...]`, `/kb add file <path> [#tag ...]` (`kb_files.rs`), `/kb about <words> [#tag ...] [@source]`,
+/// `/kb list [#tag ...] [@source]`.
 #[tauri::command]
 pub(crate) async fn kb_knowledge(args: String, app: AppHandle) -> Result<String, String> {
     let (verb, rest) = args.trim().split_once(char::is_whitespace).map_or((args.trim(), ""), |(v, r)| (v, r.trim()));
     let rest = rest.to_owned();
     let offset = *chrono::Local::now().offset();
     match verb.to_ascii_lowercase().as_str() {
+        "add" if kb_files::file_arguments(&rest).is_some() => {
+            let (path, tags) = parse_add_file(kb_files::file_arguments(&rest).unwrap_or(""))?;
+            tauri::async_runtime::spawn_blocking(move || add_file(&app, &path, &tags)).await.map_err(|e| e.to_string())?
+        }
         "add" => {
             let (target, typed) = parse_add(&rest)?;
             let app_word = match &target {
@@ -1159,6 +1275,115 @@ mod tests {
             calendar_text(3, 1, "a", "b", &Tally { added: 2, updated: 0, unchanged: 0 }, false),
             "Calendar: 3 events read from a to b: 2 added, 0 updated, 0 unchanged. 1 had no identifier and were not kept."
         );
+    }
+
+    fn meeting_url(name: &str) -> String {
+        kb_files::file_url(&std::env::temp_dir().join(name)).unwrap()
+    }
+
+    #[test]
+    fn a_file_address_is_accepted_only_when_it_is_a_plain_file_path() {
+        let good = meeting_url("acta uno.txt");
+        assert_eq!(clean_file_url(&good).unwrap(), good);
+        assert_eq!(clean_file_url(" file:///C:/a/b.vtt ").unwrap(), "file:///C:/a/b.vtt");
+        for bad in [
+            "file://host/share/x.txt",
+            "file:///",
+            "file:///C:/dir/",
+            "file:///C:/x.txt#frag",
+            "file:///C:/x.txt?q=1",
+            "http://a.example/x.txt",
+            "https://a.example/",
+            "javascript:alert(1)",
+            "",
+            "C:\\x.txt",
+        ] {
+            assert!(clean_file_url(bad).is_err(), "{bad}");
+        }
+        let long = format!("file:///C:/{}", "a".repeat(MAX_URL));
+        assert!(clean_file_url(&long).is_err());
+        // a page can never supply one
+        assert!(clean_url(&good).is_err());
+        let from_page = serde_json::json!({"title": "T", "url": good, "host": "x", "text": "t", "chars": 1});
+        assert!(parse_page(&from_page).is_err());
+    }
+
+    #[test]
+    fn the_path_and_the_tags_of_add_file_are_read() {
+        assert_eq!(parse_add_file(r"C:\a b\c.txt #One #one #two").unwrap(), (r"C:\a b\c.txt".to_owned(), tags(&["one", "two"])));
+        assert_eq!(parse_add_file(r#""C:\a b\c.vtt" #x"#).unwrap(), (r"C:\a b\c.vtt".to_owned(), tags(&["x"])));
+        assert_eq!(parse_add_file(r"C:\a.srt").unwrap(), (r"C:\a.srt".to_owned(), Vec::new()));
+        for bad in ["", "   ", "#tag", r#""C:\a.txt"#, r#""C:\a.txt" word"#, r"C:\a.txt #bad_tag"] {
+            assert!(parse_add_file(bad).is_err(), "{bad}");
+        }
+        assert_eq!(parse_add_file("").unwrap_err(), FILE_ADD_USAGE);
+        // the word `file` does not touch `/kb add [@app] [#tag]`
+        assert_eq!(kb_files::file_arguments("@Instagram:two #a"), None);
+        assert_eq!(kb_files::file_arguments("#a"), None);
+        assert_eq!(kb_files::file_arguments(""), None);
+        assert_eq!(parse_add("@Instagram:two #a").unwrap(), (Some("Instagram:two".to_owned()), tags(&["a"])));
+        assert!(parse_add("file").is_err());
+    }
+
+    #[test]
+    fn a_meeting_item_is_stored_found_by_its_source_and_shown_by_its_file_name() {
+        let conn = memory();
+        let prepared = kb_files::prepare(
+            &std::env::temp_dir().join("2026-12-10 acta.md"),
+            kb_files::Format::Markdown,
+            "# Budget review\n\nThe zebra budget was approved.",
+            None,
+            50,
+            MAX_TEXT,
+            MAX_TITLE,
+        )
+        .unwrap();
+        let first = file_item(&prepared, 100).unwrap();
+        assert_eq!((first.source.as_str(), first.kind.as_str(), first.title.as_str()), ("meeting", "minutes", "Budget review"));
+        assert_eq!(first.key, first.url);
+        let Stored::Added(id) = put_item(&conn, &first).unwrap() else { panic!() };
+        add_tags(&conn, id, &tags(&["acta"])).unwrap();
+        // the same file again with the same content
+        assert_eq!(put_item(&conn, &file_item(&prepared, 200).unwrap()).unwrap(), Stored::Unchanged(id));
+        // the same path with changed content updates the same row
+        let edited = kb_files::prepare(
+            &std::env::temp_dir().join("2026-12-10 acta.md"),
+            kb_files::Format::Markdown,
+            "# Budget review\n\nThe zebra budget was rejected.",
+            None,
+            50,
+            MAX_TEXT,
+            MAX_TITLE,
+        )
+        .unwrap();
+        assert_eq!(put_item(&conn, &file_item(&edited, 300).unwrap()).unwrap(), Stored::Updated(id));
+        // a page of another source with the same words
+        put_item(&conn, &item("https://a.example/1", "a.example", "Zebras", "the zebra", 10)).unwrap();
+        let all = find_items(&conn, &words("zebra"), &[], None).unwrap().0;
+        assert_eq!(all.len(), 2);
+        let meeting = find_items(&conn, &words("zebra rejected"), &tags(&["acta"]), Some(MEETING_SOURCE)).unwrap().0;
+        assert_eq!(meeting.len(), 1);
+        assert_eq!(meeting[0].source, "meeting");
+        let text = about_text("zebra", &meeting, false, &MailPart::NotAsked, utc());
+        assert!(text.contains("meeting (1)"), "{text}");
+        assert!(text.contains("Budget review — 2026-12-10 acta.md"), "{text}");
+        assert!(!text.contains("file:///"), "{text}");
+        let listed = list_items(&conn, &[], Some(MEETING_SOURCE)).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert!(list_text(&listed, utc()).ends_with("meeting Budget review 2026-12-10 acta.md"));
+        // the other sources keep the address as the reference
+        assert_eq!(shown_reference("a.example", "https://a.example/1"), "https://a.example/1");
+        assert_eq!(shown_reference("calendar", &meeting_url("x.txt")), meeting_url("x.txt"));
+        assert_eq!(shown_reference("meeting", "not a file address"), "not a file address");
+        assert_eq!(shown_reference("meeting", &meeting_url("acta uno.txt")), "acta uno.txt");
+    }
+
+    #[test]
+    fn the_meeting_source_is_a_valid_filter_word() {
+        assert_eq!(parse_filters("budget @meeting", ABOUT_USAGE, true).unwrap().source.as_deref(), Some("meeting"));
+        assert_eq!(parse_filters("@Meeting", LIST_USAGE, false).unwrap().source.as_deref(), Some("meeting"));
+        assert_eq!(valid_source("meeting").unwrap(), MEETING_SOURCE);
+        assert!(KB_USAGE.contains("/kb add file <path>"));
     }
 
     #[test]
