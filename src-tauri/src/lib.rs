@@ -66,6 +66,7 @@ mod pack_host;
 mod page_clean;
 mod page_context;
 mod page_dom;
+mod page_download;
 mod page_host;
 mod page_images;
 mod page_look;
