@@ -1101,7 +1101,7 @@ mod sign_in_popup_tests {
         assert!(too_soon(Some(first), first));
         assert!(too_soon(Some(first), first + NEW_TAB_GAP - std::time::Duration::from_millis(1)));
         assert!(!too_soon(Some(first), first + NEW_TAB_GAP));
-        assert!(!too_soon(Some(first + NEW_TAB_GAP), first));
+        assert!(too_soon(Some(first + NEW_TAB_GAP), first), "a clock that went back counts as no time passed");
     }
 
     fn url(s: &str) -> Url {
