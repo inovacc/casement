@@ -236,9 +236,9 @@ impl Stored {
 
 /// Keeps `item`: a new row; the same source and key with another body updates the row (same id); the same body changes nothing.
 fn put_item(conn: &Connection, item: &NewItem) -> Result<Stored, String> {
-    let found: Option<(i64, String, String)> = conn
-        .query_row("SELECT id, hash, title FROM kb_item WHERE source = ?1 AND key = ?2", params![item.source, item.key], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+    let found: Option<(i64, String, String, String)> = conn
+        .query_row("SELECT id, hash, title, url FROM kb_item WHERE source = ?1 AND key = ?2", params![item.source, item.key], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
         })
         .optional()
         .map_err(|e| e.to_string())?;
@@ -251,8 +251,8 @@ fn put_item(conn: &Connection, item: &NewItem) -> Result<Stored, String> {
             .map_err(|e| e.to_string())?;
             Ok(Stored::Added(conn.last_insert_rowid()))
         }
-        Some((id, hash, title)) if hash == item.hash && title == item.title => Ok(Stored::Unchanged(id)),
-        Some((id, _, _)) => {
+        Some((id, hash, title, url)) if hash == item.hash && title == item.title && url == item.url => Ok(Stored::Unchanged(id)),
+        Some((id, _, _, _)) => {
             conn.execute(
                 "UPDATE kb_item SET title = ?2, body = ?3, url = ?4, at = ?5, hash = ?6, added_at = ?7 WHERE id = ?1",
                 params![id, item.title, item.body, item.url, item.at, item.hash, item.added_at],
@@ -626,11 +626,14 @@ fn sync_items(conn: &Connection, items: &[NewItem]) -> Result<Tally, String> {
 }
 
 /// The reply of `/kb sync calendar`.
-fn calendar_text(read: usize, from: &str, to: &str, tally: &Tally, more: bool) -> String {
+fn calendar_text(read: usize, skipped: usize, from: &str, to: &str, tally: &Tally, more: bool) -> String {
     let mut text = format!(
         "Calendar: {read} events read from {from} to {to}: {} added, {} updated, {} unchanged.",
         tally.added, tally.updated, tally.unchanged
     );
+    if skipped > 0 {
+        text.push_str(&format!(" {skipped} had no identifier and were not kept."));
+    }
     if more {
         text.push_str(&format!(" There were more than {CALENDAR_CEILING}; the rest was not read."));
     }
@@ -661,7 +664,8 @@ fn sync_calendar(app: &AppHandle, back: u32, ahead: u32, offset: FixedOffset) ->
             Ok((tally, u64::try_from(written).unwrap_or(u64::MAX)))
         })
         .map_err(|_| "The database refused the events; nothing was kept.".to_owned())?;
-    Ok(calendar_text(events.len(), &day(from.timestamp(), offset), &day(to.timestamp(), offset), &tally, more))
+    let skipped = events.len().saturating_sub(items.len());
+    Ok(calendar_text(events.len(), skipped, &day(from.timestamp(), offset), &day(to.timestamp(), offset), &tally, more))
 }
 
 /// `/kb about`: the knowledge items and the kept messages, in one reply. A failure of the mail store is told in fixed words.
@@ -844,6 +848,13 @@ mod tests {
         assert_eq!(retitled, Stored::Updated(id));
         let title: String = conn.query_row("SELECT title FROM kb_item WHERE id = ?1", [id], |r| r.get(0)).unwrap();
         assert_eq!(title, "One final");
+        // the same title and text under a new link is an update too: the link kept is the one given now
+        let mut moved = item("https://a.example/p", "a.example", "One final", "gamma delta", 360);
+        moved.url = "https://a.example/p?v=2".to_owned();
+        assert_eq!(put_item(&conn, &moved).unwrap(), Stored::Updated(id));
+        assert_eq!(put_item(&conn, &moved).unwrap(), Stored::Unchanged(id));
+        let moved_back = item("https://a.example/p", "a.example", "One final", "gamma delta", 370);
+        assert_eq!(put_item(&conn, &moved_back).unwrap(), Stored::Updated(id));
         let other = put_item(&conn, &item("https://b.example/p", "b.example", "Two", "alpha", 400)).unwrap();
         assert!(matches!(other, Stored::Added(n) if n != id));
         // the index follows the update: the old body is gone, the new one is found
@@ -1133,16 +1144,20 @@ mod tests {
     fn the_calendar_reply() {
         let tally = Tally { added: 3, updated: 1, unchanged: 2 };
         assert_eq!(
-            calendar_text(6, "2026-09-11", "2027-02-08", &tally, false),
+            calendar_text(6, 0, "2026-09-11", "2027-02-08", &tally, false),
             "Calendar: 6 events read from 2026-09-11 to 2027-02-08: 3 added, 1 updated, 2 unchanged."
         );
         assert_eq!(
-            calendar_text(2000, "a", "b", &Tally::default(), true),
+            calendar_text(2000, 0, "a", "b", &Tally::default(), true),
             "Calendar: 2000 events read from a to b: 0 added, 0 updated, 0 unchanged. There were more than 2000; the rest was not read."
         );
         assert_eq!(
-            calendar_text(0, "a", "b", &Tally::default(), false),
+            calendar_text(0, 0, "a", "b", &Tally::default(), false),
             "Calendar: 0 events read from a to b: 0 added, 0 updated, 0 unchanged."
+        );
+        assert_eq!(
+            calendar_text(3, 1, "a", "b", &Tally { added: 2, updated: 0, unchanged: 0 }, false),
+            "Calendar: 3 events read from a to b: 2 added, 0 updated, 0 unchanged. 1 had no identifier and were not kept."
         );
     }
 
