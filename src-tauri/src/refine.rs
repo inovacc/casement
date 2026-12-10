@@ -300,7 +300,12 @@ pub(crate) fn fill_ok(expected: usize, got: usize) -> bool {
 /// FNV-1a, 32 bits, over the UTF-16 units of `text`'s characters that `\s` does not match: what the page computes with
 /// `Math.imul(h, 0x01000193) >>> 0`. The multiplication wraps by the algorithm's definition (it is a hash, not a count).
 pub(crate) fn fnv_nonspace(text: &str) -> u32 {
-    let mut h: u32 = 0x811c_9dc5;
+    fnv_nonspace_from(text, 0x811c_9dc5)
+}
+
+/// The same hash started from `basis`. A second basis gives a second, independent 32 bits for the mark.
+pub(crate) fn fnv_nonspace_from(text: &str, basis: u32) -> u32 {
+    let mut h: u32 = basis;
     for c in text.chars().filter(|c| !is_js_space(*c)) {
         let mut buf = [0u16; 2];
         for unit in c.encode_utf16(&mut buf).iter() {
@@ -311,14 +316,20 @@ pub(crate) fn fnv_nonspace(text: &str) -> u32 {
     h
 }
 
-/// The mark of a text: its non-space count and its hash, `"<count>:<hash>"`, as the page reads them from the message box.
+/// The second basis of the mark.
+const SECOND_BASIS: u32 = 0x9e37_79b9;
+
+/// The mark of a text: its non-space count and two hashes of it, `"<count>:<hash>:<second hash>"`, as the page reads them
+/// from the message box. A text of another content has to agree in length and in 64 bits to carry the same mark.
 pub(crate) fn mark_of(message: &str) -> String {
-    format!("{}:{}", nonspace_len(message), fnv_nonspace(message))
+    format!("{}:{}:{}", nonspace_len(message), fnv_nonspace(message), fnv_nonspace_from(message, SECOND_BASIS))
 }
 
 /// Whether a box's mark is that of a text an earlier run of this project sent (and ChatGPT put back as the page's draft).
 pub(crate) fn own_leftover(mark: &str, marks: &[String]) -> bool {
-    !mark.starts_with("0:") && marks.iter().any(|m| m == mark)
+    // Three parts, none of them 0: an empty box, and a hash the page did not give (read as 0), match nothing.
+    let parts: Vec<&str> = mark.split(':').collect();
+    parts.len() == 3 && parts.iter().all(|p| *p != "0") && marks.iter().any(|m| m == mark)
 }
 
 // ---- what a page says ------------------------------------------------------------------------------------------------------
@@ -631,9 +642,9 @@ const IDS_JS: &str = r#"({ids:(()=>{const out=[];for(const a of document.querySe
 /// The page's path, whether the message box is there and its title.
 const POLL_JS: &str = r#"({p:location.pathname,e:!!document.querySelector('form .ProseMirror[contenteditable="true"]'),t:String(document.title||'').slice(0,300)})"#;
 /// The characters the message box holds, spaces (`\s`) not counted, or -1 with no box; their FNV-1a hash `h`; and the page's path.
-const BOX_JS: &str = r#"(()=>{const e=document.querySelector('form .ProseMirror[contenteditable="true"]');if(!e)return {n:-1,h:0,p:location.pathname};const t=e.innerText.replace(/\s/g,'');const fnv=t=>{let h=0x811c9dc5;for(let i=0;i<t.length;i++){h^=t.charCodeAt(i);h=Math.imul(h,0x01000193)>>>0}return h};return {n:t.length,h:fnv(t),p:location.pathname}})()"#;
+const BOX_JS: &str = r#"(()=>{const e=document.querySelector('form .ProseMirror[contenteditable="true"]');if(!e)return {n:-1,h:"0",g:"0",p:location.pathname};const t=e.innerText.replace(/\s/g,'');const fnv=(t,h)=>{for(let i=0;i<t.length;i++){h^=t.charCodeAt(i);h=Math.imul(h,0x01000193)>>>0}return h};return {n:t.length,h:String(fnv(t,0x811c9dc5)),g:String(fnv(t,0x9e3779b9)),p:location.pathname}})()"#;
 /// Clears the box when it still holds the text with count `@N@` and hash `@H@` (replaced before it is sent): select all, delete.
-const CLEAR_JS: &str = r#"(()=>{const e=document.querySelector('form .ProseMirror[contenteditable="true"]');if(!e)return {r:'changed'};const t=e.innerText.replace(/\s/g,'');const fnv=t=>{let h=0x811c9dc5;for(let i=0;i<t.length;i++){h^=t.charCodeAt(i);h=Math.imul(h,0x01000193)>>>0}return h};if(t.length!==@N@||fnv(t)!==@H@)return {r:'changed'};e.focus();const g=document.createRange();g.selectNodeContents(e);const s=window.getSelection();s.removeAllRanges();s.addRange(g);document.execCommand('delete');return {r:'cleared',n:e.innerText.replace(/\s/g,'').length}})()"#;
+const CLEAR_JS: &str = r#"(()=>{const e=document.querySelector('form .ProseMirror[contenteditable="true"]');if(!e)return {r:'changed'};const t=e.innerText.replace(/\s/g,'');const fnv=(t,h)=>{for(let i=0;i<t.length;i++){h^=t.charCodeAt(i);h=Math.imul(h,0x01000193)>>>0}return h};if(t.length!==@N@||fnv(t,0x811c9dc5)!==@H@||fnv(t,0x9e3779b9)!==@G@)return {r:'changed'};e.focus();const g=document.createRange();g.selectNodeContents(e);const s=window.getSelection();s.removeAllRanges();s.addRange(g);document.execCommand('delete');return {r:'cleared',n:e.innerText.replace(/\s/g,'').length}})()"#;
 /// The sentence added when a run cleared the earlier run's leftover.
 const CLEARED: &str = " The project's box held the text of an earlier refine already sent; it was cleared.";
 /// Presses "Send" in the form when it is there and enabled.
@@ -720,12 +731,13 @@ fn open_project(page: &Webview, name: &str) -> Result<(), Fail> {
 struct BoxRead {
     n: usize,
     h: u64,
+    g: u64,
 }
 
 impl BoxRead {
     /// The box's mark, as [`mark_of`] writes a text's.
     fn mark(&self) -> String {
-        format!("{}:{}", self.n, self.h)
+        format!("{}:{}:{}", self.n, self.h, self.g)
     }
 }
 
@@ -733,7 +745,7 @@ fn read_box(page: &Webview) -> Result<BoxRead, Fail> {
     let v = eval(page, BOX_JS).map_err(|e| fail("box-read", format!("ChatGPT's page could not be read ({e}); nothing was sent.")))?;
     let n = usize::try_from(v["n"].as_i64().unwrap_or(-1))
         .map_err(|_| fail("box-read", "ChatGPT's page shows no message box; nothing was sent."))?;
-    Ok(BoxRead { n, h: hash_of(&v["h"]) })
+    Ok(BoxRead { n, h: hash_of(&v["h"]), g: hash_of(&v["g"]) })
 }
 
 /// The page's 32-bit hash as it arrives: a whole number, or the same value as a float (the bridge gave `0` for
@@ -755,7 +767,7 @@ pub(crate) fn hash_of(value: &Value) -> u64 {
 /// Clears the box when it still holds exactly the leftover `read` saw (count and hash re-read in the same expression).
 fn clear_leftover(page: &Webview, read: &BoxRead) -> Result<(), Fail> {
     let held = fail("box-not-empty", box_held_sentence(read.n));
-    let script = CLEAR_JS.replace("@N@", &read.n.to_string()).replace("@H@", &read.h.to_string());
+    let script = CLEAR_JS.replace("@N@", &read.n.to_string()).replace("@H@", &read.h.to_string()).replace("@G@", &read.g.to_string());
     let v = eval(page, &script).map_err(|_| fail("box-not-empty", box_held_sentence(read.n)))?;
     if v["r"] == "cleared" && v["n"].as_i64() == Some(0) {
         Ok(())
@@ -1137,20 +1149,23 @@ mod tests {
     fn a_texts_mark_is_its_count_and_the_fnv_hash_the_page_computes_and_spaces_do_not_change_it() {
         assert_eq!(fnv_nonspace(""), 2_166_136_261);
         assert_eq!(fnv_nonspace("d\u{ed}a uno \u{bf}qu\u{e9}? \u{1F600}"), 1_232_555_235, "measured in the live page");
-        assert_eq!(mark_of("d\u{ed}a uno \u{bf}qu\u{e9}? \u{1F600}"), "13:1232555235");
+        assert_eq!(mark_of("d\u{ed}a uno \u{bf}qu\u{e9}? \u{1F600}"), "13:1232555235:444217735", "both hashes measured in the live page");
         assert_eq!(mark_of("\u{ed}a\n\n  uno\u{bf}qu\u{e9}?\t\u{1F600}"), mark_of("\u{ed}auno\u{bf}qu\u{e9}?\u{1F600}"));
-        assert_eq!(mark_of(""), "0:2166136261");
+        assert_eq!(mark_of(""), "0:2166136261:2654435769");
         assert_ne!(mark_of("ab"), mark_of("ba"));
     }
 
     #[test]
     fn only_a_box_with_the_mark_of_an_earlier_sent_text_is_the_runs_own_leftover() {
-        let marks = vec!["13:1232555235".to_owned(), "5:7".to_owned()];
-        assert!(own_leftover("5:7", &marks));
-        assert!(!own_leftover("5:8", &marks));
-        assert!(!own_leftover("13:1", &marks));
-        assert!(!own_leftover("5:7", &[]));
-        assert!(!own_leftover("0:7", &["0:7".to_owned()]), "an empty box is never a leftover");
+        let marks = vec!["13:1232555235:444217735".to_owned(), "5:7:9".to_owned(), "5:7".to_owned(), "6:0:9".to_owned()];
+        assert!(own_leftover("5:7:9", &marks));
+        assert!(!own_leftover("5:8:9", &marks), "the first hash differs");
+        assert!(!own_leftover("5:7:8", &marks), "the second hash differs");
+        assert!(!own_leftover("13:1:444217735", &marks));
+        assert!(!own_leftover("5:7:9", &[]));
+        assert!(!own_leftover("5:7", &marks), "a mark of the two-part form matches nothing");
+        assert!(!own_leftover("6:0:9", &marks), "a hash the page did not give is read as 0 and matches nothing");
+        assert!(!own_leftover("0:7:9", &["0:7:9".to_owned()]), "an empty box is never a leftover");
     }
 
     #[test]
