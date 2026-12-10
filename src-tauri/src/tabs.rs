@@ -672,8 +672,49 @@ fn page_builder(app: &AppHandle, id: u32, profile: &str, url: Url) -> Result<Web
         // `location.href` to that link reached accounts.google.com/v3/signin/identifier); any other opens in a Browser tab.
         .on_new_window({
             let opener = app.clone();
-            move |url: Url, _features| {
+            let pace = Mutex::new(Pace::default());
+            move |url: Url, features| {
                 eprintln!("tabs: page {id} asked for a new window on {}", url.host_str().unwrap_or("no host"));
+                // A sign-in popup is a real window of the tab: the page that opened it waits for its answer and closes it
+                // (2026-12-10, Reddit's Google button, built with `ux_mode=popup`: moved into the tab, the sign-in had no
+                // window to answer to; `docs/BUGS.md` B-google-sign-in-popup-is-moved-into-the-tab). Only a window the page
+                // gave a size to (a popup, not a `target="_blank"` link) on one of the application's sign-in hosts; the
+                // window is built here, not left to the engine, so that it carries guards of its own (`sign_in_window`).
+                if sign_in_popup(scripts_app, &url, features.size().is_some()) {
+                    // One sign-in window per tab at a time, and paced like a new tab: a script cannot pile them up.
+                    let mine = format!("signin-{id}-");
+                    if opener.webview_windows().keys().any(|label| label.starts_with(&mine)) {
+                        eprintln!("tabs: page {id}: its sign-in window is already open; a second one refused");
+                        return tauri::webview::NewWindowResponse::Deny;
+                    }
+                    if !pace.lock().unwrap_or_else(|e| e.into_inner()).admit(std::time::Instant::now()) {
+                        eprintln!("tabs: page {id}: a sign-in window asked for too soon or too often, refused");
+                        return tauri::webview::NewWindowResponse::Deny;
+                    }
+                    return match sign_in_window(&opener, id, features) {
+                        Ok(window) => {
+                            eprintln!("tabs: page {id}: a sign-in popup, opened as a window");
+                            tauri::webview::NewWindowResponse::Create { window }
+                        }
+                        Err(e) => {
+                            eprintln!("tabs: page {id}: the sign-in window could not be made ({e}); refused");
+                            tauri::webview::NewWindowResponse::Deny
+                        }
+                    };
+                }
+                // Any other popup stays refused, as the page watcher refused it before the host took this answer
+                // (`src/watchers-boot.ts`); a request with no size is a link to a new tab and is routed below.
+                if features.size().is_some() {
+                    eprintln!("tabs: page {id}: a popup that is not a sign-in, refused");
+                    return tauri::webview::NewWindowResponse::Deny;
+                }
+                // A script can ask for a new tab without a person's act, and the page watcher no longer refuses it: one
+                // request is routed, another inside `NEW_TAB_GAP` of it is dropped, and so is one past `NEW_TAB_MOST` in
+                // `NEW_TAB_SPAN` (`Pace`).
+                if !pace.lock().unwrap_or_else(|e| e.into_inner()).admit(std::time::Instant::now()) {
+                    eprintln!("tabs: page {id}: a new tab asked for too soon or too often, dropped");
+                    return tauri::webview::NewWindowResponse::Deny;
+                }
                 let opener = opener.clone();
                 std::thread::spawn(move || new_window(&opener, id, url));
                 tauri::webview::NewWindowResponse::Deny
@@ -1017,6 +1058,157 @@ fn new_window(app: &AppHandle, id: u32, url: Url) {
 fn of_app(def: &apps::App, url: &Url) -> bool {
     def.start.into_iter().chain(apps::also(def.id).iter().copied()).any(|home| same_site(home, url))
         || (matches!(url.scheme(), "http" | "https") && url.host_str().is_some_and(|host| apps::knows(def, host)))
+}
+
+/// Whether a page's request for a new window is a sign-in popup of its application `of`: an https address on one of the
+/// application's sign-in hosts (`apps::sign_in_hosts`), asked for with a size. A link that opens a new tab has none.
+fn sign_in_popup(of: Option<&str>, url: &Url, sized: bool) -> bool {
+    sized
+        && url.scheme() == "https"
+        && of.zip(url.host_str()).is_some_and(|(app, host)| apps::sign_in_hosts(app).iter().any(|domain| apps::under_host(host, domain)))
+}
+
+/// The shortest time between two new tabs one page may ask for (the downloads watcher's two seconds, spec/26 section 27.4).
+const NEW_TAB_GAP: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Whether a request at `now` comes too soon after the one routed at `last`.
+fn too_soon(last: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    last.is_some_and(|last| now.saturating_duration_since(last) < NEW_TAB_GAP)
+}
+
+/// The most new tabs and sign-in windows one page gets inside `NEW_TAB_SPAN`.
+const NEW_TAB_MOST: usize = 10;
+/// The span `NEW_TAB_MOST` is counted over, ending at each request (a rolling span, not a fixed one).
+const NEW_TAB_SPAN: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// What one tab was granted: the times of its last new tabs and sign-in windows, at most `NEW_TAB_MOST`, oldest first.
+#[derive(Default)]
+struct Pace {
+    granted: std::collections::VecDeque<std::time::Instant>,
+}
+
+impl Pace {
+    /// Whether a request at `now` is granted, and kept when it is: not inside `NEW_TAB_GAP` of the last one, and not
+    /// when `NEW_TAB_MOST` were already granted in the `NEW_TAB_SPAN` that ends at `now`.
+    fn admit(&mut self, now: std::time::Instant) -> bool {
+        if too_soon(self.granted.back().copied(), now) {
+            return false;
+        }
+        while self.granted.front().is_some_and(|first| now.saturating_duration_since(*first) >= NEW_TAB_SPAN) {
+            self.granted.pop_front();
+        }
+        if self.granted.len() >= NEW_TAB_MOST {
+            return false;
+        }
+        self.granted.push_back(now);
+        true
+    }
+}
+
+/// The window of a sign-in popup, tied to the page that asked for it (`window_features` gives it that page's engine
+/// environment, so its profile and cookies). Its guards: every permission request goes to the browser layer, which
+/// refuses it; it opens no window of its own; it follows only https addresses. It may leave the sign-in host: a sign-in
+/// passes through other hosts before it answers the page (not restricted here, and not proven safe to restrict).
+fn sign_in_window(app: &AppHandle, id: u32, features: tauri::webview::NewWindowFeatures) -> Result<tauri::WebviewWindow, String> {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let blank = Url::parse("about:blank").map_err(|e| e.to_string())?;
+    let window = tauri::WebviewWindowBuilder::new(app, format!("signin-{id}-{n}"), WebviewUrl::External(blank))
+        .window_features(features)
+        .title("Sign in")
+        .on_permission_request(crate::watchers::browser_layer(app.clone()))
+        .on_navigation(|url: &Url| matches!(url.scheme(), "https" | "about"))
+        .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
+        .on_document_title_changed(|window, title| {
+            let _ = window.set_title(&title);
+        })
+        .build()
+        .map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    close_when_emptied(window.clone());
+    Ok(window)
+}
+
+/// Closes a sign-in window once its page is gone. When the page calls `window.close()`, the engine layer destroys only the
+/// page's own child window (`wry`, `webview2/mod.rs`, the `WindowCloseRequested` handler) and the frame stays, blank
+/// (2026-12-10: a finished sign-in left a white "Sign In - Google Accounts" window behind the application). Looked at
+/// twice a second while the window exists; ends when the window is closed, by this or by the person.
+#[cfg(windows)]
+fn close_when_emptied(window: tauri::WebviewWindow) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindow, GW_CHILD};
+    std::thread::spawn(move || {
+        let mut seen = false;
+        let mut waited = 0u32;
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            let Ok(frame) = window.hwnd() else { return };
+            // SAFETY: `GetWindow` only reads the window tree; a handle that is no longer a window makes it fail.
+            let has_page = unsafe { GetWindow(HWND(frame.0), GW_CHILD) }.is_ok_and(|child| !child.is_invalid());
+            if has_page {
+                seen = true;
+            } else if seen {
+                eprintln!("tabs: a sign-in window lost its page; closed");
+                let _ = window.close();
+                return;
+            } else {
+                waited += 1;
+                if waited > 20 {
+                    return;
+                }
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod sign_in_popup_tests {
+    use super::*;
+
+    #[test]
+    fn a_second_new_tab_is_too_soon_until_the_gap_has_passed() {
+        let first = std::time::Instant::now();
+        assert!(!too_soon(None, first));
+        assert!(too_soon(Some(first), first));
+        assert!(too_soon(Some(first), first + NEW_TAB_GAP - std::time::Duration::from_millis(1)));
+        assert!(!too_soon(Some(first), first + NEW_TAB_GAP));
+        assert!(too_soon(Some(first + NEW_TAB_GAP), first), "a clock that went back counts as no time passed");
+    }
+
+    #[test]
+    fn a_page_gets_at_most_so_many_new_tabs_in_the_span() {
+        let start = std::time::Instant::now();
+        let mut pace = Pace::default();
+        assert!(pace.admit(start));
+        assert!(!pace.admit(start + std::time::Duration::from_millis(1)), "inside the gap");
+        let most = u32::try_from(NEW_TAB_MOST).unwrap();
+        // The rest of the ten, bunched at the end of the span that began at `start`.
+        let late = start + NEW_TAB_SPAN - NEW_TAB_GAP * most;
+        for n in 1..most {
+            assert!(pace.admit(late + NEW_TAB_GAP * n), "request {n} is inside the count");
+        }
+        assert!(!pace.admit(start + NEW_TAB_SPAN - std::time::Duration::from_millis(1)), "inside the gap of the last");
+        assert!(pace.admit(start + NEW_TAB_SPAN), "the first one left the span, so one more fits");
+        assert!(!pace.admit(start + NEW_TAB_SPAN + NEW_TAB_GAP), "ten are still inside the span that ends here");
+        assert!(pace.admit(late + NEW_TAB_GAP + NEW_TAB_SPAN), "the second one left the span");
+    }
+
+    fn url(s: &str) -> Url {
+        Url::parse(s).unwrap()
+    }
+
+    #[test]
+    fn only_a_sized_https_window_on_the_applications_sign_in_host_is_a_popup() {
+        let google = url("https://accounts.google.com/gsi/select");
+        assert!(sign_in_popup(Some("reddit"), &google, true));
+        assert!(!sign_in_popup(Some("reddit"), &google, false), "a link to a new tab has no size");
+        assert!(!sign_in_popup(None, &google, true), "a tab of no application");
+        assert!(!sign_in_popup(Some("whatsapp"), &google, true), "an application with no Google sign-in");
+        assert!(!sign_in_popup(Some("reddit"), &url("http://accounts.google.com/"), true), "not https");
+        assert!(!sign_in_popup(Some("reddit"), &url("https://accounts.google.com.evil.example/"), true));
+        assert!(!sign_in_popup(Some("reddit"), &url("https://www.reddit.com/login"), true), "its own host is not a sign-in host");
+        assert!(sign_in_popup(Some("teams"), &url("https://login.microsoftonline.com/common/oauth2"), true));
+    }
 }
 
 fn same_site(start: &str, url: &Url) -> bool {

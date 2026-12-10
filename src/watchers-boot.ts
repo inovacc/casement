@@ -31,5 +31,11 @@ function send(report: PermissionReport): void {
 // them. Refusing them in this early page-world hook would keep an allowed request from ever reaching that handler. Observed
 // 2026-12-09 in Gmail and WhatsApp: with the notifications hook installed, `Notification.permission` read "denied" and
 // `Notification.requestPermission()` answered "denied" while `navigator.permissions.query` read "granted".
-const HOST_ANSWERS: readonly string[] = ["microphone", "camera", "notifications"];
+// A new window is answered by the host too (`src-tauri/src/tabs.rs`, `on_new_window`), which knows the tab's application and
+// its sign-in hosts: a sign-in popup becomes a real window, any other popup is refused there, a link to a new tab is routed.
+// Observed 2026-12-10 in Reddit: with the window hook installed, a real click on Google's sign-in button (its frame built
+// with `ux_mode=popup`) reached nothing, because `window.open` answered `null` inside the page; started with
+// `task run:without WITHOUT=watchers` the same click opened Google's sign-in window (`docs/BUGS.md`,
+// B-google-sign-in-popup-is-moved-into-the-tab).
+const HOST_ANSWERS: readonly string[] = ["microphone", "camera", "notifications", "window"];
 installWatchers(send, { kinds: WATCHER_KINDS.filter((kind) => !HOST_ANSWERS.includes(kind)) });
