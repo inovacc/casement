@@ -56,14 +56,14 @@ const PARALLEL: usize = 3;
 /// Where each consult's own tab opens: a temporary chat from the start.
 const TEMPORARY_URL: &str = "https://chatgpt.com/?temporary-chat=true";
 /// The longest a fresh tab may take to show ChatGPT's editor.
-const READY: Duration = Duration::from_secs(60);
+pub(crate) const READY: Duration = Duration::from_secs(60);
 
 /// Takes a consult slot; false when [`PARALLEL`] consults already run.
-fn take_slot() -> bool {
+pub(crate) fn take_slot() -> bool {
     RUNNING.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| (n < PARALLEL).then_some(n + 1)).is_ok()
 }
 
-fn free_slot() {
+pub(crate) fn free_slot() {
     let _ = RUNNING.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| Some(n.saturating_sub(1)));
 }
 
@@ -80,19 +80,25 @@ impl OwnTab {
         let url = tauri::Url::parse(TEMPORARY_URL).map_err(|e| e.to_string())?;
         let (id, page) = crate::tabs::open_background(app, "chatgpt", url)?;
         let tab = OwnTab { app: app.clone(), id, page };
-        let until = Instant::now() + READY;
-        loop {
-            let ready = eval(&tab.page, "({r:!!document.querySelector('.ProseMirror[contenteditable=\"true\"]')})")
-                .map(|v| v["r"] == Value::Bool(true))
-                .unwrap_or(false);
-            if ready {
-                return Ok(tab);
-            }
-            if Instant::now() > until {
-                return Err("the new ChatGPT tab did not show its editor within a minute; is ChatGPT signed in?".into());
-            }
-            std::thread::sleep(Duration::from_secs(2));
+        wait_editor(&tab.page)?;
+        Ok(tab)
+    }
+}
+
+/// Waits until the tab shows ChatGPT's editor, at most [`READY`] (shared with `refine.rs`).
+pub(crate) fn wait_editor(page: &Webview) -> Result<(), String> {
+    let until = Instant::now() + READY;
+    loop {
+        let ready = eval(page, "({r:!!document.querySelector('.ProseMirror[contenteditable=\"true\"]')})")
+            .map(|v| v["r"] == Value::Bool(true))
+            .unwrap_or(false);
+        if ready {
+            return Ok(());
         }
+        if Instant::now() > until {
+            return Err("the new ChatGPT tab did not show its editor within a minute; is ChatGPT signed in?".into());
+        }
+        std::thread::sleep(Duration::from_secs(2));
     }
 }
 
@@ -124,7 +130,7 @@ fn temporary(page: &Webview) -> Result<(), String> {
 }
 
 /// How many answers the chat shows.
-fn answers(page: &Webview) -> Result<u64, String> {
+pub(crate) fn answers(page: &Webview) -> Result<u64, String> {
     Ok(eval(page, "({n:document.querySelectorAll('[data-response-body]').length})")?["n"].as_u64().unwrap_or(0))
 }
 
@@ -147,7 +153,7 @@ fn send(page: &Webview, text: &str) -> Result<u64, String> {
 }
 
 /// Waits until ChatGPT shows one more answer and no "Stop" button, and answers its text.
-fn answer(page: &Webview, before: u64) -> Result<String, String> {
+pub(crate) fn answer(page: &Webview, before: u64) -> Result<String, String> {
     let deadline = Instant::now() + ANSWER;
     loop {
         std::thread::sleep(Duration::from_secs(2));

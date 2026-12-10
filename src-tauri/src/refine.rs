@@ -1,0 +1,1034 @@
+//! `/refine <text>`, `/refine file <path>` and `casement refine <file or text>`: the owner refines a design idea in a chat of a
+//! named ChatGPT project, in the application's own ChatGPT tab (operator's request, 2026-12-10).
+//!
+//! The smallest form: open the project, send the saved prompt plus the seed as ONE first message (the page has no separate
+//! system turn), wait for the answer and keep it under `consults\<tag>\answer.md` in the data root (`paths.rs`). The chat stays
+//! in the ChatGPT tab for the owner to continue in; the tab is not closed. Downloading the final file is NOT built: it is not
+//! proven in the live page yet.
+//!
+//! The saved prompt is the constant [`PROMPT`] for this slice; letting the owner set it in a row is a later slice.
+//!
+//! Every step in the page was first done by hand in the live ChatGPT tab through `/tab run @chatgpt` on 2026-12-10: the
+//! sidebar's `a[href*="/g/g-p-"]` links, `/g/<id>/project` and its `ChatGPT - <name>` title, the message box
+//! `form .ProseMirror[contenteditable="true"]`, `execCommand('insertText')` over a Range, the `Send` button of the form, the chat
+//! path `/g/g-p-…/c/<id>` after it and `[data-response-body]` for the answer. What a page supplies (a title, a path) is untrusted:
+//! bounded, control characters removed, never markup.
+//!
+//! One run is one row of `refine_run` (migration 10 of `app_state.rs`): `started`, then `sent`, then `answered`, or `failed`.
+//! The run's `tag` is a ULID (`ulid`, already a dependency; no workspace crate makes a UUID v7).
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use broker::Broker;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Value};
+use tauri::{AppHandle, Emitter, Manager, Webview};
+
+use crate::chatgpt_consult::{answer, answers, free_slot, root, take_slot, wait_editor, READY};
+use crate::site_map::run::eval;
+
+/// The saved prompt: sent before the seed in the one first message.
+pub(crate) const PROMPT: &str = "Eres un grupo de expertos en el tema de la semilla que sigue. Todo lo que se escriba en esta conversación tiene un solo fin: producir al final UN archivo descargable (Markdown) con el diseño refinado. No escribas el archivo hasta que yo diga «ok, generar archivo». Mientras tanto: critica, pregunta lo que falte, propone, y desglosa por entregables, olas y criterios de aceptación.\n\n# Semilla\n\n";
+/// The project used when none is named.
+const DEFAULT_PROJECT: &str = "Casement";
+/// The fewest and the most characters of a seed, after trimming.
+const SEED_MAX: usize = 60_000;
+/// The most bytes of a seed file.
+const FILE_MAX: u64 = 200_000;
+/// The most characters put in the message box at once.
+const PIECE_MAX: usize = 3_000;
+/// The most projects whose page is visited to find one by its title.
+const PROJECTS_MAX: usize = 12;
+/// The most characters of a project name.
+const NAME_MAX: usize = 60;
+/// The first word of the command line.
+const CLI_WORD: &str = "refine";
+/// What the page's title starts with on a project's page.
+const TITLE_PREFIX: &str = "ChatGPT - ";
+/// Where a fresh ChatGPT tab opens when none is open.
+const CHATGPT_URL: &str = "https://chatgpt.com/";
+/// The audit name of the run's writes.
+const WRITTEN: &str = "refine_run.written";
+
+const USAGE: &str =
+    "Use /refine <text>, /refine file <path> or /refine status; put project=<name> first to choose the ChatGPT project (default Casement).";
+const CLI_USAGE: &str = "Use casement refine [--project <name>] <file or text>.";
+const BUSY: &str = "A refine is running already, or the ChatGPT slots are all taken; try again when one ends. Nothing was sent.";
+const GRANTS: &str = "Turn on `/preference chatgpt.page-read on` and `/preference chatgpt.page-actions on` first; nothing was sent.";
+const NO_DATABASE: &str = "The database is not available; nothing was sent.";
+const SEND_UNCONFIRMED: &str =
+    "ChatGPT did not confirm the send: the message box did not empty or the page did not move to a project chat. Check the ChatGPT tab.";
+
+/// The one refine at a time; a run also holds a consult slot.
+static REFINING: AtomicBool = AtomicBool::new(false);
+
+/// The hold on the one refine and its consult slot, given back when the run ends however it ends.
+struct Held;
+
+impl Held {
+    fn take() -> Option<Self> {
+        if REFINING.swap(true, Ordering::SeqCst) {
+            return None;
+        }
+        if !take_slot() {
+            REFINING.store(false, Ordering::SeqCst);
+            return None;
+        }
+        Some(Held)
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        free_slot();
+        REFINING.store(false, Ordering::SeqCst);
+    }
+}
+
+// ---- arguments -------------------------------------------------------------------------------------------------------------
+
+/// Where the seed comes from.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Seed {
+    Text(String),
+    File(PathBuf),
+}
+
+/// What `/refine` was asked.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Parsed {
+    Status,
+    Run { project: String, seed: Seed },
+}
+
+/// A page-supplied or typed name: control characters removed, trimmed, at most [`NAME_MAX`] characters.
+pub(crate) fn clean_name(raw: &str) -> String {
+    let kept: String = raw.chars().filter(|c| !c.is_control()).collect();
+    kept.trim().chars().take(NAME_MAX).collect::<String>().trim().to_owned()
+}
+
+/// A page-supplied text: control characters removed, at most `max` characters.
+fn clean_text(raw: &str, max: usize) -> String {
+    raw.chars().filter(|c| !c.is_control()).take(max).collect()
+}
+
+fn split_word(text: &str) -> (&str, &str) {
+    match text.find(char::is_whitespace) {
+        Some(i) => (&text[..i], &text[i..]),
+        None => (text, ""),
+    }
+}
+
+/// `text` trimmed, when it holds 1 to [`SEED_MAX`] characters.
+pub(crate) fn check_seed(text: &str) -> Result<String, String> {
+    let seed = text.trim();
+    let n = seed.chars().count();
+    if n == 0 {
+        return Err("The seed is empty; nothing was sent.".into());
+    }
+    if n > SEED_MAX {
+        return Err(format!("The seed holds {n} characters; the most is {SEED_MAX}; nothing was sent."));
+    }
+    Ok(seed.to_owned())
+}
+
+/// The seed a file holds: UTF-8, at most [`FILE_MAX`] bytes. A refusal never quotes the file.
+pub(crate) fn read_seed(path: &Path) -> Result<String, String> {
+    let unreadable = || "The file could not be read; nothing was sent.".to_owned();
+    let meta = std::fs::metadata(path).map_err(|_| unreadable())?;
+    if !meta.is_file() {
+        return Err(unreadable());
+    }
+    if meta.len() > FILE_MAX {
+        return Err(format!("The file holds {} bytes; the most is {FILE_MAX}; nothing was sent.", meta.len()));
+    }
+    let bytes = std::fs::read(path).map_err(|_| unreadable())?;
+    let text = String::from_utf8(bytes).map_err(|_| "The file is not UTF-8 text; nothing was sent.".to_owned())?;
+    check_seed(&text)
+}
+
+/// `/refine`'s words: `[project=<name>] <text>`, `[project=<name>] file <path>` or `status`.
+pub(crate) fn parse_args(args: &str) -> Result<Parsed, String> {
+    let mut rest = args.trim();
+    let mut project = DEFAULT_PROJECT.to_owned();
+    let (first, after) = split_word(rest);
+    if let Some(name) = first.get(..8).filter(|p| p.eq_ignore_ascii_case("project=")).map(|_| &first[8..]) {
+        project = clean_name(name);
+        if project.is_empty() {
+            return Err(format!("The project name is empty. {USAGE}"));
+        }
+        rest = after.trim_start();
+    }
+    if rest.is_empty() {
+        return Err(USAGE.into());
+    }
+    if rest.eq_ignore_ascii_case("status") {
+        return Ok(Parsed::Status);
+    }
+    let (word, tail) = split_word(rest);
+    if word.eq_ignore_ascii_case("file") {
+        let path = tail.trim().trim_matches('"').trim();
+        if path.is_empty() {
+            return Err("Use /refine file <path>; nothing was sent.".into());
+        }
+        return Ok(Parsed::Run { project, seed: Seed::File(PathBuf::from(path)) });
+    }
+    Ok(Parsed::Run { project, seed: Seed::Text(check_seed(rest)?) })
+}
+
+/// What `casement refine ...` carries.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Cli {
+    pub(crate) project: Option<String>,
+    pub(crate) arg: String,
+    pub(crate) reply: Option<String>,
+}
+
+/// The command line after the program's name: `refine [--project <name>] [--lumi-reply <name>] <file or text>`. None when it
+/// is not a refine; an error when the argument is missing.
+pub(crate) fn parse_cli<I, S>(args: I) -> Option<Result<Cli, String>>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut args = args.into_iter().map(|a| a.as_ref().to_owned());
+    if args.next().as_deref() != Some(CLI_WORD) {
+        return None;
+    }
+    let (mut project, mut reply, mut words) = (None, None, Vec::new());
+    while let Some(a) = args.next() {
+        if a == "--project" || a == "--lumi-reply" {
+            let Some(value) = args.next().filter(|v| !v.trim().is_empty()) else { return Some(Err(CLI_USAGE.into())) };
+            if a == "--project" {
+                project = Some(value);
+            } else {
+                reply = Some(value);
+            }
+        } else if let Some(v) = a.strip_prefix("--project=") {
+            if v.trim().is_empty() {
+                return Some(Err(CLI_USAGE.into()));
+            }
+            project = Some(v.to_owned());
+        } else if let Some(v) = a.strip_prefix("--lumi-reply=") {
+            if v.trim().is_empty() {
+                return Some(Err(CLI_USAGE.into()));
+            }
+            reply = Some(v.to_owned());
+        } else {
+            words.push(a);
+        }
+    }
+    let arg = words.join(" ");
+    if arg.trim().is_empty() {
+        return Some(Err(CLI_USAGE.into()));
+    }
+    Some(Ok(Cli { project, arg, reply }))
+}
+
+/// The argument of the command line as a seed: a file when it names an existing one (relative to `cwd`), else the text itself.
+pub(crate) fn seed_of(arg: &str, cwd: &Path) -> Seed {
+    let named = arg.trim();
+    if !named.is_empty() && named.len() <= 1024 && !named.contains('\n') && cwd.join(named).is_file() {
+        return Seed::File(cwd.join(named));
+    }
+    Seed::Text(arg.to_owned())
+}
+
+// ---- the message -----------------------------------------------------------------------------------------------------------
+
+/// The one first message: the saved prompt, then the seed.
+pub(crate) fn message(seed: &str) -> String {
+    format!("{PROMPT}{seed}")
+}
+
+/// `text` cut into pieces of at most `max` characters, each cut at a paragraph break when the window holds one, else at a line
+/// break, else at the character `max`; never inside a character. The pieces joined are `text`.
+pub(crate) fn split_pieces(text: &str, max: usize) -> Vec<&str> {
+    let max = max.max(1);
+    let mut pieces = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        let Some((limit, _)) = rest.char_indices().nth(max) else {
+            pieces.push(rest);
+            break;
+        };
+        let window = &rest[..limit];
+        let cut = window.rfind("\n\n").map(|i| i + 2).or_else(|| window.rfind('\n').map(|i| i + 1)).filter(|&c| c > 0).unwrap_or(limit);
+        let (piece, tail) = rest.split_at(cut);
+        pieces.push(piece);
+        rest = tail;
+    }
+    pieces
+}
+
+/// The length ChatGPT's box counts for `text`: its trimmed length in UTF-16 units, as the page's `length` reads it.
+pub(crate) fn box_len(text: &str) -> usize {
+    text.trim().encode_utf16().count()
+}
+
+/// Whether the box's trimmed length `got` is within 2% of the message's `expected`.
+pub(crate) fn within_tolerance(expected: usize, got: usize) -> bool {
+    expected.abs_diff(got).checked_mul(50).is_some_and(|d| d <= expected)
+}
+
+// ---- what a page says ------------------------------------------------------------------------------------------------------
+
+/// A project's id from a sidebar link: `g-p-` and letters, digits and `-`, at most 160 characters.
+fn valid_id(id: &str) -> bool {
+    id.len() <= 160 && id.starts_with("g-p-") && id.len() > 4 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// The part of an id that names the project: `g-p-` and the hex before any slug.
+fn project_key(id: &str) -> Option<String> {
+    let hex = id.strip_prefix("g-p-")?.split('-').next().filter(|h| !h.is_empty())?;
+    Some(format!("g-p-{hex}"))
+}
+
+/// The name as the slug ChatGPT puts after a project's id: lower case, letters and digits, `-` between.
+pub(crate) fn slug(name: &str) -> String {
+    let mapped: String =
+        name.chars().map(|c| if c.is_alphanumeric() { c.to_lowercase().collect::<String>() } else { "-".into() }).collect();
+    mapped.split('-').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-")
+}
+
+/// The distinct projects of the sidebar's links, at most [`PROJECTS_MAX`]; one whose slug ends with `-<slug of name>` first.
+pub(crate) fn project_ids(raw: &[String], name: &str) -> Vec<String> {
+    let mut seen: Vec<String> = Vec::new();
+    let mut ids: Vec<String> = Vec::new();
+    for id in raw.iter().filter(|id| valid_id(id)) {
+        let Some(key) = project_key(id) else { continue };
+        if !seen.contains(&key) {
+            seen.push(key);
+            ids.push(id.clone());
+        }
+    }
+    let want = slug(name);
+    if !want.is_empty() {
+        let suffix = format!("-{want}");
+        ids.sort_by_key(|id| !id.ends_with(&suffix));
+    }
+    ids.truncate(PROJECTS_MAX);
+    ids
+}
+
+/// Whether a page title is `ChatGPT - <name>`, the name compared without regard to case.
+pub(crate) fn title_matches(title: &str, name: &str) -> bool {
+    title.strip_prefix(TITLE_PREFIX).is_some_and(|rest| rest.trim().to_lowercase() == name.trim().to_lowercase())
+}
+
+/// Whether `path` is the new-chat page of the project `id` names.
+pub(crate) fn path_is_project(path: &str, id: &str) -> bool {
+    project_key(id).is_some_and(|key| path.starts_with(&format!("/g/{key}")) && path.ends_with("/project"))
+}
+
+/// The path of a project's chat, `/g/g-p-…/c/<id>`, when `path` is one; bounded and plain.
+pub(crate) fn chat_path(path: &str) -> Option<String> {
+    let parts: Vec<&str> = path.split('/').collect();
+    let [empty, g, id, c, chat] = parts.as_slice() else { return None };
+    let plain = !chat.is_empty() && chat.len() <= 100 && chat.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    (empty.is_empty() && *g == "g" && valid_id(id) && *c == "c" && plain).then(|| path.to_owned())
+}
+
+// ---- sentences -------------------------------------------------------------------------------------------------------------
+
+fn started_sentence(tag: &str, project: &str) -> String {
+    format!("Refine {tag} started for project {project}: the message goes to a new chat in the ChatGPT tab and the answer is kept when it arrives.")
+}
+
+fn done_sentence(tag: &str, project: &str, sent_chars: usize, answer_chars: usize) -> String {
+    format!("Refine {tag}: sent to project {project} ({sent_chars} characters), answered ({answer_chars} characters), kept in {tag}. Continue in the ChatGPT tab; say \"ok, generar archivo\" there when the design is ready.")
+}
+
+fn not_found_sentence(project: &str) -> String {
+    format!("No project named {project} was found in ChatGPT's sidebar.")
+}
+
+fn box_held_sentence(chars: usize) -> String {
+    format!("The project's message box already holds an unsent text of {chars} characters; nothing was sent.")
+}
+
+fn mismatch_sentence(got: usize, expected: usize) -> String {
+    format!(
+        "The message box holds {got} characters where about {expected} were expected; the text was left in the box and nothing was sent."
+    )
+}
+
+// ---- the run's row ---------------------------------------------------------------------------------------------------------
+
+/// A row of `refine_run`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Row {
+    pub(crate) tag: String,
+    pub(crate) project: String,
+    pub(crate) seed_chars: i64,
+    pub(crate) prompt_chars: i64,
+    pub(crate) state: String,
+    pub(crate) chat_path: String,
+    pub(crate) answer_chars: i64,
+    pub(crate) started_at: i64,
+    pub(crate) ended_at: i64,
+    pub(crate) note: String,
+}
+
+fn to_i64(n: usize) -> Result<i64, String> {
+    i64::try_from(n).map_err(|_| "a count is too large to keep".to_owned())
+}
+
+/// Records that run `tag` started.
+pub(crate) fn begin(conn: &Connection, tag: &str, project: &str, seed_chars: usize, prompt_chars: usize, at: i64) -> Result<(), String> {
+    conn.execute(
+        "INSERT INTO refine_run(tag, project, seed_chars, prompt_chars, state, started_at) VALUES (?1, ?2, ?3, ?4, 'started', ?5)",
+        params![tag, project, to_i64(seed_chars)?, to_i64(prompt_chars)?, at],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn moved(changed: usize, tag: &str, from: &str) -> Result<(), String> {
+    if changed == 1 {
+        Ok(())
+    } else {
+        Err(format!("refine run {tag} is not in state {from}"))
+    }
+}
+
+/// `started` to `sent`, with the chat's path.
+pub(crate) fn sent(conn: &Connection, tag: &str, chat_path: &str) -> Result<(), String> {
+    let n = conn
+        .execute("UPDATE refine_run SET state = 'sent', chat_path = ?2 WHERE tag = ?1 AND state = 'started'", params![tag, chat_path])
+        .map_err(|e| e.to_string())?;
+    moved(n, tag, "started")
+}
+
+/// `sent` to `answered`, with the answer's length.
+pub(crate) fn answered(conn: &Connection, tag: &str, answer_chars: usize, at: i64) -> Result<(), String> {
+    let n = conn
+        .execute(
+            "UPDATE refine_run SET state = 'answered', answer_chars = ?2, ended_at = ?3 WHERE tag = ?1 AND state = 'sent'",
+            params![tag, to_i64(answer_chars)?, at],
+        )
+        .map_err(|e| e.to_string())?;
+    moved(n, tag, "sent")
+}
+
+/// `started` or `sent` to `failed`, with a short fixed note.
+pub(crate) fn failed(conn: &Connection, tag: &str, note: &str, at: i64) -> Result<(), String> {
+    let n = conn
+        .execute(
+            "UPDATE refine_run SET state = 'failed', note = ?2, ended_at = ?3 WHERE tag = ?1 AND state IN ('started', 'sent')",
+            params![tag, note, at],
+        )
+        .map_err(|e| e.to_string())?;
+    moved(n, tag, "started or sent")
+}
+
+/// The newest run.
+pub(crate) fn last(conn: &Connection) -> Result<Option<Row>, String> {
+    conn.query_row(
+        "SELECT tag, project, seed_chars, prompt_chars, state, chat_path, answer_chars, started_at, ended_at, note FROM refine_run ORDER BY id DESC LIMIT 1",
+        [],
+        |r| {
+            Ok(Row {
+                tag: r.get(0)?,
+                project: r.get(1)?,
+                seed_chars: r.get(2)?,
+                prompt_chars: r.get(3)?,
+                state: r.get(4)?,
+                chat_path: r.get(5)?,
+                answer_chars: r.get(6)?,
+                started_at: r.get(7)?,
+                ended_at: r.get(8)?,
+                note: r.get(9)?,
+            })
+        },
+    )
+    .optional()
+    .map_err(|e| e.to_string())
+}
+
+fn when(at: i64) -> String {
+    chrono::DateTime::from_timestamp(at, 0).map_or_else(|| at.to_string(), |d| d.format("%Y-%m-%d %H:%M UTC").to_string())
+}
+
+/// What `/refine status` answers.
+pub(crate) fn status_text(row: Option<&Row>) -> String {
+    let Some(r) = row else { return "No refine has run yet; start one with /refine <text>.".into() };
+    let mut parts = vec![
+        format!("project {}", r.project),
+        format!("prompt {} + seed {} characters", r.prompt_chars, r.seed_chars),
+        format!("started {}", when(r.started_at)),
+    ];
+    if !r.chat_path.is_empty() {
+        parts.push(format!("chat {}", r.chat_path));
+    }
+    if r.state == "answered" {
+        parts.push(format!("answer {} characters, kept in {}", r.answer_chars, r.tag));
+    }
+    if r.ended_at > 0 {
+        parts.push(format!("ended {}", when(r.ended_at)));
+    }
+    if !r.note.is_empty() {
+        parts.push(format!("note {}", r.note));
+    }
+    format!("Refine {}: {}, {}.", r.tag, r.state, parts.join(", "))
+}
+
+/// Keeps the answer whole as `<folder>\answer.md`, through a temporary file.
+pub(crate) fn keep_answer(folder: &Path, answer: &str) -> Result<(), String> {
+    std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+    let part = folder.join("answer.part");
+    std::fs::write(&part, answer).map_err(|e| e.to_string())?;
+    std::fs::rename(&part, folder.join("answer.md")).map_err(|e| e.to_string())
+}
+
+fn now_secs() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+
+fn write_db(app: &AppHandle, work: impl FnOnce(&Connection) -> Result<(), String>) -> Result<(), String> {
+    let broker = app.try_state::<Arc<Broker>>().ok_or("the database is not available")?;
+    let stamp = crate::app_state::stamp_now();
+    broker.shell_write(crate::app_state::DOMAIN, &format!("refine-{stamp}"), WRITTEN, |conn| {
+        work(conn)?;
+        Ok(((), 1))
+    })
+}
+
+// ---- the run ---------------------------------------------------------------------------------------------------------------
+
+/// Why a run stopped: a short fixed note for its row and the sentence for the person.
+struct Fail {
+    note: &'static str,
+    sentence: String,
+}
+
+fn fail(note: &'static str, sentence: impl Into<String>) -> Fail {
+    Fail { note, sentence: sentence.into() }
+}
+
+/// The ChatGPT tab: the one open, else a new one that stays open (the chat is continued in it).
+fn chatgpt_page(app: &AppHandle) -> Result<Webview, Fail> {
+    let page = match crate::tabs::page_of(app, &["chatgpt"]) {
+        Some(page) => page,
+        None => {
+            let url = tauri::Url::parse(CHATGPT_URL).map_err(|e| fail("no-tab", e.to_string()))?;
+            let (_, page) = crate::tabs::open_background(app, "chatgpt", url)
+                .map_err(|e| fail("no-tab", format!("The ChatGPT tab could not be opened ({e}); nothing was sent.")))?;
+            page
+        }
+    };
+    wait_editor(&page).map_err(|e| fail("no-editor", format!("ChatGPT did not show its editor ({e}); nothing was sent.")))?;
+    Ok(page)
+}
+
+/// The sidebar's project ids, read up to ten times a second apart until the sidebar shows some.
+const IDS_JS: &str = r#"({ids:(()=>{const out=[];for(const a of document.querySelectorAll('a[href*="/g/g-p-"]')){const m=/\/g\/(g-p-[A-Za-z0-9-]+)/.exec(a.getAttribute('href')||'');if(m)out.push(m[1]);if(out.length>=200)break}return out})()})"#;
+/// The page's path, whether the message box is there and its title.
+const POLL_JS: &str = r#"({p:location.pathname,e:!!document.querySelector('form .ProseMirror[contenteditable="true"]'),t:String(document.title||'').slice(0,300)})"#;
+/// The characters the message box holds, or -1 with no box; and the page's path.
+const BOX_JS: &str = r#"({n:(()=>{const e=document.querySelector('form .ProseMirror[contenteditable="true"]');return e?e.innerText.trim().length:-1})(),p:location.pathname})"#;
+/// Presses "Send" in the form when it is there and enabled.
+const SEND_JS: &str = r#"({r:(()=>{const b=[...document.querySelectorAll('form button')].find(b=>b.getAttribute('aria-label')==='Send'&&!b.disabled);if(!b)return 'no send button';b.click();return 'sent'})()})"#;
+
+fn sidebar_ids(page: &Webview, name: &str) -> Vec<String> {
+    for _ in 0..10 {
+        let raw: Vec<String> = eval(page, IDS_JS)
+            .ok()
+            .and_then(|v| v["ids"].as_array().map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_owned)).collect()))
+            .unwrap_or_default();
+        let ids = project_ids(&raw, name);
+        if !ids.is_empty() {
+            return ids;
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    Vec::new()
+}
+
+/// Goes to the new-chat page of project `id`; answers its title once the page and its box are there, None past [`READY`].
+fn goto_project(page: &Webview, id: &str) -> Option<String> {
+    let id_js = serde_json::to_string(id).ok()?;
+    // The page leaves while the script runs, so its answer may never come: it is not read.
+    let _ = eval(page, &format!("({{r:(()=>{{location.assign('/g/'+{id_js}+'/project');return 'go'}})()}})"));
+    std::thread::sleep(Duration::from_secs(2));
+    let until = Instant::now() + READY;
+    let mut shown: Option<Instant> = None;
+    loop {
+        if let Ok(v) = eval(page, POLL_JS) {
+            let path = v["p"].as_str().unwrap_or_default();
+            if v["e"] == Value::Bool(true) && path_is_project(path, id) {
+                let title = clean_text(v["t"].as_str().unwrap_or_default(), 200);
+                let since = *shown.get_or_insert_with(Instant::now);
+                if title.starts_with(TITLE_PREFIX) || since.elapsed() > Duration::from_secs(5) {
+                    return Some(title);
+                }
+            }
+        }
+        if Instant::now() > until {
+            return None;
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+/// Opens the new-chat page of the project called `name`: each project of the sidebar's links, at most [`PROJECTS_MAX`], is
+/// visited until a page's title is `ChatGPT - <name>`.
+fn open_project(page: &Webview, name: &str) -> Result<(), Fail> {
+    for id in sidebar_ids(page, name) {
+        if goto_project(page, &id).is_some_and(|title| title_matches(&title, name)) {
+            return Ok(());
+        }
+    }
+    Err(fail("project-not-found", not_found_sentence(name)))
+}
+
+/// The characters the message box holds now, and the page's path.
+fn read_box(page: &Webview) -> Result<(usize, String), Fail> {
+    let v = eval(page, BOX_JS).map_err(|e| fail("box-read", format!("ChatGPT's page could not be read ({e}); nothing was sent.")))?;
+    let n = usize::try_from(v["n"].as_i64().unwrap_or(-1))
+        .map_err(|_| fail("box-read", "ChatGPT's page shows no message box; nothing was sent."))?;
+    Ok((n, v["p"].as_str().unwrap_or_default().to_owned()))
+}
+
+/// Puts one piece in the box, replacing what is there or appended; answers the box's trimmed length after it.
+fn put_piece(page: &Webview, piece: &str, append: bool) -> Result<usize, Fail> {
+    let text_js = serde_json::to_string(piece).map_err(|e| fail("fill", e.to_string()))?;
+    let script = format!("(()=>{{const ed=document.querySelector('form .ProseMirror[contenteditable=\"true\"]');if(!ed)return {{r:'no editor',n:-1}};ed.focus();const g=document.createRange();g.selectNodeContents(ed);if({append})g.collapse(false);const s=window.getSelection();s.removeAllRanges();s.addRange(g);const ok=document.execCommand('insertText',false,{text_js});return {{r:ok?'put':'refused',n:ed.innerText.trim().length}}}})()");
+    let v = eval(page, &script).map_err(|e| fail("fill", format!("ChatGPT's message box did not answer ({e}); nothing was sent.")))?;
+    if v["r"] != "put" {
+        return Err(fail(
+            "fill",
+            format!(
+                "ChatGPT's message box did not take the text ({}); nothing was sent.",
+                clean_text(v["r"].as_str().unwrap_or("no answer"), 40)
+            ),
+        ));
+    }
+    usize::try_from(v["n"].as_i64().unwrap_or(-1)).map_err(|_| fail("fill", "ChatGPT's message box could not be read; nothing was sent."))
+}
+
+/// Presses "Send", waiting up to ten seconds for the button to be enabled.
+fn press_send(page: &Webview) -> Result<(), Fail> {
+    std::thread::sleep(Duration::from_millis(800));
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        if eval(page, SEND_JS).is_ok_and(|v| v["r"] == "sent") {
+            return Ok(());
+        }
+        if Instant::now() > until {
+            return Err(fail("send", "ChatGPT's send button could not be pressed; the text was left in the box."));
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+/// Waits up to twenty seconds for the box to be empty and the page to be on a project chat; answers that chat's path.
+fn confirm_sent(page: &Webview) -> Result<String, Fail> {
+    let until = Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Ok(v) = eval(page, BOX_JS) {
+            if v["n"].as_i64() == Some(0) {
+                if let Some(path) = chat_path(v["p"].as_str().unwrap_or_default()) {
+                    return Ok(path);
+                }
+            }
+        }
+        if Instant::now() > until {
+            return Err(fail("send-unconfirmed", SEND_UNCONFIRMED));
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+fn run(app: &AppHandle, tag: &str, project: &str, message: &str) -> Result<String, Fail> {
+    let page = chatgpt_page(app)?;
+    open_project(&page, project)?;
+    let (held, _) = read_box(&page)?;
+    if held != 0 {
+        return Err(fail("box-not-empty", box_held_sentence(held)));
+    }
+    let before = answers(&page).map_err(|e| fail("box-read", format!("ChatGPT's page could not be read ({e}); nothing was sent.")))?;
+    let mut in_box = 0;
+    for (i, piece) in split_pieces(message, PIECE_MAX).into_iter().enumerate() {
+        in_box = put_piece(&page, piece, i > 0)?;
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    let expected = box_len(message);
+    if !within_tolerance(expected, in_box) {
+        return Err(fail("fill-mismatch", mismatch_sentence(in_box, expected)));
+    }
+    press_send(&page)?;
+    let path = confirm_sent(&page)?;
+    write_db(app, |conn| sent(conn, tag, &path)).map_err(|e| fail("row", format!("The run's row could not be updated ({e}).")))?;
+    let text =
+        answer(&page, before).map_err(|e| fail("no-answer", format!("No answer was kept ({e}); the chat is in the ChatGPT tab.")))?;
+    let chars = text.chars().count();
+    keep_answer(&root().join(tag), &text)
+        .map_err(|e| fail("keep", format!("The answer arrived but could not be kept ({e}); it is in the ChatGPT tab.")))?;
+    write_db(app, |conn| answered(conn, tag, chars, now_secs()))
+        .map_err(|e| fail("row", format!("The run's row could not be updated ({e}).")))?;
+    Ok(done_sentence(tag, project, message.chars().count(), chars))
+}
+
+/// A note in Lumi's panel.
+fn say(app: &AppHandle, text: &str) {
+    let _ = app.emit_to("lumi", "refine", json!({ "text": text }));
+}
+
+/// Starts a run on a thread of its own: checks the grants, reads and screens the seed, takes the one slot and writes the row.
+/// Answers the sentence for a run that started, or the refusal.
+fn start_run(app: &AppHandle, project: &str, seed: Seed, reply: Option<String>) -> Result<String, String> {
+    let grants = app
+        .try_state::<crate::theme::Store>()
+        .and_then(|s| s.0.lock().ok().map(|p| (p.site_capability("chatgpt", "page_read"), p.site_capability("chatgpt", "page_actions"))));
+    if grants != Some((true, true)) {
+        return Err(GRANTS.into());
+    }
+    let seed = match seed {
+        Seed::Text(text) => check_seed(&text)?,
+        Seed::File(path) => read_seed(&path)?,
+    };
+    let message = message(&seed);
+    crate::composer_screen(&message)?;
+    let held = Held::take().ok_or_else(|| BUSY.to_owned())?;
+    let tag = ulid::Ulid::new().to_string();
+    let (seed_chars, prompt_chars) = (seed.chars().count(), PROMPT.chars().count());
+    write_db(app, |conn| begin(conn, &tag, project, seed_chars, prompt_chars, now_secs())).map_err(|_| NO_DATABASE.to_owned())?;
+    let sentence = started_sentence(&tag, project);
+    let (app, project) = (app.clone(), project.to_owned());
+    std::thread::spawn(move || {
+        let _held = held;
+        let text = match run(&app, &tag, &project, &message) {
+            Ok(text) => text,
+            Err(f) => {
+                if let Err(e) = write_db(&app, |conn| failed(conn, &tag, f.note, now_secs())) {
+                    eprintln!("refine: {e}");
+                }
+                f.sentence
+            }
+        };
+        say(&app, &text);
+        if let Some(name) = &reply {
+            if let Err(e) = crate::agent_lumi::write_reply(name, &text) {
+                eprintln!("refine: the reply could not be written: {e}");
+            }
+        }
+    });
+    Ok(sentence)
+}
+
+fn status(app: &AppHandle) -> String {
+    let Some(broker) = app.try_state::<Arc<Broker>>() else { return NO_DATABASE.replace("; nothing was sent", "") };
+    match broker.shell_read(crate::app_state::DOMAIN, last) {
+        Ok(row) => status_text(row.as_ref()),
+        Err(_) => "The refine runs could not be read.".into(),
+    }
+}
+
+/// `/refine ...` from the panel.
+pub(crate) fn start(app: &AppHandle, args: &str) -> String {
+    match parse_args(args) {
+        Err(e) => e,
+        Ok(Parsed::Status) => status(app),
+        Ok(Parsed::Run { project, seed }) => start_run(app, &project, seed, None).unwrap_or_else(|e| e),
+    }
+}
+
+#[tauri::command]
+pub fn refine_run(args: String, app: AppHandle) -> String {
+    start(&app, &args)
+}
+
+fn run_cli(app: &AppHandle, cli: &Cli, reply: Option<String>, cwd: &Path) -> Result<String, String> {
+    if cli.reply.is_some() && reply.is_none() {
+        return Err("the reply name takes a-z, 0-9 and -, 40 at most".into());
+    }
+    let project = cli.project.as_deref().map(clean_name).filter(|p| !p.is_empty()).unwrap_or_else(|| DEFAULT_PROJECT.to_owned());
+    start_run(app, &project, seed_of(&cli.arg, cwd), reply)
+}
+
+/// `casement refine ...` on a first or a second start: when the arguments are a refine, starts the run (or says why not, in the
+/// panel and in the `--lumi-reply` file) and answers true; false for any other arguments.
+pub(crate) fn command_line<I, S>(app: &AppHandle, args: I, cwd: &Path) -> bool
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    match parse_cli(args) {
+        None => false,
+        Some(Err(e)) => {
+            say(app, &e);
+            true
+        }
+        Some(Ok(cli)) => {
+            let reply = cli.reply.clone().filter(|name| crate::agent_lumi::valid_name(name));
+            match run_cli(app, &cli, reply.clone(), cwd) {
+                Ok(text) => say(app, &text),
+                Err(e) => {
+                    say(app, &e);
+                    if let Some(name) = &reply {
+                        let _ = crate::agent_lumi::write_reply(name, &e);
+                    }
+                }
+            }
+            true
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn migrated() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        for batch in crate::app_state::MIGRATIONS {
+            conn.execute_batch(batch).unwrap();
+        }
+        conn
+    }
+
+    fn joined(pieces: &[&str]) -> String {
+        pieces.concat()
+    }
+
+    #[test]
+    fn the_cutter_gives_nothing_for_nothing_and_one_piece_up_to_the_limit() {
+        assert!(split_pieces("", 3).is_empty());
+        assert_eq!(split_pieces("abc", 3), ["abc"]);
+        assert_eq!(split_pieces("ab", 3), ["ab"]);
+        let exact = "x".repeat(PIECE_MAX);
+        assert_eq!(split_pieces(&exact, PIECE_MAX), [exact.as_str()]);
+    }
+
+    #[test]
+    fn one_character_past_the_limit_makes_a_second_piece() {
+        let text = "x".repeat(PIECE_MAX + 1);
+        let pieces = split_pieces(&text, PIECE_MAX);
+        assert_eq!(pieces.iter().map(|p| p.chars().count()).collect::<Vec<_>>(), [PIECE_MAX, 1]);
+        assert_eq!(joined(&pieces), text);
+    }
+
+    #[test]
+    fn a_text_with_no_break_is_cut_at_the_limit_and_a_break_is_preferred() {
+        let text = "y".repeat(PIECE_MAX * 2 + 5);
+        let pieces = split_pieces(&text, PIECE_MAX);
+        assert_eq!(pieces.iter().map(|p| p.chars().count()).collect::<Vec<_>>(), [PIECE_MAX, PIECE_MAX, 5]);
+        let paragraphs = format!("{}\n\n{}", "a".repeat(2_000), "b".repeat(2_000));
+        let cut = split_pieces(&paragraphs, PIECE_MAX);
+        assert_eq!(cut.len(), 2);
+        assert!(cut[0].ends_with("\n\n") && cut[0].chars().count() == 2_002 && cut[1].chars().all(|c| c == 'b'));
+        let lines = format!("{}\n{}", "a".repeat(2_000), "b".repeat(2_000));
+        assert!(split_pieces(&lines, PIECE_MAX)[0].ends_with('\n'));
+        assert_eq!(joined(&cut), paragraphs);
+    }
+
+    #[test]
+    fn a_cut_never_falls_inside_a_multi_byte_character() {
+        let text = "é€😀".repeat(2_000);
+        let pieces = split_pieces(&text, PIECE_MAX);
+        assert!(pieces.iter().all(|p| p.chars().count() <= PIECE_MAX));
+        assert_eq!(joined(&pieces), text);
+        assert_eq!(split_pieces("😀😀😀", 1), ["😀", "😀", "😀"]);
+        assert_eq!(split_pieces("abc", 0), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn the_arguments_choose_a_project_a_file_status_or_text() {
+        let text = |t: &str| Seed::Text(t.to_owned());
+        assert_eq!(parse_args("an idea").unwrap(), Parsed::Run { project: "Casement".into(), seed: text("an idea") });
+        assert_eq!(parse_args("  project=Other  an idea ").unwrap(), Parsed::Run { project: "Other".into(), seed: text("an idea") });
+        assert_eq!(
+            parse_args("PROJECT=Other file C:\\a b\\seed.md").unwrap(),
+            Parsed::Run { project: "Other".into(), seed: Seed::File(PathBuf::from("C:\\a b\\seed.md")) }
+        );
+        assert_eq!(
+            parse_args("file \"seed.md\"").unwrap(),
+            Parsed::Run { project: "Casement".into(), seed: Seed::File(PathBuf::from("seed.md")) }
+        );
+        assert_eq!(parse_args("status").unwrap(), Parsed::Status);
+        assert_eq!(parse_args("project=X status").unwrap(), Parsed::Status);
+        assert!(matches!(parse_args("status of the app").unwrap(), Parsed::Run { .. }));
+        assert!(matches!(parse_args("files are many").unwrap(), Parsed::Run { seed: Seed::Text(_), .. }));
+    }
+
+    #[test]
+    fn empty_and_oversize_arguments_are_refused() {
+        for bad in ["", "   ", "project=X", "project= idea", "file", "file   "] {
+            assert!(parse_args(bad).is_err(), "{bad:?} must be refused");
+        }
+        assert!(parse_args(&"x".repeat(SEED_MAX)).is_ok());
+        let over = parse_args(&"x".repeat(SEED_MAX + 1)).unwrap_err();
+        assert!(over.contains("60001") && over.contains("nothing was sent"));
+        assert!(check_seed("é".repeat(SEED_MAX).as_str()).is_ok(), "the cap counts characters, not bytes");
+    }
+
+    #[test]
+    fn a_seed_file_is_read_whole_and_a_refusal_never_quotes_it() {
+        let dir = std::env::temp_dir().join(format!("casement-refine-{}", ulid::Ulid::new()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ok = dir.join("seed.md");
+        std::fs::write(&ok, "  una idea  \n").unwrap();
+        assert_eq!(read_seed(&ok).unwrap(), "una idea");
+        let big = dir.join("big.md");
+        std::fs::write(&big, "SECRETWORD".repeat(20_001)).unwrap();
+        let e = read_seed(&big).unwrap_err();
+        assert!(e.contains("200010 bytes") && !e.contains("SECRETWORD"));
+        let bad = dir.join("bad.md");
+        std::fs::write(&bad, [0xff, 0xfe, 0x41]).unwrap();
+        assert!(read_seed(&bad).unwrap_err().contains("UTF-8"));
+        assert!(read_seed(&dir.join("missing.md")).unwrap_err().contains("could not be read"));
+        assert!(read_seed(&dir).is_err());
+        assert_eq!(seed_of("seed.md", &dir), Seed::File(dir.join("seed.md")));
+        assert_eq!(seed_of("not a file", &dir), Seed::Text("not a file".into()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_box_must_hold_the_message_within_two_percent() {
+        assert!(within_tolerance(1_000, 1_000));
+        assert!(within_tolerance(1_000, 980), "exactly 2% short");
+        assert!(!within_tolerance(1_000, 979), "one past");
+        assert!(within_tolerance(1_000, 1_020), "exactly 2% over");
+        assert!(!within_tolerance(1_000, 1_021));
+        assert!(!within_tolerance(0, 1));
+        assert!(within_tolerance(0, 0));
+        assert!(!within_tolerance(usize::MAX, 0), "no overflow on a huge count");
+        assert_eq!(box_len("  😀a \n"), 3);
+    }
+
+    #[test]
+    fn the_sidebar_ids_are_distinct_validated_and_the_named_project_comes_first() {
+        let raw: Vec<String> = ["g-p-aaa111-other", "g-p-aaa111", "g-p-bbb222-casement", "g-p-ccc333", "not-a-project", "g-p-", "g-p-x'y"]
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+        assert_eq!(project_ids(&raw, "Casement"), ["g-p-bbb222-casement", "g-p-aaa111-other", "g-p-ccc333"]);
+        let many: Vec<String> = (0..30).map(|n| format!("g-p-{n:04x}")).collect();
+        assert_eq!(project_ids(&many, "x").len(), PROJECTS_MAX);
+        assert_eq!(slug("My  Big_Project!"), "my-big-project");
+    }
+
+    #[test]
+    fn a_title_names_the_project_without_regard_to_case_and_a_page_text_is_bounded() {
+        assert!(title_matches("ChatGPT - Casement", "casement"));
+        assert!(title_matches("ChatGPT -  Casement ", "Casement"));
+        assert!(!title_matches("ChatGPT - Casement 2", "Casement"));
+        assert!(!title_matches("Casement", "Casement"));
+        assert!(!title_matches("ChatGPT", "Casement"));
+        assert_eq!(clean_name("  Ca\u{7}se\u{0}ment \n"), "Casement");
+        assert_eq!(clean_name(&"x".repeat(200)).chars().count(), NAME_MAX);
+        assert_eq!(clean_text("a\u{1b}[31mb", 3), "a[3");
+    }
+
+    #[test]
+    fn the_pages_paths_are_recognised_only_in_their_exact_shape() {
+        assert!(path_is_project("/g/g-p-abc123-casement/project", "g-p-abc123"));
+        assert!(path_is_project("/g/g-p-abc123/project", "g-p-abc123-casement"));
+        assert!(!path_is_project("/g/g-p-abc123-casement/c/xyz", "g-p-abc123"));
+        assert!(!path_is_project("/g/g-p-other/project", "g-p-abc123"));
+        assert_eq!(chat_path("/g/g-p-abc123-casement/c/6789-ab_c"), Some("/g/g-p-abc123-casement/c/6789-ab_c".to_owned()));
+        for bad in [
+            "",
+            "/",
+            "/c/abc",
+            "/g/g-p-abc/project",
+            "/g/g-p-abc/c/",
+            "/g/g-p-abc/c/x/y",
+            "/g/other/c/abc",
+            "/g/g-p-abc/c/a b",
+            "/g/g-p-a<b>/c/x",
+        ] {
+            assert_eq!(chat_path(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_sentences_are_the_ones_the_owner_reads() {
+        assert_eq!(
+            done_sentence("T1", "Casement", 4_500, 23_774),
+            "Refine T1: sent to project Casement (4500 characters), answered (23774 characters), kept in T1. Continue in the ChatGPT tab; say \"ok, generar archivo\" there when the design is ready."
+        );
+        assert_eq!(not_found_sentence("Nope"), "No project named Nope was found in ChatGPT's sidebar.");
+        assert_eq!(box_held_sentence(42), "The project's message box already holds an unsent text of 42 characters; nothing was sent.");
+        assert!(mismatch_sentence(10, 100).contains("left in the box"));
+        assert!(started_sentence("T1", "Casement").starts_with("Refine T1 started for project Casement"));
+        assert!(message("semilla").starts_with("Eres un grupo de expertos") && message("semilla").ends_with("# Semilla\n\nsemilla"));
+    }
+
+    #[test]
+    fn a_run_goes_from_started_to_sent_to_answered_and_each_step_only_from_its_own_state() {
+        let conn = migrated();
+        begin(&conn, "T1", "Casement", 100, 400, 1_000).unwrap();
+        assert!(begin(&conn, "T1", "Casement", 1, 1, 1).is_err(), "a tag is unique");
+        assert!(answered(&conn, "T1", 5, 1_001).is_err(), "not before it was sent");
+        sent(&conn, "T1", "/g/g-p-abc/c/xyz").unwrap();
+        assert!(sent(&conn, "T1", "/again").is_err());
+        answered(&conn, "T1", 23_774, 1_300).unwrap();
+        let row = last(&conn).unwrap().unwrap();
+        assert_eq!(
+            (row.state.as_str(), row.chat_path.as_str(), row.answer_chars, row.seed_chars, row.prompt_chars, row.started_at, row.ended_at),
+            ("answered", "/g/g-p-abc/c/xyz", 23_774, 100, 400, 1_000, 1_300)
+        );
+        assert!(failed(&conn, "T1", "late", 1_400).is_err(), "an answered run does not fail afterwards");
+        let text = status_text(Some(&row));
+        assert!(
+            text.starts_with("Refine T1: answered, project Casement") && text.contains("answer 23774 characters, kept in T1"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_run_that_stops_is_failed_with_its_note_before_or_after_the_send() {
+        let conn = migrated();
+        assert_eq!(last(&conn).unwrap(), None);
+        assert!(status_text(None).contains("No refine has run yet"));
+        begin(&conn, "T1", "Casement", 1, 1, 10).unwrap();
+        failed(&conn, "T1", "project-not-found", 11).unwrap();
+        assert!(failed(&conn, "T1", "again", 12).is_err());
+        begin(&conn, "T2", "Casement", 1, 1, 20).unwrap();
+        sent(&conn, "T2", "/g/g-p-a/c/b").unwrap();
+        failed(&conn, "T2", "no-answer", 21).unwrap();
+        let row = last(&conn).unwrap().unwrap();
+        assert_eq!((row.tag.as_str(), row.state.as_str(), row.note.as_str(), row.ended_at), ("T2", "failed", "no-answer", 21));
+        assert!(status_text(Some(&row)).contains("note no-answer"));
+        assert!(sent(&conn, "missing", "/p").is_err());
+    }
+
+    #[test]
+    fn the_answer_is_kept_whole_in_its_runs_folder() {
+        let dir = std::env::temp_dir().join(format!("casement-refine-keep-{}", ulid::Ulid::new())).join("TAG");
+        keep_answer(&dir, "la respuesta").unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("answer.md")).unwrap(), "la respuesta");
+        assert!(!dir.join("answer.part").exists());
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
+    fn the_command_line_is_a_refine_with_an_optional_project_and_reply_and_a_missing_argument_is_refused() {
+        assert_eq!(parse_cli(["casement-not-skipped"]), None);
+        assert_eq!(parse_cli(Vec::<String>::new()), None);
+        assert_eq!(parse_cli(["--lumi", "/x"]), None);
+        assert_eq!(parse_cli(["refine", "x"]), Some(Ok(Cli { project: None, arg: "x".into(), reply: None })));
+        assert_eq!(
+            parse_cli(["refine", "--project", "P Q", "una", "idea"]),
+            Some(Ok(Cli { project: Some("P Q".into()), arg: "una idea".into(), reply: None }))
+        );
+        assert_eq!(
+            parse_cli(["refine", "--project=P", "--lumi-reply", "r1", "C:\\a\\seed.md"]),
+            Some(Ok(Cli { project: Some("P".into()), arg: "C:\\a\\seed.md".into(), reply: Some("r1".into()) }))
+        );
+        for bad in [
+            vec!["refine"],
+            vec!["refine", "--project"],
+            vec!["refine", "--project", "P"],
+            vec!["refine", "--project=", "x"],
+            vec!["refine", "  "],
+        ] {
+            assert_eq!(parse_cli(bad.clone()), Some(Err(CLI_USAGE.to_owned())), "{bad:?}");
+        }
+    }
+}

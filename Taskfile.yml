@@ -49,6 +49,11 @@ tasks:
     cmds:
       - '"$CARGO_TARGET_DIR/debug/casement.exe" {{.CLI_ARGS}}'
 
+  refine:
+    desc: "Hand the running Casement a seed to refine in a ChatGPT project chat: task refine -- <file or text> or task refine -- --project Casement <file or text> (the answer is kept under consults/<tag> in Casement's data root, src-tauri/src/paths.rs)"
+    cmds:
+      - '"$CARGO_TARGET_DIR/debug/casement.exe" refine {{.CLI_ARGS}}'
+
   tokens:build:
     desc: Build the Lumi tokens stylesheet the theme test reads (shared/specs/lumi/core/web/tokens/dist/tokens.css)
     sources: [shared/specs/lumi/core/web/tokens/src/**/*.scss]

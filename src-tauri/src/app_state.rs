@@ -30,7 +30,7 @@ pub(crate) const FILE: &str = "apps.sqlite";
 /// application runs by itself, seeded with Instagram's collect at start (`schedule.rs`). The eighth adds `page_image` and
 /// `page_image_tag`: the images `/tab images` collected from a page and their tags (`page_images.rs`). The ninth adds `kb_item`,
 /// `kb_item_tag` and `kb_item_fts`: the knowledge items `/kb add` keeps, their tags and the full-text index over title and body
-/// (`knowledge.rs`).
+/// (`knowledge.rs`). The tenth adds `refine_run`: one row per `/refine` run in a ChatGPT project (`refine.rs`).
 pub(crate) const MIGRATIONS: &[&str] = &[
     "
     CREATE TABLE application(
@@ -171,6 +171,21 @@ pub(crate) const MIGRATIONS: &[&str] = &[
         INSERT INTO kb_item_fts(kb_item_fts, rowid, title, body) VALUES ('delete', old.id, old.title, old.body);
         INSERT INTO kb_item_fts(rowid, title, body) VALUES (new.id, new.title, new.body);
     END;
+    ",
+    "
+    CREATE TABLE refine_run(
+        id           INTEGER PRIMARY KEY,
+        tag          TEXT NOT NULL UNIQUE,
+        project      TEXT NOT NULL,
+        seed_chars   INTEGER NOT NULL,
+        prompt_chars INTEGER NOT NULL,
+        state        TEXT NOT NULL,
+        chat_path    TEXT NOT NULL DEFAULT '',
+        answer_chars INTEGER NOT NULL DEFAULT 0,
+        started_at   INTEGER NOT NULL,
+        ended_at     INTEGER NOT NULL DEFAULT 0,
+        note         TEXT NOT NULL DEFAULT ''
+    );
     ",
 ];
 
@@ -817,7 +832,7 @@ mod tests {
 
     #[test]
     fn the_third_batch_marks_the_old_collect_at_start_runs_unattended_and_leaves_the_others_asked() {
-        assert_eq!(MIGRATIONS.len(), 9);
+        assert_eq!(MIGRATIONS.len(), 10);
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(MIGRATIONS[0]).unwrap();
         conn.execute_batch(MIGRATIONS[1]).unwrap();
