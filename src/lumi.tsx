@@ -354,7 +354,7 @@ Use /app <name> [words], or /app close <name>.`;
       name: "tab",
       aliases: [],
       line: "Says the address the active tab's page is on now, read from the page itself.",
-      usage: "/tab new | url | look | dom [@<app>] | find <text> | run [@<app>] <javascript>",
+      usage: "/tab new | url | look | dom [@<app>] | images [@<app>] [#tag ...] | find <text> | run [@<app>] <javascript>",
       kind: "action",
       run: async (args) => {
         const [first, ...rest] = args.trim().split(/\s+/);
@@ -367,14 +367,27 @@ Use /app <name> [words], or /app close <name>.`;
           try { await invoke("tab_new"); return "Opened a new tab."; }
           catch (error) { return String(error).replace(/^Error:s*/, ""); }
         }
-        if (!(verb === "url" || verb === "look" || verb === "dom" || ((verb === "find" || verb === "run") && text))) return "Use /tab url, /tab look (what the page measures over three seconds, with two screenshots), /tab find <text> (where the page keeps a control with that text), /tab dom [@<app>] (keeps the whole DOM of the page, without script text, field values, typed text in editable areas or values of attributes with secret-looking names, as a compressed file and says where it is), or /tab run [@<app>] <javascript> (runs the line in the active tab's page and says its value, or with @<app>, as in /tab run @instagram document.title, in that application's tab without selecting it; print counts and booleans, never a field's value or a token).";
+        if (!(verb === "url" || verb === "look" || verb === "dom" || verb === "images" || ((verb === "find" || verb === "run") && text))) return "Use /tab url, /tab look (what the page measures over three seconds, with two screenshots), /tab find <text> (where the page keeps a control with that text), /tab dom [@<app>] (keeps the whole DOM of the page, without script text, field values, typed text in editable areas or values of attributes with secret-looking names, as a compressed file and says where it is), /tab images [@<app>] [#tag ...] (walks the live page and keeps each image of 256 px or more on a side as its own file at its original size, with a row and tags in the database; see /images), or /tab run [@<app>] <javascript> (runs the line in the active tab's page and says its value, or with @<app>, as in /tab run @instagram document.title, in that application's tab without selecting it; print counts and booleans, never a field's value or a token).";
         try {
           if (verb === "run") return await invoke<string>("tab_run", { expression: line });
           if (verb === "dom") return await invoke<string>("tab_dom", { target: line });
+          // `/tab images [@<app>] [#tag ...]`: the images of the live page, each its own file (`src-tauri/src/page_images.rs`).
+          if (verb === "images") return await invoke<string>("tab_images", { args: line });
           return await (verb === "url" ? invoke<string>("tab_url") : invoke<string>("tab_look", { findText: verb === "find" ? text : null }));
         } catch (error) {
           return String(error).replace(/^Error:\s*/, "");
         }
+      },
+    },
+    {
+      name: "images",
+      aliases: [],
+      line: "Lists the images /tab images kept from pages, newest first, by tag or application, says where one's file is, and adds tags to one.",
+      usage: "/images [#tag ...] [@<app>] | /images file <hash-prefix> | /images tag <hash-prefix> #tag [#tag ...]",
+      kind: "action",
+      run: async (args) => {
+        try { return await invoke<string>("images_run", { args }); }
+        catch (error) { return String(error).replace(/^Error:\s*/, ""); }
       },
     },
     {

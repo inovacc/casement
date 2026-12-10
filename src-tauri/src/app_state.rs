@@ -27,7 +27,8 @@ pub(crate) const FILE: &str = "apps.sqlite";
 /// `account` table: the accounts an application's family has beside the default one (`accounts.rs`). The fifth adds
 /// `diagnosis` and `diagnosis_entry`: what `/diagnose` recorded of a page, read back by `/diagnose last` and `show`
 /// (`diagnose.rs`). The sixth adds `diagnosis_entry.tab`: the tab a row came from. The seventh adds `schedule`: the jobs the
-/// application runs by itself, seeded with Instagram's collect at start (`schedule.rs`).
+/// application runs by itself, seeded with Instagram's collect at start (`schedule.rs`). The eighth adds `page_image` and
+/// `page_image_tag`: the images `/tab images` collected from a page and their tags (`page_images.rs`).
 pub(crate) const MIGRATIONS: &[&str] = &[
     "
     CREATE TABLE application(
@@ -109,6 +110,28 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     );
     INSERT INTO schedule(application, command, every_minutes, at_start, enabled, created_at)
         VALUES ('instagram', 'collect-at-start', NULL, 1, 1, '2026-12-09T00:00:00.000Z');
+    ",
+    "
+    CREATE TABLE page_image(
+        hash     TEXT PRIMARY KEY,
+        app      TEXT NOT NULL,
+        host     TEXT NOT NULL,
+        path     TEXT NOT NULL,
+        position INTEGER NOT NULL,
+        width    INTEGER NOT NULL,
+        height   INTEGER NOT NULL,
+        mime     TEXT NOT NULL,
+        bytes    INTEGER NOT NULL,
+        alt      TEXT NOT NULL,
+        file     TEXT NOT NULL,
+        taken_at INTEGER NOT NULL
+    );
+    CREATE TABLE page_image_tag(
+        hash TEXT NOT NULL REFERENCES page_image(hash),
+        tag  TEXT NOT NULL,
+        PRIMARY KEY(hash, tag)
+    );
+    CREATE INDEX page_image_tag_by_tag ON page_image_tag(tag);
     ",
 ];
 
@@ -755,7 +778,7 @@ mod tests {
 
     #[test]
     fn the_third_batch_marks_the_old_collect_at_start_runs_unattended_and_leaves_the_others_asked() {
-        assert_eq!(MIGRATIONS.len(), 7);
+        assert_eq!(MIGRATIONS.len(), 8);
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(MIGRATIONS[0]).unwrap();
         conn.execute_batch(MIGRATIONS[1]).unwrap();
