@@ -672,7 +672,7 @@ fn page_builder(app: &AppHandle, id: u32, profile: &str, url: Url) -> Result<Web
         // `location.href` to that link reached accounts.google.com/v3/signin/identifier); any other opens in a Browser tab.
         .on_new_window({
             let opener = app.clone();
-            let routed = Mutex::new(None::<std::time::Instant>);
+            let pace = Mutex::new(Pace::default());
             move |url: Url, features| {
                 eprintln!("tabs: page {id} asked for a new window on {}", url.host_str().unwrap_or("no host"));
                 // A sign-in popup is a real window of the tab: the page that opened it waits for its answer and closes it
@@ -681,6 +681,16 @@ fn page_builder(app: &AppHandle, id: u32, profile: &str, url: Url) -> Result<Web
                 // gave a size to (a popup, not a `target="_blank"` link) on one of the application's sign-in hosts; the
                 // window is built here, not left to the engine, so that it carries guards of its own (`sign_in_window`).
                 if sign_in_popup(scripts_app, &url, features.size().is_some()) {
+                    // One sign-in window per tab at a time, and paced like a new tab: a script cannot pile them up.
+                    let mine = format!("signin-{id}-");
+                    if opener.webview_windows().keys().any(|label| label.starts_with(&mine)) {
+                        eprintln!("tabs: page {id}: its sign-in window is already open; a second one refused");
+                        return tauri::webview::NewWindowResponse::Deny;
+                    }
+                    if !pace.lock().unwrap_or_else(|e| e.into_inner()).admit(std::time::Instant::now()) {
+                        eprintln!("tabs: page {id}: a sign-in window asked for too soon or too often, refused");
+                        return tauri::webview::NewWindowResponse::Deny;
+                    }
                     return match sign_in_window(&opener, id, features) {
                         Ok(window) => {
                             eprintln!("tabs: page {id}: a sign-in popup, opened as a window");
@@ -699,15 +709,12 @@ fn page_builder(app: &AppHandle, id: u32, profile: &str, url: Url) -> Result<Web
                     return tauri::webview::NewWindowResponse::Deny;
                 }
                 // A script can ask for a new tab without a person's act, and the page watcher no longer refuses it: one
-                // request is routed, and another inside `NEW_TAB_GAP` of it is dropped.
-                let now = std::time::Instant::now();
-                let mut last = routed.lock().unwrap_or_else(|e| e.into_inner());
-                if too_soon(*last, now) {
-                    eprintln!("tabs: page {id}: a second new tab too soon after the first, dropped");
+                // request is routed, another inside `NEW_TAB_GAP` of it is dropped, and so is one past `NEW_TAB_MOST` in
+                // `NEW_TAB_SPAN` (`Pace`).
+                if !pace.lock().unwrap_or_else(|e| e.into_inner()).admit(std::time::Instant::now()) {
+                    eprintln!("tabs: page {id}: a new tab asked for too soon or too often, dropped");
                     return tauri::webview::NewWindowResponse::Deny;
                 }
-                *last = Some(now);
-                drop(last);
                 let opener = opener.clone();
                 std::thread::spawn(move || new_window(&opener, id, url));
                 tauri::webview::NewWindowResponse::Deny
@@ -1069,6 +1076,39 @@ fn too_soon(last: Option<std::time::Instant>, now: std::time::Instant) -> bool {
     last.is_some_and(|last| now.saturating_duration_since(last) < NEW_TAB_GAP)
 }
 
+/// The most new tabs and sign-in windows one page gets inside `NEW_TAB_SPAN`.
+const NEW_TAB_MOST: u32 = 10;
+/// The span `NEW_TAB_MOST` is counted over.
+const NEW_TAB_SPAN: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// What one tab was granted: when the last new tab or sign-in window was, and how many since the span began.
+#[derive(Default)]
+struct Pace {
+    last: Option<std::time::Instant>,
+    began: Option<std::time::Instant>,
+    count: u32,
+}
+
+impl Pace {
+    /// Whether a request at `now` is granted, and counted when it is: not inside `NEW_TAB_GAP` of the last one, and not
+    /// past `NEW_TAB_MOST` in the span that began with the first one counted.
+    fn admit(&mut self, now: std::time::Instant) -> bool {
+        if too_soon(self.last, now) {
+            return false;
+        }
+        if self.began.is_none_or(|began| now.saturating_duration_since(began) >= NEW_TAB_SPAN) {
+            self.began = Some(now);
+            self.count = 0;
+        }
+        if self.count >= NEW_TAB_MOST {
+            return false;
+        }
+        self.count += 1;
+        self.last = Some(now);
+        true
+    }
+}
+
 /// The window of a sign-in popup, tied to the page that asked for it (`window_features` gives it that page's engine
 /// environment, so its profile and cookies). Its guards: every permission request goes to the browser layer, which
 /// refuses it; it opens no window of its own; it follows only https addresses. It may leave the sign-in host: a sign-in
@@ -1137,6 +1177,21 @@ mod sign_in_popup_tests {
         assert!(too_soon(Some(first), first + NEW_TAB_GAP - std::time::Duration::from_millis(1)));
         assert!(!too_soon(Some(first), first + NEW_TAB_GAP));
         assert!(too_soon(Some(first + NEW_TAB_GAP), first), "a clock that went back counts as no time passed");
+    }
+
+    #[test]
+    fn a_page_gets_at_most_so_many_new_tabs_in_the_span() {
+        let start = std::time::Instant::now();
+        let mut pace = Pace::default();
+        assert!(pace.admit(start));
+        assert!(!pace.admit(start + std::time::Duration::from_millis(1)), "inside the gap");
+        for n in 1..NEW_TAB_MOST {
+            assert!(pace.admit(start + NEW_TAB_GAP * n), "request {n} is inside the count");
+        }
+        let after = start + NEW_TAB_GAP * NEW_TAB_MOST;
+        assert!(!pace.admit(after), "one past the most is refused");
+        assert!(!pace.admit(start + NEW_TAB_SPAN - std::time::Duration::from_millis(1)), "still inside the span");
+        assert!(pace.admit(start + NEW_TAB_SPAN), "a new span begins");
     }
 
     fn url(s: &str) -> Url {
