@@ -646,16 +646,32 @@ fn open_project(page: &Webview, name: &str) -> Result<(), Fail> {
     if same > 1 {
         return Err(fail("project-ambiguous", ambiguous_sentence(same, name)));
     }
-    let mut unchecked = 0usize;
+    // The sidebar's links carry no name (observed 2026-12-10: `/g/g-p-<hex>/c/<id>`), so the count above cannot see two
+    // projects of one name. Every candidate is visited, and the page titles decide: exactly one may match.
+    let (mut unchecked, mut matched, mut last) = (0usize, Vec::new(), None);
     for id in to_visit(&ids) {
+        last = Some(id);
         match goto_project(page, id) {
-            Some(title) if title_matches(&title, name) => return Ok(()),
+            Some(title) if title_matches(&title, name) => matched.push(id),
             Some(_) => {}
             None => unchecked = unchecked.saturating_add(1),
         }
     }
-    let (note, sentence) = no_match(name, unchecked);
-    Err(fail(note, sentence))
+    match matched.as_slice() {
+        [] => {
+            let (note, sentence) = no_match(name, unchecked);
+            Err(fail(note, sentence))
+        }
+        [one] => {
+            // The walk ended on another project's page: go back to the one that matched, and check it again.
+            if last != Some(*one) && !goto_project(page, one).is_some_and(|title| title_matches(&title, name)) {
+                let (note, sentence) = no_match(name, 1);
+                return Err(fail(note, sentence));
+            }
+            Ok(())
+        }
+        many => Err(fail("project-ambiguous", ambiguous_sentence(many.len(), name))),
+    }
 }
 
 /// The characters the message box holds now, and the page's path.
@@ -689,8 +705,10 @@ fn put_piece(page: &Webview, piece: &str, put: usize) -> Result<usize, Fail> {
         );
         return Err(fail("fill", fill_failure_sentence(put, &own)));
     }
+    // The piece went in and only its count is missing: it is in the box with the earlier ones.
     let own = "ChatGPT's message box could not be read; nothing was sent.";
-    usize::try_from(v["n"].as_i64().unwrap_or(-1)).map_err(|_| fail("fill", fill_failure_sentence(put, own)))
+    let with_this = put.saturating_add(nonspace_len(piece));
+    usize::try_from(v["n"].as_i64().unwrap_or(-1)).map_err(|_| fail("fill", fill_failure_sentence(with_this, own)))
 }
 
 /// Presses "Send" at most once, waiting up to ten seconds for the button to be enabled. When the evaluation that may have
@@ -741,7 +759,8 @@ fn run(app: &AppHandle, tag: &str, project: &str, message: &str) -> Result<Strin
     // first), so a draft typed meanwhile is never overwritten and never sent along.
     let (mut put, mut in_box) = (0usize, 0usize);
     for piece in split_pieces(message, PIECE_MAX) {
-        let (now, _) = read_box(&page)?;
+        // A read that fails after a piece went in says that the piece is still in the box.
+        let (now, _) = read_box(&page).map_err(|f| if put > 0 { fail("fill", partial_sentence(put)) } else { f })?;
         if now != put {
             return Err(fail("box-changed", BOX_CHANGED));
         }
