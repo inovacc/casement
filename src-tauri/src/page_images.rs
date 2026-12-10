@@ -27,9 +27,20 @@
 //! run. The file column holds the path relative to `pages/images`. The `position` column is the image's order of discovery in the
 //! walk (0 is the first one met). An image already kept (same hash) keeps its first row; a repeat only adds tags.
 //!
-//! NOT collected yet: CSS background images, `<canvas>`, inline `<svg>`, images inside iframes or shadow roots, images smaller than
-//! 256 px on a side, and images whose cross-origin `fetch` the page refuses (each of those that is met counts as refused).
+//! NOT collected yet: CSS background images, `<canvas>`, inline `<svg>`, SVG files (an SVG document can carry script, so
+//! `image/svg+xml` is not a kept type), images inside iframes or shadow roots, images smaller than 256 px on a side, and images
+//! whose cross-origin `fetch` the page refuses (each of those that is met counts as refused).
 //! Also refused: a type outside the table in [`ext_for`], bytes that do not start as their declared type, and more than 32 MiB.
+//!
+//! Bounds, and the one that is missing: a scan reads at most [`MAX_LISTED`] entries of the page's list and refuses a scroll height
+//! over [`MAX_HEIGHT`]. The size of a page's answer itself is NOT bounded by this module: the page is trusted not to return
+//! gigabytes, and `crate::tabs::run_in` receives the whole answer before Rust looks at it.
+//!
+//! What the page says about itself is cleaned before it is shown or stored: the host ([`clean_host`]), the path ([`clean_path`])
+//! and the `alt` ([`clean_alt`]).
+//!
+//! Files and the database: a file newly written in a run is removed again when the rows cannot be written (the database or the
+//! broker is unavailable); a file that existed before the run is never removed ([`to_remove`]).
 
 use base64::Engine as _;
 use broker::Broker;
@@ -57,6 +68,18 @@ const MAX_TOTAL_STEPS: u32 = 1500;
 const MAX_PASSES: u32 = 5;
 /// The most distinct sources one run goes through.
 const MAX_IMAGES: usize = 200;
+/// The most entries of the page's image list one scan reads. Written inside [`SCAN`] too (a test checks it).
+const MAX_LISTED: usize = 400;
+/// The largest scroll height, in pixels, a scan accepts; a page that reports more is refused.
+const MAX_HEIGHT: u64 = 50_000_000;
+/// The longest cleaned host.
+const MAX_HOST: usize = 100;
+/// The longest cleaned path.
+const MAX_PATH: usize = 200;
+/// The longest cleaned `alt`. Written inside [`SCAN`] and [`TAKE`] too.
+const MAX_ALT: usize = 120;
+/// What a page that reports no host is called.
+const UNKNOWN_HOST: &str = "unknown-host";
 /// How many rows `/images` lists.
 const LIST_LIMIT: u32 = 20;
 /// How many images the collect reply lists.
@@ -79,7 +102,7 @@ const IMAGES_USAGE: &str = "Usage: /images [#tag ...] [@<app>] | /images file <h
 /// and answers the scroll height, the host, the path, `pending` (how many `<img>` in view still have `naturalWidth` 0; a count
 /// only) and, for every `<img>` of at least 256x256 natural pixels, the last 48 characters of its source, the kind of the source,
 /// its natural size, its drawn width and the start of its `alt`.
-const SCAN: &str = r#"(async()=>{const y=__Y__;const sc=[...document.querySelectorAll("main *")].find(e=>e.scrollHeight>e.clientHeight+400&&/(auto|scroll)/.test(getComputedStyle(e).overflowY));if(sc){sc.scrollTop=y;}else{window.scrollTo(0,y);}await new Promise(r=>setTimeout(r,350));const inView=i=>{const q=i.getBoundingClientRect();return q.bottom>0&&q.top<innerHeight&&q.right>0&&q.left<innerWidth;};const t0=performance.now();while(performance.now()-t0<1500&&[...document.images].some(i=>inView(i)&&!i.complete))await new Promise(r=>setTimeout(r,150));const pending=[...document.images].filter(i=>inView(i)&&i.naturalWidth===0).length;const el=sc||document.documentElement;const kindOf=u=>u.startsWith("blob:")?"blob":u.startsWith("data:")?"data":"http";const images=[...document.images].filter(i=>i.naturalWidth>=256&&i.naturalHeight>=256).map(i=>{const u=i.currentSrc||i.src||"";return {src_tail:u.slice(-48),kind:kindOf(u),w:i.naturalWidth,h:i.naturalHeight,drawn:i.clientWidth,alt:(i.alt||"").slice(0,120)};});return {height:el.scrollHeight,top:el.scrollTop,host:location.host,path:location.pathname,pending,images};})()"#;
+const SCAN: &str = r#"(async()=>{const y=__Y__;const sc=[...document.querySelectorAll("main *")].find(e=>e.scrollHeight>e.clientHeight+400&&/(auto|scroll)/.test(getComputedStyle(e).overflowY));if(sc){sc.scrollTop=y;}else{window.scrollTo(0,y);}await new Promise(r=>setTimeout(r,350));const inView=i=>{const q=i.getBoundingClientRect();return q.bottom>0&&q.top<innerHeight&&q.right>0&&q.left<innerWidth;};const t0=performance.now();while(performance.now()-t0<1500&&[...document.images].some(i=>inView(i)&&!i.complete))await new Promise(r=>setTimeout(r,150));const pending=[...document.images].filter(i=>inView(i)&&i.naturalWidth===0).length;const el=sc||document.documentElement;const kindOf=u=>u.startsWith("blob:")?"blob":u.startsWith("data:")?"data":"http";const images=[...document.images].filter(i=>i.naturalWidth>=256&&i.naturalHeight>=256).slice(0,400).map(i=>{const u=i.currentSrc||i.src||"";return {src_tail:u.slice(-48),kind:kindOf(u),w:i.naturalWidth,h:i.naturalHeight,drawn:i.clientWidth,alt:(i.alt||"").slice(0,120)};});return {height:el.scrollHeight,top:el.scrollTop,host:location.host,path:location.pathname,pending,images};})()"#;
 
 /// Run in the page for one image. `__TAIL__` is replaced by a JSON string Rust checked first ([`valid_src_tail`]). Finds the
 /// `<img>` whose source ends with it, fetches its bytes as the page holds them, refuses over 32 MiB (33554432) before encoding,
@@ -143,14 +166,13 @@ fn all_tags(typed: &[String], app_word: &str, host: &str) -> Vec<String> {
     tags
 }
 
-/// The file extension of a declared type, from a fixed table; `None` for any other type.
+/// The file extension of a declared type, from a fixed table; `None` for any other type, `image/svg+xml` included.
 pub(crate) fn ext_for(mime: &str) -> Option<&'static str> {
     match base_mime(mime).as_str() {
         "image/png" => Some("png"),
         "image/jpeg" => Some("jpg"),
         "image/webp" => Some("webp"),
         "image/gif" => Some("gif"),
-        "image/svg+xml" => Some("svg"),
         "image/avif" => Some("avif"),
         _ => None,
     }
@@ -161,7 +183,8 @@ fn base_mime(mime: &str) -> String {
     mime.split(';').next().unwrap_or("").trim().to_ascii_lowercase()
 }
 
-/// Whether `bytes` start as the type of `ext` does. Checked for png, jpg, gif and webp; svg and avif are not checked.
+/// Whether `bytes` start as the type of `ext` does. Checked for png, jpg, gif and webp; avif is not checked. (SVG is not a kept
+/// type: an SVG document can carry script.)
 fn magic_ok(ext: &str, bytes: &[u8]) -> bool {
     match ext {
         "png" => bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]),
@@ -221,14 +244,89 @@ fn images_dir() -> PathBuf {
 }
 
 /// Writes `bytes` at `rel` under `root` through a temporary name; nothing is written when a file of that name already has the
-/// same length.
-fn keep_file(root: &Path, rel: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+/// same length. Answers the path and whether this call created the file: `false` for a file that was there before, even one that
+/// had to be rewritten because its length differed.
+fn keep_file(root: &Path, rel: &str, bytes: &[u8]) -> Result<(PathBuf, bool), String> {
     let (sub, name) = rel.split_once('/').ok_or("the file name has no folder")?;
     let target = file_path(root, rel);
-    if std::fs::metadata(&target).map(|m| m.len()).ok() == u64::try_from(bytes.len()).ok() {
-        return Ok(target);
+    let before = std::fs::metadata(&target).ok();
+    if before.as_ref().map(std::fs::Metadata::len) == u64::try_from(bytes.len()).ok() {
+        return Ok((target, false));
     }
-    crate::page_dom::write_kept(&root.join(sub), name, bytes)
+    let path = crate::page_dom::write_kept(&root.join(sub), name, bytes)?;
+    Ok((path, before.is_none()))
+}
+
+/// What to remove when a run's rows cannot be written: the files this run created (`true`), each once. A file that was there
+/// before (`false`) is never in the list; a path this run created and later met again (`false`) is still in it.
+fn to_remove(outcomes: &[(PathBuf, bool)]) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    for (path, created) in outcomes {
+        if *created && !out.contains(path) {
+            out.push(path.clone());
+        }
+    }
+    out
+}
+
+/// Removes `paths`; answers how many are gone and how many could not be removed. A file already gone counts as gone.
+fn remove_files(paths: &[PathBuf]) -> (usize, usize) {
+    let (mut gone, mut stuck) = (0usize, 0usize);
+    for path in paths {
+        match std::fs::remove_file(path) {
+            Ok(()) => gone += 1,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => gone += 1,
+            Err(_) => stuck += 1,
+        }
+    }
+    (gone, stuck)
+}
+
+/// `base` and what happened to the files this run wrote.
+fn removal_sentence(base: &str, gone: usize, stuck: usize) -> String {
+    let files = |n: usize| if n == 1 { "file".to_owned() } else { "files".to_owned() };
+    match (gone, stuck) {
+        (0, 0) => format!("{base} No file had been written in this run."),
+        (_, 0) => format!("{base} The {gone} {} written in this run {} removed.", files(gone), if gone == 1 { "was" } else { "were" }),
+        _ => format!(
+            "{base} Of the {} written in this run, {gone} {} removed and {stuck} could not be removed.",
+            gone + stuck,
+            if gone == 1 { "was" } else { "were" }
+        ),
+    }
+}
+
+/// The host a page reports, cleaned: lower case, only `[a-z0-9.:-]` (anything else becomes `-`), at most 100 characters, and
+/// `unknown-host` when nothing is left.
+fn clean_host(host: &str) -> String {
+    let clean: String = host
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == ':' || c == '-' { c } else { '-' })
+        .take(MAX_HOST)
+        .collect();
+    if clean.is_empty() {
+        UNKNOWN_HOST.to_owned()
+    } else {
+        clean
+    }
+}
+
+/// The path a page reports, cleaned: printable ASCII only (no control characters), at most 200 characters.
+fn clean_path(path: &str) -> String {
+    path.chars().filter(|c| (' '..='~').contains(c)).take(MAX_PATH).collect()
+}
+
+/// The `alt` a page reports, cleaned: no control characters, at most 120 characters.
+fn clean_alt(alt: &str) -> String {
+    alt.chars().filter(|c| !c.is_control()).take(MAX_ALT).collect()
+}
+
+/// Whether a run's reply must say the collection may be incomplete: the last allowed pass ran to its end and still took a picture
+/// new to the run. A pass before the last one, a last pass that took nothing new, and a run cut short by a limit or an error
+/// (which says so in its own note) do not.
+fn may_be_incomplete(pass: u32, stopped: bool, new_in_pass: bool) -> bool {
+    pass == MAX_PASSES && !stopped && new_in_pass
 }
 
 /// One image of the database.
@@ -377,10 +475,6 @@ struct Scan {
     pending: usize,
 }
 
-fn clip(text: &str, n: usize) -> String {
-    text.chars().take(n).collect()
-}
-
 /// The `value` of a page's answer, or why there is none.
 fn answer_value(answer: &Value) -> Result<&Value, String> {
     if answer.get("error").is_some() {
@@ -391,10 +485,13 @@ fn answer_value(answer: &Value) -> Result<&Value, String> {
 
 fn parse_scan(value: &Value) -> Result<Scan, String> {
     let height = value.get("height").and_then(Value::as_u64).ok_or("the page reported no usable height")?;
+    if height > MAX_HEIGHT {
+        return Err(format!("the page reported a height over the limit of {MAX_HEIGHT} px"));
+    }
     let list = value.get("images").and_then(Value::as_array).ok_or("the page sent no list of images")?;
     let mut tails = Vec::new();
     let mut malformed = 0usize;
-    for entry in list {
+    for entry in list.iter().take(MAX_LISTED) {
         match entry.get("src_tail").and_then(Value::as_str) {
             Some(tail) if valid_src_tail(tail) => tails.push(tail.to_owned()),
             _ => malformed = malformed.saturating_add(1),
@@ -402,8 +499,8 @@ fn parse_scan(value: &Value) -> Result<Scan, String> {
     }
     Ok(Scan {
         height,
-        host: clip(value.get("host").and_then(Value::as_str).unwrap_or(""), 200),
-        path: clip(value.get("path").and_then(Value::as_str).unwrap_or(""), 200),
+        host: clean_host(value.get("host").and_then(Value::as_str).unwrap_or("")),
+        path: clean_path(value.get("path").and_then(Value::as_str).unwrap_or("")),
         tails,
         malformed,
         pending: value.get("pending").and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok()).unwrap_or(0),
@@ -445,7 +542,7 @@ fn parse_taken(value: &Value) -> Result<Taken, Why> {
         mime: base_mime(mime),
         width: positive(value, "w")?,
         height: positive(value, "h")?,
-        alt: clip(value.get("alt").and_then(Value::as_str).unwrap_or(""), 120),
+        alt: clean_alt(value.get("alt").and_then(Value::as_str).unwrap_or("")),
     })
 }
 
@@ -662,7 +759,9 @@ fn list_text(rows: &[Listed], offset: FixedOffset) -> String {
     lines.join("\n")
 }
 
-/// One image of the page: asks the page for it, checks it, keeps its file and answers its row.
+/// One image of the page: asks the page for it, checks it, keeps its file and answers its row. Every file it kept or found is
+/// added to `written` with whether this call created it.
+#[allow(clippy::too_many_arguments)]
 fn take_one(
     view: &tauri::Webview,
     tail: &str,
@@ -671,13 +770,14 @@ fn take_one(
     host: &str,
     path: &str,
     position: usize,
+    written: &mut Vec<(PathBuf, bool)>,
 ) -> Result<ImageRow, Why> {
     let expression = take_expression(tail).map_err(|_| Why::Malformed)?;
     let answer = crate::tabs::run_in(view, &expression).map_err(|_| Why::PageDidNotAnswer)?;
     let taken = parse_taken(answer_value(&answer).map_err(|_| Why::PageDidNotAnswer)?)?;
     let hash = sha256_hex(&taken.bytes);
     let file = file_rel(&hash, taken.ext);
-    keep_file(root, &file, &taken.bytes).map_err(|_| Why::FileNotKept)?;
+    written.push(keep_file(root, &file, &taken.bytes).map_err(|_| Why::FileNotKept)?);
     Ok(ImageRow {
         hash,
         app: app_word.to_owned(),
@@ -721,6 +821,7 @@ fn collect(app: &AppHandle, view: &tauri::Webview, app_word: &str, typed: &[Stri
     let mut repeated = 0usize;
     let (mut host, mut path) = (String::new(), String::new());
     let mut notes: Vec<String> = Vec::new();
+    let mut written: Vec<(PathBuf, bool)> = Vec::new();
     let (mut passes, mut total_steps, mut incomplete) = (0u32, 0u32, false);
     let (mut malformed, mut pending) = (0usize, 0usize);
     let mut stop = false;
@@ -768,7 +869,7 @@ fn collect(app: &AppHandle, view: &tauri::Webview, app_word: &str, typed: &[Stri
                 }
                 let next = positions.len();
                 let position = *positions.entry(tail.clone()).or_insert(next);
-                match take_one(view, tail, &root, app_word, &host, &path, position) {
+                match take_one(view, tail, &root, app_word, &host, &path, position, &mut written) {
                     Ok(row) => {
                         failed.remove(tail);
                         done.insert(tail.clone());
@@ -794,9 +895,7 @@ fn collect(app: &AppHandle, view: &tauri::Webview, app_word: &str, typed: &[Stri
         if stop || !new_in_pass {
             break;
         }
-        if pass == MAX_PASSES {
-            incomplete = true;
-        }
+        incomplete = may_be_incomplete(pass, stop, new_in_pass);
     }
     notes.dedup();
     let mut reasons: BTreeMap<Why, usize> = BTreeMap::new();
@@ -809,9 +908,15 @@ fn collect(app: &AppHandle, view: &tauri::Webview, app_word: &str, typed: &[Stri
     let mut refused: Vec<(Why, usize)> = reasons.into_iter().collect();
     refused.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     let tags = all_tags(typed, app_word, &host);
-    let broker = app.try_state::<Arc<Broker>>().ok_or("The images were written, but the database is not available; no row was made.")?;
+    let undo = |base: &str| {
+        let (gone, stuck) = remove_files(&to_remove(&written));
+        removal_sentence(base, gone, stuck)
+    };
+    let Some(broker) = app.try_state::<Arc<Broker>>() else {
+        return Err(undo("The database is not available; no row was made."));
+    };
     let new = record(&broker, &rows, &tags, &crate::app_state::stamp_now())
-        .map_err(|e| format!("The images were written, but the database refused the rows: {e}"))?;
+        .map_err(|e| undo(&format!("The database refused the rows: {e}.", e = e.trim_end_matches('.'))))?;
     let already = rows.len().saturating_sub(new);
     let note = notes.join(" ");
     let outcome = Outcome {
@@ -959,6 +1064,82 @@ mod tests {
         assert!(scan_expression(1400).contains("const y=1400;") && !scan_expression(0).contains("__Y__"));
         assert!(SCAN.contains(&format!(">={MIN_SIDE}")));
         assert!(TAKE.contains(&MAX_BYTES.to_string()));
+        assert!(SCAN.contains(&format!("slice(0,{MAX_LISTED})")));
+        assert!(SCAN.contains(&format!("slice(0,{MAX_ALT})")) && TAKE.contains(&format!("slice(0,{MAX_ALT})")));
+    }
+
+    #[test]
+    fn a_scan_reads_at_most_400_entries_and_refuses_an_absurd_height() {
+        let entries: Vec<Value> = (0..401).map(|n| serde_json::json!({"src_tail": format!("a/{n}")})).collect();
+        let scan = parse_scan(&serde_json::json!({"height": 10, "images": entries})).unwrap();
+        assert_eq!(scan.tails.len() + scan.malformed, 400);
+        assert_eq!(scan.tails.last().map(String::as_str), Some("a/399"));
+        assert!(parse_scan(&serde_json::json!({"height": MAX_HEIGHT, "images": []})).is_ok());
+        let over = parse_scan(&serde_json::json!({"height": MAX_HEIGHT + 1, "images": []})).unwrap_err();
+        assert!(over.contains("over the limit"), "{over}");
+    }
+
+    #[test]
+    fn what_the_page_says_about_itself_is_cleaned() {
+        assert_eq!(clean_host("Chat GPT.com\n\"x\":8080"), "chat-gpt.com--x-:8080");
+        assert_eq!(clean_host("caf\u{e9}.com"), "caf-.com");
+        assert_eq!(clean_host(""), "unknown-host");
+        assert_eq!(clean_host(&"A".repeat(300)), "a".repeat(100));
+        assert_eq!(clean_path("/c/a b\tc\u{e9}\n/d?x=\"1\""), "/c/a bc/d?x=\"1\"");
+        assert_eq!(clean_path(&"x".repeat(300)).len(), 200);
+        assert_eq!(clean_alt("a\u{7}b\nc\u{e9}\r"), "abc\u{e9}");
+        assert_eq!(clean_alt(&"\u{e9}".repeat(300)).chars().count(), 120);
+        let scan = parse_scan(&serde_json::json!({"height": 1, "host": "Evil Host\n", "path": "/a\n", "images": []})).unwrap();
+        assert_eq!((scan.host.as_str(), scan.path.as_str()), ("evil-host-", "/a"));
+        let taken =
+            parse_taken(&serde_json::json!({"type": "image/png", "bytes": PNG.len(), "w": 4, "h": 3, "data": b64(PNG), "alt": "x\ny"}))
+                .unwrap();
+        assert_eq!(taken.alt, "xy");
+    }
+
+    #[test]
+    fn only_the_files_this_run_created_are_removed() {
+        let outcomes = vec![
+            (PathBuf::from("a"), true),
+            (PathBuf::from("b"), false),
+            (PathBuf::from("a"), false),
+            (PathBuf::from("c"), true),
+            (PathBuf::from("c"), true),
+        ];
+        assert_eq!(to_remove(&outcomes), [PathBuf::from("a"), PathBuf::from("c")]);
+        assert!(to_remove(&[]).is_empty());
+        assert_eq!(removal_sentence("No row.", 3, 0), "No row. The 3 files written in this run were removed.");
+        assert_eq!(removal_sentence("No row.", 1, 0), "No row. The 1 file written in this run was removed.");
+        assert_eq!(removal_sentence("No row.", 0, 0), "No row. No file had been written in this run.");
+        assert_eq!(removal_sentence("No row.", 2, 1), "No row. Of the 3 written in this run, 2 were removed and 1 could not be removed.");
+    }
+
+    #[test]
+    fn a_file_that_was_there_before_is_not_removed() {
+        let dir = std::env::temp_dir().join(format!("casement-images-undo-{}", std::process::id()));
+        let old_rel = file_rel(&sha256_hex(b"old"), "png");
+        let new_rel = file_rel(&sha256_hex(b"new"), "png");
+        let (old_path, old_created) = keep_file(&dir, &old_rel, b"old").unwrap();
+        assert!(old_created);
+        // A second run: the old file is met again, the new one is created.
+        let met = keep_file(&dir, &old_rel, b"old").unwrap();
+        let made = keep_file(&dir, &new_rel, b"new").unwrap();
+        assert_eq!((met.1, made.1), (false, true));
+        let (gone, stuck) = remove_files(&to_remove(&[met, made.clone()]));
+        assert_eq!((gone, stuck), (1, 0));
+        assert!(old_path.is_file(), "the file from before stays");
+        assert!(!made.0.exists());
+        assert_eq!(remove_files(&[made.0]), (1, 0), "a file already gone counts as gone");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_incomplete_warning_is_for_a_last_pass_that_took_something_new() {
+        assert!(may_be_incomplete(MAX_PASSES, false, true));
+        assert!(!may_be_incomplete(MAX_PASSES, false, false), "a fifth pass with nothing new is complete");
+        assert!(!may_be_incomplete(MAX_PASSES - 1, false, true), "a pass before the last has another after it");
+        assert!(!may_be_incomplete(MAX_PASSES, true, true), "a run cut short says so in its own note");
+        assert!(!may_be_incomplete(1, false, false));
     }
 
     #[test]
@@ -968,13 +1149,14 @@ mod tests {
             ("image/jpeg", "jpg"),
             ("image/webp", "webp"),
             ("image/gif", "gif"),
-            ("image/svg+xml", "svg"),
             ("image/avif", "avif"),
             ("IMAGE/PNG; charset=x", "png"),
         ] {
             assert_eq!(ext_for(mime), Some(ext), "{mime}");
         }
         assert_eq!(ext_for("image/bmp"), None);
+        assert_eq!(ext_for("image/svg+xml"), None, "an SVG document can carry script");
+        assert_eq!(decode_image(&b64(b"<svg onload=x>"), 14, "image/svg+xml").unwrap_err(), Why::TypeNotKept);
         assert_eq!(ext_for(""), None);
         assert_eq!(decode_image(&b64(PNG), PNG.len() as u64, "image/png").unwrap(), (PNG.to_vec(), "png"));
         assert_eq!(decode_image(&b64(PNG), PNG.len() as u64, "image/jpeg").unwrap_err(), Why::BadBytes);
@@ -985,7 +1167,7 @@ mod tests {
         assert!(magic_ok("gif", b"GIF89a.."));
         assert!(magic_ok("webp", b"RIFF\0\0\0\0WEBPVP8 "));
         assert!(!magic_ok("webp", b"RIFF\0\0\0\0WAVEfmt "));
-        assert!(magic_ok("svg", b"<svg"));
+        assert!(magic_ok("avif", b"anything"), "avif is not checked");
     }
 
     #[test]
@@ -1022,10 +1204,11 @@ mod tests {
     fn a_file_is_written_once_through_a_temporary_name() {
         let dir = std::env::temp_dir().join(format!("casement-images-{}", std::process::id()));
         let rel = file_rel(&sha256_hex(b"abc"), "png");
-        let path = keep_file(&dir, &rel, b"abc").unwrap();
+        let (path, created) = keep_file(&dir, &rel, b"abc").unwrap();
+        assert!(created);
         assert_eq!(std::fs::read(&path).unwrap(), b"abc");
         assert!(!path.with_extension("png.part").exists());
-        assert_eq!(keep_file(&dir, &rel, b"abc").unwrap(), path);
+        assert_eq!(keep_file(&dir, &rel, b"abc").unwrap(), (path, false));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
