@@ -683,6 +683,12 @@ fn page_builder(app: &AppHandle, id: u32, profile: &str, url: Url) -> Result<Web
                     eprintln!("tabs: page {id}: a sign-in popup, opened as a window");
                     return tauri::webview::NewWindowResponse::Allow;
                 }
+                // Any other popup stays refused, as the page watcher refused it before the host took this answer
+                // (`src/watchers-boot.ts`); a request with no size is a link to a new tab and is routed below.
+                if features.size().is_some() {
+                    eprintln!("tabs: page {id}: a popup that is not a sign-in, refused");
+                    return tauri::webview::NewWindowResponse::Deny;
+                }
                 let opener = opener.clone();
                 std::thread::spawn(move || new_window(&opener, id, url));
                 tauri::webview::NewWindowResponse::Deny
