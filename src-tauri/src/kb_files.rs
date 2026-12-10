@@ -127,14 +127,34 @@ pub(crate) struct FileRead {
     pub modified: Option<i64>,
 }
 
+/// Whether `path` starts at a drive of this computer (`C:\…`). A network share (`\\server\share\…`), a device path
+/// (`\\.\…`) and a verbatim path (`\\?\…`) do not: they are refused before the file system is asked anything.
+#[cfg(windows)]
+pub(crate) fn on_local_drive(path: &Path) -> bool {
+    matches!(path.components().next(), Some(std::path::Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::Disk(_)))
+}
+
+/// Outside Windows a path has no drive: every absolute path is local.
+#[cfg(not(windows))]
+pub(crate) fn on_local_drive(path: &Path) -> bool {
+    path.is_absolute()
+}
+
 /// Reads `path`: an absolute path of an existing regular file with an accepted extension, 1 byte to 8 MiB (the size is checked from
 /// the metadata before reading), decoded through `intake`. A refusal never quotes the path.
 pub(crate) fn read_file(path: &Path) -> Result<FileRead, String> {
     if !path.is_absolute() {
         return Err("The path must be an absolute path to a file; nothing was kept.".to_owned());
     }
+    if !on_local_drive(path) {
+        return Err("Only a file on a drive of this computer can be kept, not a network or device path; nothing was kept.".to_owned());
+    }
     let format = format_of(path)?;
     let unreadable = || "The file does not exist or could not be read; nothing was kept.".to_owned();
+    // A link is not followed: it could point at a network share or a device.
+    if std::fs::symlink_metadata(path).map_err(|_| unreadable())?.file_type().is_symlink() {
+        return Err("The path is a link, not a regular file; nothing was kept.".to_owned());
+    }
     let meta = std::fs::metadata(path).map_err(|_| unreadable())?;
     if !meta.is_file() {
         return Err("The path is not a regular file; nothing was kept.".to_owned());
@@ -639,6 +659,26 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[cfg(windows)]
+    #[test]
+    fn only_a_path_on_a_local_drive_is_read() {
+        assert!(on_local_drive(Path::new(r"C:\actas\reunion.txt")));
+        assert!(on_local_drive(Path::new("d:/actas/reunion.md")));
+        for refused in [
+            r"\\server\share\reunion.txt",
+            r"\\.\PhysicalDrive0",
+            r"\\?\C:\actas\reunion.txt",
+            r"\\?\UNC\server\share\a.txt",
+            r"\actas\reunion.txt",
+            "reunion.txt",
+            "",
+        ] {
+            assert!(!on_local_drive(Path::new(refused)), "{refused:?}");
+        }
+        let said = read_file(Path::new(r"\\server\share\reunion.txt")).unwrap_err();
+        assert!(said.starts_with("Only a file on a drive of this computer"), "{said}");
+    }
 
     fn temp_path(name: &str) -> PathBuf {
         static N: AtomicUsize = AtomicUsize::new(0);
