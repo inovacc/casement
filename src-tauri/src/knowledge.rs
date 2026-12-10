@@ -49,7 +49,7 @@ const KIND_PAGE: &str = "page";
 /// The name `/kb about` gives the mail block, and the source word that selects mail alone.
 const MAIL_SOURCE: &str = "mail";
 
-const KB_USAGE: &str = "Use `/kb add [@<app>[:<account>]] [#tag ...]`, `/kb about <words> [#tag ...] [@source]`, `/kb list [#tag ...] [@source]`, `/kb video <YouTube address> [language]` or `/kb status [video id]`.";
+const KB_USAGE: &str = "Use `/kb add [@<app>[:<account>]] [#tag ...]`, `/kb about <words> [#tag ...] [@source]`, `/kb list [#tag ...] [@source]`, `/kb sync calendar [days-back] [days-ahead]`, `/kb video <YouTube address> [language]` or `/kb status [video id]`.";
 const ADD_USAGE: &str = "Usage: /kb add [@<app>[:<account>]] [#tag ...]";
 const ABOUT_USAGE: &str = "Usage: /kb about <words> [#tag ...] [@source]";
 const LIST_USAGE: &str = "Usage: /kb list [#tag ...] [@source]";
@@ -496,6 +496,174 @@ fn add(app: &AppHandle, view: &tauri::Webview, app_word: &str, typed: &[String])
     Ok(add_text(stored, &page, kept_chars, &tags))
 }
 
+/// The source of a calendar item, and the source word that selects the calendar alone (`/kb about <words> @calendar`).
+const CALENDAR_SOURCE: &str = "calendar";
+/// The kind of an item that is a calendar event.
+const KIND_EVENT: &str = "event";
+/// The audit name of the calendar write.
+const CALENDAR_SYNCED: &str = "kb_item.calendar_synced";
+/// The most characters of an event's text.
+const MAX_EVENT_BODY: usize = 20_000;
+/// The most events one `/kb sync calendar` reads.
+const CALENDAR_CEILING: usize = 2_000;
+/// Days back and ahead when none is typed, and the most either may be.
+const DEFAULT_BACK: u32 = 90;
+const DEFAULT_AHEAD: u32 = 60;
+const MAX_DAYS: u32 = 730;
+const SYNC_USAGE: &str = "Usage: /kb sync calendar [days-back] [days-ahead]";
+
+/// One number of days: a whole number from 0 to 730.
+fn parse_days(word: &str) -> Result<u32, String> {
+    match word.parse::<u32>() {
+        Ok(n) if n <= MAX_DAYS => Ok(n),
+        _ => Err(format!("Days are a whole number from 0 to {MAX_DAYS}; \"{}\" is not one.", display(word, MAX_TAG_SHOWN))),
+    }
+}
+
+/// What `/kb sync` was asked: `calendar`, then the days back and the days ahead (90 and 60 when not typed).
+fn parse_sync(args: &str) -> Result<(u32, u32), String> {
+    let mut words = args.split_whitespace();
+    if !words.next().is_some_and(|w| w.eq_ignore_ascii_case(CALENDAR_SOURCE)) {
+        return Err(SYNC_USAGE.to_owned());
+    }
+    let back = words.next().map_or(Ok(DEFAULT_BACK), parse_days)?;
+    let ahead = words.next().map_or(Ok(DEFAULT_AHEAD), parse_days)?;
+    if words.next().is_some() {
+        return Err(SYNC_USAGE.to_owned());
+    }
+    Ok((back, ahead))
+}
+
+/// The window `back` days before `now` to `ahead` days after it; `None` when a date does not exist.
+fn calendar_window(now: DateTime<Utc>, back: u32, ahead: u32) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
+    let from = now.checked_sub_signed(chrono::Duration::try_days(i64::from(back))?)?;
+    let to = now.checked_add_signed(chrono::Duration::try_days(i64::from(ahead))?)?;
+    Some((from, to))
+}
+
+/// The start of an event as unix seconds: an instant (RFC 3339) or a day (`YYYY-MM-DD`, midnight UTC); 0 when it is neither.
+fn event_start(text: &str) -> i64 {
+    let text = text.trim();
+    if let Ok(instant) = DateTime::parse_from_rfc3339(text) {
+        return instant.timestamp();
+    }
+    chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").ok().and_then(|d| d.and_hms_opt(0, 0, 0)).map_or(0, |d| d.and_utc().timestamp())
+}
+
+/// The text of an event: When, Where, Organizer, Attendees and Description, one per line, each only when the event has it;
+/// no control characters (the description keeps its new lines and tabs); at most 20000 characters.
+fn event_body(e: &google::CalendarEvent) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    let (start, end) = (display(e.start.text(), 64), display(e.end.text(), 64));
+    if !start.is_empty() {
+        lines.push(if end.is_empty() { format!("When: {start}") } else { format!("When: {start} to {end}") });
+    }
+    let place = display(&e.location, 500);
+    if !place.is_empty() {
+        lines.push(format!("Where: {place}"));
+    }
+    let organizer = display(&e.organizer.label(), 500);
+    if !organizer.is_empty() {
+        lines.push(format!("Organizer: {organizer}"));
+    }
+    let people: Vec<String> = e.attendees.iter().map(|a| display(&a.label(), 300)).filter(|w| !w.is_empty()).collect();
+    if !people.is_empty() {
+        lines.push(format!("Attendees: {}", display(&people.join("; "), 8_000)));
+    }
+    let description = clean_text(&e.description);
+    let description = description.trim();
+    if !description.is_empty() {
+        lines.push(format!("Description: {description}"));
+    }
+    lines.join("\n").chars().take(MAX_EVENT_BODY).collect()
+}
+
+/// An event as an item; `None` when it has no id (the id is the item's key, and none is invented).
+fn event_item(e: &google::CalendarEvent, now: i64) -> Option<NewItem> {
+    let key = e.id.trim();
+    if key.is_empty() {
+        return None;
+    }
+    let title = clean_title(&e.summary);
+    let body = event_body(e);
+    Some(NewItem {
+        source: CALENDAR_SOURCE.to_owned(),
+        kind: KIND_EVENT.to_owned(),
+        key: key.to_owned(),
+        title: if title.is_empty() { "(no title)".to_owned() } else { title },
+        url: clean_url(&e.link).unwrap_or_default(),
+        at: event_start(e.start.text()),
+        hash: sha256_hex(&body),
+        body,
+        added_at: now,
+    })
+}
+
+/// How many items a sync added, updated and left as they were.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Tally {
+    added: usize,
+    updated: usize,
+    unchanged: usize,
+}
+
+fn bump(n: &mut usize) -> Result<(), String> {
+    *n = n.checked_add(1).ok_or_else(|| "The count of events overflowed.".to_owned())?;
+    Ok(())
+}
+
+/// Keeps every item of `items`, counting what each did.
+fn sync_items(conn: &Connection, items: &[NewItem]) -> Result<Tally, String> {
+    let mut tally = Tally::default();
+    for item in items {
+        match put_item(conn, item)? {
+            Stored::Added(_) => bump(&mut tally.added)?,
+            Stored::Updated(_) => bump(&mut tally.updated)?,
+            Stored::Unchanged(_) => bump(&mut tally.unchanged)?,
+        }
+    }
+    Ok(tally)
+}
+
+/// The reply of `/kb sync calendar`.
+fn calendar_text(read: usize, from: &str, to: &str, tally: &Tally, more: bool) -> String {
+    let mut text = format!(
+        "Calendar: {read} events read from {from} to {to}: {} added, {} updated, {} unchanged.",
+        tally.added, tally.updated, tally.unchanged
+    );
+    if more {
+        text.push_str(&format!(" There were more than {CALENDAR_CEILING}; the rest was not read."));
+    }
+    text
+}
+
+/// `/kb sync calendar`: reads the primary calendar's events and keeps them. Blocking.
+fn sync_calendar(app: &AppHandle, back: u32, ahead: u32, offset: FixedOffset) -> Result<String, String> {
+    let now = Utc::now();
+    let (from, to) =
+        calendar_window(now, back, ahead).ok_or_else(|| "That window is outside the dates the calendar can name.".to_owned())?;
+    let (events, more) = crate::google_command::live_calendar_events(
+        app,
+        &from.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        &to.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        CALENDAR_CEILING,
+    )
+    .map_err(|e| e.say())?;
+    let items: Vec<NewItem> = events.iter().filter_map(|e| event_item(e, now.timestamp())).collect();
+    let Some(broker) = app.try_state::<Arc<Broker>>() else {
+        return Err("The database is not available; nothing was kept.".to_owned());
+    };
+    let stamp = crate::app_state::stamp_now();
+    let tally = broker
+        .shell_write(crate::app_state::DOMAIN, &format!("kb-{stamp}"), CALENDAR_SYNCED, |conn| {
+            let tally = sync_items(conn, &items)?;
+            let written = tally.added.saturating_add(tally.updated);
+            Ok((tally, u64::try_from(written).unwrap_or(u64::MAX)))
+        })
+        .map_err(|_| "The database refused the events; nothing was kept.".to_owned())?;
+    Ok(calendar_text(events.len(), &day(from.timestamp(), offset), &day(to.timestamp(), offset), &tally, more))
+}
+
 /// `/kb about`: the knowledge items and the kept messages, in one reply. A failure of the mail store is told in fixed words.
 fn about(broker: &Broker, filters: &Filters, offset: FixedOffset) -> Result<String, String> {
     let words = query_words(&filters.words.join(" "));
@@ -536,6 +704,10 @@ pub(crate) async fn kb_knowledge(args: String, app: AppHandle) -> Result<String,
             };
             let view = crate::tabs::page_for(&app, target.as_deref()).await?;
             tauri::async_runtime::spawn_blocking(move || add(&app, &view, &app_word, &typed)).await.map_err(|e| e.to_string())?
+        }
+        "sync" => {
+            let (back, ahead) = parse_sync(&rest)?;
+            tauri::async_runtime::spawn_blocking(move || sync_calendar(&app, back, ahead, offset)).await.map_err(|e| e.to_string())?
         }
         "about" => {
             let filters = parse_filters(&rest, ABOUT_USAGE, true)?;
@@ -877,6 +1049,101 @@ mod tests {
             "Updated \"T\" from a.example in the knowledge base (400000 characters, the page had 900000 and was cut). Tags: none."
         );
         assert!(add_text(Stored::Unchanged(1), &cut, 400_000, &[]).contains("nothing changed"));
+    }
+
+    fn event(id: &str, summary: &str, link: &str) -> google::CalendarEvent {
+        google::CalendarEvent {
+            id: id.to_owned(),
+            summary: summary.to_owned(),
+            link: link.to_owned(),
+            start: google::CalendarWhen { date_time: Some("1970-01-02T00:00:00Z".to_owned()), date: None },
+            end: google::CalendarWhen { date_time: Some("1970-01-02T01:00:00Z".to_owned()), date: None },
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn an_event_becomes_an_item() {
+        let mut full = event("e1", "  Plan\u{0}ning  ", "https://www.google.com/calendar/event?eid=x#frag");
+        full.location = "Room\u{7} 4".to_owned();
+        full.organizer = google::CalendarPerson { email: Some("a@x.test".to_owned()), name: Some("Ana".to_owned()), response: None };
+        full.attendees = vec![
+            google::CalendarPerson { email: Some("b@x.test".to_owned()), name: None, response: None },
+            google::CalendarPerson::default(),
+        ];
+        full.description = "line one\u{1b}\nline\ttwo".to_owned();
+        let it = event_item(&full, 500).unwrap();
+        assert_eq!((it.source.as_str(), it.kind.as_str(), it.key.as_str(), it.title.as_str()), ("calendar", "event", "e1", "Planning"));
+        assert_eq!(it.url, "https://www.google.com/calendar/event?eid=x");
+        assert_eq!((it.at, it.added_at), (86_400, 500));
+        assert_eq!(
+            it.body,
+            "When: 1970-01-02T00:00:00Z to 1970-01-02T01:00:00Z\nWhere: Room 4\nOrganizer: Ana <a@x.test>\nAttendees: b@x.test\nDescription: line one\nline\ttwo"
+        );
+        assert_eq!(it.hash, sha256_hex(&it.body));
+        // an empty title, no link, a link that is not http(s)
+        let bare = event_item(&event("e2", "   ", ""), 1).unwrap();
+        assert_eq!((bare.title.as_str(), bare.url.as_str()), ("(no title)", ""));
+        assert_eq!(event_item(&event("e3", "T", "javascript:alert(1)"), 1).unwrap().url, "");
+        // an all-day event keeps its day; no id means no item
+        let mut day_only = event("e4", "Holiday", "");
+        day_only.start = google::CalendarWhen { date_time: None, date: Some("1970-01-03".to_owned()) };
+        assert_eq!(event_item(&day_only, 1).unwrap().at, 172_800);
+        assert!(event_item(&event("  ", "T", ""), 1).is_none());
+        // a body over the cap
+        let mut long = event("e5", "Long", "");
+        long.description = "d".repeat(MAX_EVENT_BODY * 2);
+        assert_eq!(event_item(&long, 1).unwrap().body.chars().count(), MAX_EVENT_BODY);
+        assert!(!event_item(&full, 1).unwrap().body.chars().any(|c| c.is_control() && c != '\n' && c != '\t'));
+    }
+
+    #[test]
+    fn the_days_of_a_sync_are_read_and_bounded() {
+        assert_eq!(parse_sync("calendar").unwrap(), (90, 60));
+        assert_eq!(parse_sync("Calendar 10").unwrap(), (10, 60));
+        assert_eq!(parse_sync("calendar 0 730").unwrap(), (0, 730));
+        for bad in ["calendar 731", "calendar -1", "calendar x", "calendar 1 731", "calendar 1 2 3", "", "mail"] {
+            assert!(parse_sync(bad).is_err(), "{bad}");
+        }
+        assert_eq!(parse_sync("mail").unwrap_err(), SYNC_USAGE);
+        assert!(parse_sync("calendar 731").unwrap_err().contains("0 to 730"));
+        let now = DateTime::<Utc>::from_timestamp(10 * 86_400, 0).unwrap();
+        let (from, to) = calendar_window(now, 2, 3).unwrap();
+        assert_eq!((from.timestamp(), to.timestamp()), (8 * 86_400, 13 * 86_400));
+        assert!(calendar_window(DateTime::<Utc>::MAX_UTC, 0, 730).is_none());
+    }
+
+    #[test]
+    fn syncing_twice_adds_then_leaves_and_a_new_title_updates() {
+        let conn = memory();
+        let items: Vec<NewItem> = [event("a", "One", ""), event("b", "Two", "")].iter().filter_map(|e| event_item(e, 10)).collect();
+        assert_eq!(sync_items(&conn, &items).unwrap(), Tally { added: 2, updated: 0, unchanged: 0 });
+        assert_eq!(sync_items(&conn, &items).unwrap(), Tally { added: 0, updated: 0, unchanged: 2 });
+        let id: i64 = conn.query_row("SELECT id FROM kb_item WHERE key = 'a'", [], |r| r.get(0)).unwrap();
+        let again: Vec<NewItem> = [event("a", "One renamed", ""), event("b", "Two", "")].iter().filter_map(|e| event_item(e, 20)).collect();
+        assert_eq!(sync_items(&conn, &again).unwrap(), Tally { added: 0, updated: 1, unchanged: 1 });
+        let (same, title): (i64, String) =
+            conn.query_row("SELECT id, title FROM kb_item WHERE key = 'a'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!((same, title.as_str()), (id, "One renamed"));
+        let found = find_items(&conn, &words("renamed"), &[], Some("calendar")).unwrap().0;
+        assert_eq!(found.len(), 1);
+    }
+
+    #[test]
+    fn the_calendar_reply() {
+        let tally = Tally { added: 3, updated: 1, unchanged: 2 };
+        assert_eq!(
+            calendar_text(6, "2026-09-11", "2027-02-08", &tally, false),
+            "Calendar: 6 events read from 2026-09-11 to 2027-02-08: 3 added, 1 updated, 2 unchanged."
+        );
+        assert_eq!(
+            calendar_text(2000, "a", "b", &Tally::default(), true),
+            "Calendar: 2000 events read from a to b: 0 added, 0 updated, 0 unchanged. There were more than 2000; the rest was not read."
+        );
+        assert_eq!(
+            calendar_text(0, "a", "b", &Tally::default(), false),
+            "Calendar: 0 events read from a to b: 0 added, 0 updated, 0 unchanged."
+        );
     }
 
     #[test]
