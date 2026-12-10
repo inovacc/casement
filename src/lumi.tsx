@@ -343,12 +343,12 @@ Use /app <name> [words], or /app close <name>.`;
       name: "kb",
       aliases: [],
       line: "The knowledge base: keeps the page open in a tab, answers what the kept pages and the kept mail say about a topic (each line with its source and a reference), lists the kept pages, and makes the knowledge base of a video on the platform (transcript, statements, frames) kept on this computer.",
-      usage: "/kb add [@<app>[:<account>]] [#tag ...] · /kb about <words> [#tag ...] [@source] · /kb list [#tag ...] [@source] · /kb video <YouTube address> [language] · /kb status [video id]",
+      usage: "/kb add [@<app>[:<account>]] [#tag ...] · /kb about <words> [#tag ...] [@source] · /kb list [#tag ...] [@source] · /kb sync calendar [days-back] [days-ahead] · /kb video <YouTube address> [language] · /kb status [video id]",
       kind: "action",
       run: async (args) => {
-        // `/kb add|about|list` are `src-tauri/src/knowledge.rs`; `/kb video` and `/kb status` stay in `video_kb.rs`.
+        // `/kb add|about|list|sync` are `src-tauri/src/knowledge.rs`; `/kb video` and `/kb status` stay in `video_kb.rs`.
         const verb = (args.trim().split(/\s+/)[0] ?? "").toLocaleLowerCase();
-        const command = verb === "add" || verb === "about" || verb === "list" ? "kb_knowledge" : "kb_run";
+        const command = verb === "add" || verb === "about" || verb === "list" || verb === "sync" ? "kb_knowledge" : "kb_run";
         try { return await invoke<string>(command, { args }); }
         catch (error) { return String(error).replace(/^Error:\s*/, ""); }
       },
