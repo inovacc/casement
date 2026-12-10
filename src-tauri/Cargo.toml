@@ -106,6 +106,8 @@ png = "0.18"
 rfd = { version = "0.15", default-features = false, features = ["common-controls-v6"] }
 svix-ksuid = "0.10.0"
 zip = { version = "2", default-features = false, features = ["deflate"] }
+# The gzip file each mail message's source is kept in (`mail.rs`, `keep_source`). Already in the lock file (1.1.11, with `zlib-rs`); the features are the ones `shared/amber` declares for it.
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 
 [target.'cfg(windows)'.dependencies]
 hand = { package = "motus", git = "https://github.com/inovacc/motus.git", rev = "e643931ef6d508ea11c4c9fbb0f58251b9f3f8ba", default-features = false, features = ["capture"] }

@@ -588,7 +588,7 @@ Use /app <name> [words], or /app close <name>.`;
       name: "mail",
       aliases: ["correo"],
       line: "Reads your exported mail (Google Takeout .mbox) into database.sqlite in Casement's data folder, searches it by words and by meaning, and lists the employment mail.",
-      usage: "/mail [status [cached or Gmail query] | sync [all, resume or Gmail query] | import [--all] <file.mbox> | search <words> | attachments [message id or row] | meaning | recruiters | jobs [n] | <class> [n]]",
+      usage: "/mail [status [cached or Gmail query] | sync [all, resume or Gmail query] | import [--all] <file.mbox> | search <words> | attachments [message id or row] | source [message id, row or hash start] | meaning | recruiters | jobs [n] | <class> [n]]",
       kind: "action",
       run: async (args) => {
         try { return await invoke<string>("mail_run", { args }); }

@@ -119,6 +119,72 @@ pub struct Counts {
     pub bytes: u64,
 }
 
+/// What became of one message of the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// Handed to the caller as a [`Mail`].
+    Kept,
+    /// Dropped for this one of [`SKIPPED_LABELS`] (as written there).
+    Skipped(&'static str),
+    /// Received outside the window.
+    Outside,
+    /// Its headers or its date could not be read, or it could not be parsed whole.
+    Unreadable,
+}
+
+impl Outcome {
+    /// `kept`, `skipped`, `outside` or `unreadable`.
+    pub fn word(self) -> &'static str {
+        match self {
+            Outcome::Kept => "kept",
+            Outcome::Skipped(_) => "skipped",
+            Outcome::Outside => "outside",
+            Outcome::Unreadable => "unreadable",
+        }
+    }
+
+    /// The label a skipped message was dropped for.
+    pub fn label(self) -> Option<&'static str> {
+        match self {
+            Outcome::Skipped(label) => Some(label),
+            _ => None,
+        }
+    }
+}
+
+/// The source of one message of the file, handed over for EVERY message met, whatever became of it.
+///
+/// `raw` is what the mbox reader gives (mail-parser 1.0.2, `mailbox/mbox.rs`): the lines after the message's `From `
+/// separator line up to the next separator, with one `>` taken off each `>From ` line (the qmail unquoting). The separator
+/// line itself is not in it: its date is `separator_at`.
+#[derive(Debug, Clone)]
+pub struct Source<'a> {
+    pub raw: &'a [u8],
+    /// The date of the separator line in UNIX seconds; 0 when it is missing or does not parse.
+    pub separator_at: i64,
+    pub outcome: Outcome,
+    /// The `Message-ID` without its brackets; for a kept message the id of its [`Mail`]; `None` when the headers could not
+    /// be read or it has none.
+    pub message_id: Option<String>,
+}
+
+/// What [`read_events`] hands the caller.
+#[derive(Debug)]
+pub enum Event<'a> {
+    /// The source of a message, before anything else of it; every message gives one.
+    Source(Source<'a>),
+    /// A kept message, right after its source.
+    Mail(Box<Mail>),
+}
+
+fn event(raw: &[u8], separator_at: i64, outcome: Outcome, message_id: Option<String>) -> Event<'_> {
+    Event::Source(Source { raw, separator_at, outcome, message_id })
+}
+
+fn id_of(message: &Message<'_>) -> Option<String> {
+    message.message_id().map(str::trim).filter(|id| !id.is_empty()).map(str::to_owned)
+}
+
 /// Reads the mbox in `reader`: `each` gets every kept message and may stop the read; `progress` is called every
 /// `every` messages met. The counts of what was read.
 ///
@@ -144,6 +210,35 @@ pub fn read_scoped<R: BufRead>(
     include_spam_trash: bool,
     mut each: impl FnMut(Mail) -> ControlFlow<()>,
     every: u64,
+    progress: impl FnMut(&Counts),
+) -> std::io::Result<Counts> {
+    read_events(
+        reader,
+        window,
+        include_spam_trash,
+        |event| match event {
+            Event::Mail(mail) => each(*mail),
+            Event::Source(_) => ControlFlow::Continue(()),
+        },
+        every,
+        progress,
+    )
+}
+
+/// What [`read_scoped`] reads, with the source of every message handed over too (operator, 2026-12-10: the export file
+/// is deleted afterwards, so each message it holds must exist inside the application): for every message met,
+/// whatever its label, date or readability, `each` first gets [`Event::Source`] with its bytes and what became of it, then,
+/// for a kept message, [`Event::Mail`]. Which messages are kept is exactly what [`read_scoped`] keeps. One message is in
+/// memory at a time. `each` may stop the read.
+///
+/// # Errors
+/// A read of the file failed. Earlier messages were already handed to the caller.
+pub fn read_events<R: BufRead>(
+    reader: R,
+    window: Window,
+    include_spam_trash: bool,
+    mut each: impl FnMut(Event<'_>) -> ControlFlow<()>,
+    every: u64,
     mut progress: impl FnMut(&Counts),
 ) -> std::io::Result<Counts> {
     let parser = MessageParser::new();
@@ -159,31 +254,54 @@ pub fn read_scoped<R: BufRead>(
         let raw = message.contents();
         let Some(head) = parser.parse_headers(raw) else {
             counts.unreadable += 1;
+            if each(event(raw, separator_at, Outcome::Unreadable, None)).is_break() {
+                break;
+            }
             continue;
         };
         let at = if separator_at > 0 { separator_at } else { head.date().map_or(0, |d| d.to_timestamp()) };
         if at <= 0 {
             counts.unreadable += 1;
+            if each(event(raw, separator_at, Outcome::Unreadable, id_of(&head))).is_break() {
+                break;
+            }
             continue;
         }
         if !window.holds(at) {
             counts.outside += 1;
+            if each(event(raw, separator_at, Outcome::Outside, id_of(&head))).is_break() {
+                break;
+            }
             continue;
         }
         let labels = labels_of(&head);
-        if labels.iter().any(|label| {
-            label.eq_ignore_ascii_case("Chat")
-                || (!include_spam_trash && SKIPPED_LABELS.iter().any(|skip| label.eq_ignore_ascii_case(skip)))
-        }) {
+        // Chat is never read; Spam and Trash unless the caller asked for them. The first label that says so is the one named.
+        let skipped_for = labels.iter().find_map(|label| {
+            SKIPPED_LABELS
+                .iter()
+                .find(|skip| label.eq_ignore_ascii_case(skip) && (!include_spam_trash || skip.eq_ignore_ascii_case("Chat")))
+                .copied()
+        });
+        if let Some(skip) = skipped_for {
             counts.skipped += 1;
+            if each(event(raw, separator_at, Outcome::Skipped(skip), id_of(&head))).is_break() {
+                break;
+            }
             continue;
         }
         let Some(whole) = parser.parse(raw) else {
             counts.unreadable += 1;
+            if each(event(raw, separator_at, Outcome::Unreadable, id_of(&head))).is_break() {
+                break;
+            }
             continue;
         };
+        let mail = mail_of(&whole, at, labels);
+        if each(event(raw, separator_at, Outcome::Kept, Some(mail.id.clone()))).is_break() {
+            break;
+        }
         counts.kept += 1;
-        if each(mail_of(&whole, at, labels)).is_break() {
+        if each(Event::Mail(Box::new(mail))).is_break() {
             break;
         }
     }
@@ -581,6 +699,92 @@ mod tests {
         assert_eq!(gmail_labels(&ids(&["INBOX", "UNREAD"])), ["Inbox", "Unread"], "an unread message is not Opened");
         assert_eq!(gmail_labels(&[]), ["Opened"]);
         assert!(gmail_labels(&ids(&["TRASH"])).iter().any(|l| SKIPPED_LABELS.contains(&l.as_str())));
+    }
+
+    /// One message of each outcome, each as the bytes between its separator line and the next one.
+    fn five_outcomes() -> (Vec<u8>, Vec<Vec<u8>>) {
+        let bodies: Vec<Vec<u8>> = vec![
+            b"X-Gmail-Labels: Inbox,Opened\r\nFrom: a@example.com\r\nSubject: kept\r\nMessage-ID: <k1@example.com>\r\nDate: Fri, 20 Nov 2026 10:00:00 +0000\r\n\r\nkept body\r\n\r\n".to_vec(),
+            b"X-Gmail-Labels: Chat\r\nFrom: b@example.com\r\nSubject: chat\r\nMessage-ID: <c1@example.com>\r\nDate: Fri, 20 Nov 2026 10:00:01 +0000\r\n\r\nchat body\r\n\r\n".to_vec(),
+            b"X-Gmail-Labels: Spam\r\nFrom: c@example.com\r\nSubject: spam\r\nMessage-ID: <s1@example.com>\r\nDate: Fri, 20 Nov 2026 10:00:02 +0000\r\n\r\nspam body\r\n\r\n".to_vec(),
+            b"From: d@example.com\r\nSubject: old\r\nMessage-ID: <o1@example.com>\r\nDate: Tue, 14 Nov 2023 22:13:20 +0000\r\n\r\nold body\r\n\r\n".to_vec(),
+            b"From: e@example.com\r\nSubject: undated\r\n\r\nno date at all\r\n".to_vec(),
+        ];
+        let separators: [&[u8]; 5] = [
+            b"From 1@xxx Fri Nov 20 10:00:00 +0000 2026\r\n",
+            b"From 2@xxx Fri Nov 20 10:00:01 +0000 2026\r\n",
+            b"From 3@xxx Fri Nov 20 10:00:02 +0000 2026\r\n",
+            b"From 4@xxx Tue Nov 14 22:13:20 +0000 2023\r\n",
+            b"From nobody@example.com\r\n",
+        ];
+        let mut file = Vec::new();
+        for (separator, body) in separators.iter().zip(&bodies) {
+            file.extend_from_slice(separator);
+            file.extend_from_slice(body);
+        }
+        (file, bodies)
+    }
+
+    type Handed = Vec<(Outcome, Vec<u8>, Option<String>)>;
+
+    fn handed(file: &[u8], include_spam_trash: bool) -> (Handed, usize, Counts) {
+        let mut sources: Handed = Vec::new();
+        let mut mails = 0;
+        let counts = read_events(
+            file,
+            Window::last_days(NOV_20 + 3_600, 365),
+            include_spam_trash,
+            |event| {
+                match event {
+                    Event::Source(s) => sources.push((s.outcome, s.raw.to_vec(), s.message_id)),
+                    Event::Mail(_) => mails += 1,
+                }
+                ControlFlow::Continue(())
+            },
+            0,
+            |_| {},
+        )
+        .unwrap();
+        (sources, mails, counts)
+    }
+
+    #[test]
+    fn every_message_of_the_file_hands_over_its_source_whatever_became_of_it() {
+        let (file, bodies) = five_outcomes();
+        let (sources, mails, counts) = handed(&file, false);
+        let outcomes: Vec<Outcome> = sources.iter().map(|s| s.0).collect();
+        assert_eq!(outcomes, [Outcome::Kept, Outcome::Skipped("Chat"), Outcome::Skipped("Spam"), Outcome::Outside, Outcome::Unreadable]);
+        for (got, want) in sources.iter().zip(&bodies) {
+            assert_eq!(&got.1, want, "{:?}: the bytes of the message in the file, one for one", got.0);
+        }
+        let ids: Vec<Option<&str>> = sources.iter().map(|s| s.2.as_deref()).collect();
+        assert_eq!(ids, [Some("k1@example.com"), Some("c1@example.com"), Some("s1@example.com"), Some("o1@example.com"), None]);
+        assert_eq!(mails, 1, "the messages that become rows are the same as before");
+        assert_eq!((counts.read, counts.kept, counts.skipped, counts.outside, counts.unreadable), (5, 1, 2, 1, 1));
+        let total: usize = sources.iter().map(|s| s.1.len()).sum();
+        assert_eq!(total as u64, counts.bytes, "the bytes handed over are the bytes the iterator counted");
+        assert_eq!(total, bodies.iter().map(Vec::len).sum::<usize>());
+    }
+
+    #[test]
+    fn spam_is_kept_with_the_flag_and_chat_never_and_a_source_still_comes_for_each() {
+        let (file, _) = five_outcomes();
+        let (sources, mails, counts) = handed(&file, true);
+        assert_eq!(sources.len(), 5);
+        assert_eq!(sources[2].0, Outcome::Kept, "Spam is read when asked for");
+        assert_eq!(sources[1].0, Outcome::Skipped("Chat"));
+        assert_eq!((mails, counts.kept, counts.skipped), (2, 2, 1));
+    }
+
+    #[test]
+    fn a_from_line_quoted_in_the_message_comes_back_without_one_quote_as_the_reader_gives_it() {
+        let file = b"From 1@xxx Fri Nov 20 10:00:00 +0000 2026\r\nFrom: a@example.com\r\nDate: Fri, 20 Nov 2026 10:00:00 +0000\r\n\r\n>From the team\r\n";
+        let (sources, _, _) = handed(file, false);
+        assert!(
+            sources[0].1.ends_with(b"\r\n\r\nFrom the team\r\n"),
+            "the one deviation from the file's bytes: {:?}",
+            String::from_utf8_lossy(&sources[0].1)
+        );
     }
 
     #[test]
