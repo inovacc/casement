@@ -16,6 +16,9 @@ use tauri::{AppHandle, Manager};
 use crate::vault::Vaults;
 
 const USAGE: &str = "Use /control [status]";
+/// Why a missing sign-in time says nothing: on 2026-12-10 only one application's page reader records a sign-in
+/// (`B-control-cannot-tell-whether-an-application-is-signed-in`).
+const NO_SIGN_IN_RECORD: &str = "Casement does not record sign-ins for this application yet, so this is not known";
 
 /// What the application knows about one capability.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,10 +58,9 @@ pub(crate) enum Recorded<T> {
 }
 
 /// The account of the latest import of a Takeout file (`mail_import_run`, `stores/mail/src/lib.rs:118`). The store records the
-/// file's name, not its path.
+/// file's name, not its path; the name is not read here (it is the person's text and stays out of the answer).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ImportRun {
-    pub(crate) file: String,
     pub(crate) file_bytes: u64,
     pub(crate) read_bytes: u64,
     pub(crate) messages: u64,
@@ -100,7 +102,7 @@ fn google_capability(fact: &GoogleFact) -> Capability {
         }
         GoogleFact::Unreadable => (State::Unknown, "the vault could not be read".to_owned()),
         GoogleFact::Sealed { client: true, token: true } => {
-            (State::Enabled, "an OAuth client is sealed in the vault and a consent is recorded".to_owned())
+            (State::Enabled, "an OAuth client is sealed in the vault and a consent is recorded (not tested against Google here)".to_owned())
         }
         GoogleFact::Sealed { client: true, token: false } => {
             (State::Disabled, "an OAuth client is sealed but no consent is recorded; run /google conectar".to_owned())
@@ -126,10 +128,10 @@ fn takeout_capability(import: &Recorded<Option<ImportRun>>) -> Capability {
         Recorded::Unreadable => (State::Unknown, "the mail store could not be read".to_owned()),
         Recorded::Value(None) => (State::Disabled, "no Takeout import is recorded; /mail import <file.mbox> reads one".to_owned()),
         Recorded::Value(Some(run)) => (
-            State::Enabled,
+            State::Unknown,
             format!(
-                "an import of {} is recorded ({} messages); only its name is recorded, so whether the file exists now is unknown",
-                run.file, run.messages
+                "an import is recorded ({} messages), but only the file's name is kept, so whether the file is present now is not known",
+                run.messages
             ),
         ),
     };
@@ -139,10 +141,16 @@ fn takeout_capability(import: &Recorded<Option<ImportRun>>) -> Capability {
 fn position_of(import: &Recorded<Option<ImportRun>>, inventory: &Recorded<Option<String>>) -> String {
     let mut parts = Vec::new();
     match import {
+        Recorded::Value(Some(run)) if run.file_bytes == 0 => parts.push("the last import records no file size".to_owned()),
         Recorded::Value(Some(run)) if run.read_bytes < run.file_bytes => {
-            parts.push(format!("the last import of {} is unfinished: {} of {} bytes read", run.file, run.read_bytes, run.file_bytes));
+            parts.push(format!("the last import is unfinished: {} of {} bytes read", run.read_bytes, run.file_bytes));
         }
-        Recorded::Value(Some(run)) => parts.push(format!("the last import of {} read all of its {} bytes", run.file, run.file_bytes)),
+        Recorded::Value(Some(run)) if run.read_bytes == run.file_bytes => {
+            parts.push(format!("the last import read all of its {} bytes", run.file_bytes));
+        }
+        Recorded::Value(Some(run)) => {
+            parts.push(format!("the last import records {} bytes read of a file of {}", run.read_bytes, run.file_bytes))
+        }
         Recorded::Value(None) => parts.push("no import is recorded".to_owned()),
         Recorded::Unreadable => parts.push("the import account could not be read".to_owned()),
     }
@@ -178,7 +186,7 @@ fn notify_capability(facts: &Facts) -> Capability {
         } else if apps.iter().any(|(_, u)| **u == AppUse::Unreadable) {
             (State::Unknown, "the application database could not be read".to_owned())
         } else if apps.iter().any(|(_, u)| **u == AppUse::NeverSignedIn) {
-            (State::Disabled, "Gmail and Outlook can notify but neither was ever seen signed in".to_owned())
+            (State::Unknown, format!("Gmail and Outlook can notify, but no sign-in is recorded for either; {NO_SIGN_IN_RECORD}"))
         } else {
             (State::Disabled, "no registered mail application shows page notifications".to_owned())
         };
@@ -188,7 +196,7 @@ fn notify_capability(facts: &Facts) -> Capability {
 fn optional_capability(key: &'static str, name: &'static str, used: &AppUse) -> Capability {
     let (state, reason) = match used {
         AppUse::SignedIn(at) => (State::Enabled, format!("optional; registered and last seen signed in at {at}")),
-        AppUse::NeverSignedIn => (State::Disabled, "optional; registered but never seen signed in".to_owned()),
+        AppUse::NeverSignedIn => (State::Unknown, format!("optional; registered, no sign-in is recorded; {NO_SIGN_IN_RECORD}")),
         AppUse::NotRegistered | AppUse::NoNotifications => (State::Disabled, "optional; not registered".to_owned()),
         AppUse::Unreadable => (State::Unknown, "the application database could not be read".to_owned()),
     };
@@ -245,12 +253,15 @@ fn app_use(broker: Option<&Broker>, id: &str, notifications_only: bool) -> AppUs
 fn latest_import(broker: &Broker) -> Recorded<Option<ImportRun>> {
     let read = broker.shell_read(crate::stores::MAIL, |conn| {
         let mut statement = conn
-            .prepare("SELECT file, file_bytes, read_bytes, messages FROM mail_import_run ORDER BY run DESC LIMIT 1")
+            .prepare("SELECT file_bytes, read_bytes, messages FROM mail_import_run ORDER BY run DESC LIMIT 1")
             .map_err(|e| e.to_string())?;
         let mut rows = statement
             .query_map([], |r| {
-                let n = |i: usize| r.get::<_, i64>(i).map(|v| u64::try_from(v).unwrap_or(0));
-                Ok(ImportRun { file: r.get(0)?, file_bytes: n(1)?, read_bytes: n(2)?, messages: n(3)? })
+                let n = |i: usize| {
+                    let v = r.get::<_, i64>(i)?;
+                    u64::try_from(v).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(i, v))
+                };
+                Ok(ImportRun { file_bytes: n(0)?, read_bytes: n(1)?, messages: n(2)? })
             })
             .map_err(|e| e.to_string())?;
         rows.next().transpose().map_err(|e| e.to_string())
@@ -312,7 +323,7 @@ mod tests {
     use super::*;
 
     fn run(file_bytes: u64, read_bytes: u64) -> ImportRun {
-        ImportRun { file: "export.mbox".into(), file_bytes, read_bytes, messages: 10 }
+        ImportRun { file_bytes, read_bytes, messages: 10 }
     }
 
     fn enabled() -> Facts {
@@ -369,7 +380,9 @@ mod tests {
     #[test]
     fn everything_enabled() {
         let list = resolve(&enabled());
-        assert!(list.iter().all(|c| c.state == State::Enabled), "{list:?}");
+        assert!(list.iter().filter(|c| c.key != "takeout").all(|c| c.state == State::Enabled), "{list:?}");
+        assert_eq!(of(&list, "takeout").state, State::Unknown, "an import row does not say the file is present now");
+        assert!(of(&list, "takeout").reason.contains("10 messages"));
         assert!(of(&list, "backfill").reason.contains("read all of its 100 bytes"));
     }
 
@@ -398,13 +411,23 @@ mod tests {
     }
 
     #[test]
-    fn backfill_runs_on_either_dependency_alone() {
-        let mut only_takeout = disabled();
-        only_takeout.import = Recorded::Value(Some(run(100, 40)));
-        let list = resolve(&only_takeout);
+    fn backfill_runs_on_google_alone_and_reports_where_the_last_import_stopped() {
+        let mut only_import = disabled();
+        only_import.import = Recorded::Value(Some(run(100, 40)));
+        let list = resolve(&only_import);
         let backfill = of(&list, "backfill");
-        assert_eq!(backfill.state, State::Enabled);
-        assert!(backfill.reason.contains("from the Takeout file") && backfill.reason.contains("unfinished: 40 of 100 bytes"));
+        assert_eq!(backfill.state, State::Unknown, "an import row alone does not say a file is there to read");
+        assert_eq!(backfill.reason, "depends on Takeout file known, whose state is unknown");
+
+        let mut unfinished = enabled();
+        unfinished.import = Recorded::Value(Some(run(100, 40)));
+        assert!(of(&resolve(&unfinished), "backfill").reason.contains("unfinished: 40 of 100 bytes"));
+        unfinished.import = Recorded::Value(Some(run(100, 99)));
+        assert!(of(&resolve(&unfinished), "backfill").reason.contains("unfinished: 99 of 100 bytes"));
+        unfinished.import = Recorded::Value(Some(run(100, 101)));
+        assert!(of(&resolve(&unfinished), "backfill").reason.contains("records 101 bytes read of a file of 100"));
+        unfinished.import = Recorded::Value(Some(run(0, 0)));
+        assert!(of(&resolve(&unfinished), "backfill").reason.contains("records no file size"));
 
         let mut only_google = enabled();
         only_google.import = Recorded::Value(None);
@@ -445,7 +468,8 @@ mod tests {
     #[test]
     fn notification_needs_a_mail_application_seen_signed_in() {
         let list = resolve(&disabled());
-        assert_eq!(of(&list, "mail_notify").state, State::Disabled);
+        assert_eq!(of(&list, "mail_notify").state, State::Unknown, "no recorded sign-in says nothing while nothing records one");
+        assert!(of(&list, "mail_notify").reason.contains("does not record sign-ins"));
         let mut facts = disabled();
         facts.outlook = AppUse::SignedIn("t".into());
         assert_eq!(of(&resolve(&facts), "mail_notify").state, State::Enabled);
@@ -456,10 +480,11 @@ mod tests {
     }
 
     #[test]
-    fn optional_applications_are_not_enabled_until_seen_signed_in() {
+    fn an_optional_application_without_a_recorded_sign_in_is_unknown() {
         let list = resolve(&disabled());
         assert_eq!(of(&list, "slack").reason, "optional; not registered");
-        assert_eq!(of(&list, "teams").reason, "optional; registered but never seen signed in");
+        assert_eq!(of(&list, "teams").state, State::Unknown);
+        assert!(of(&list, "teams").reason.starts_with("optional; registered, no sign-in is recorded; "));
         assert_eq!(of(&list, "slack").state, State::Disabled);
     }
 
