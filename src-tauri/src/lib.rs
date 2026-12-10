@@ -23,6 +23,7 @@ mod chatgpt_export;
 mod chatgpt_lumi;
 mod companion;
 mod consent;
+mod control;
 mod conversations;
 mod credential;
 mod deep_links;
@@ -624,6 +625,7 @@ pub fn run() {
             chatgpt_export::chatgpt_run,
             chatgpt_consult::consult_run,
             refine::refine_run,
+            control::control_run,
             devtools::pagelog_run,
             diagnose::diagnose_run,
             diagnose::diagnose_begin,
