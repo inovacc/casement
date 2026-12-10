@@ -84,6 +84,22 @@ pub struct Mail {
     pub labels: Vec<String>,
     pub list_unsubscribe: bool,
     pub auth: Auth,
+    /// Every attachment, in the order the parser lists them.
+    pub attachments: Vec<Attachment>,
+}
+
+/// One attachment of a message: a part the parser lists as an attachment (a named inline image included, an attached
+/// `message/rfc822` too, whose bytes are its source). The text and HTML bodies are not attachments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attachment {
+    /// The file name the sender gave it; `""` when it has none.
+    pub name: String,
+    /// Lower-case `type/subtype`; `application/octet-stream` when the part states none.
+    pub mime: String,
+    /// Whether the sender marked it to be shown inside the message.
+    pub inline: bool,
+    /// The content, transfer-decoded.
+    pub bytes: Vec<u8>,
 }
 
 /// The counts of one read.
@@ -271,7 +287,33 @@ fn mail_of(message: &Message<'_>, at: i64, labels: Vec<String>) -> Mail {
         labels,
         list_unsubscribe: message.headers().contains("List-Unsubscribe"),
         auth,
+        attachments: attachments_of(message),
     }
+}
+
+/// The attachments of the message's root, as `MessageRef::attachments` lists them (mail-parser 1.0.2,
+/// `src/view/message.rs:570`); a part's bytes are `MessagePart::decoded` (`src/view/part.rs:476`), which for a nested
+/// `message/rfc822` is the nested message's source.
+fn attachments_of(message: &Message<'_>) -> Vec<Attachment> {
+    message
+        .attachments()
+        .map(|part| {
+            let mime = match part.content_type() {
+                Some(ct) => match ct.subtype() {
+                    Some(sub) => format!("{}/{}", ct.ctype(), sub).to_ascii_lowercase(),
+                    None => ct.ctype().to_ascii_lowercase(),
+                },
+                None if part.is_message() => "message/rfc822".to_owned(),
+                None => String::new(),
+            };
+            Attachment {
+                name: part.attachment_name().unwrap_or_default().trim().to_owned(),
+                mime: if mime.is_empty() { "application/octet-stream".to_owned() } else { mime },
+                inline: part.is_inline(),
+                bytes: part.decoded().into_owned(),
+            }
+        })
+        .collect()
 }
 
 fn bounded(text: &str) -> String {
@@ -468,6 +510,68 @@ mod tests {
         assert_eq!(one(undated, 0, Vec::new()), None, "no date at all");
         assert_eq!(one(undated, 1, Vec::new()).map(|m| m.at), Some(1), "one second after the epoch is a date");
         assert_eq!(one(b"", NOV_20, Vec::new()), None);
+    }
+
+    const PDF: &[u8] = b"%PDF-1.4\x00\x01\x02 not really a pdf \xff\xfe";
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
+
+    fn base64(bytes: &[u8]) -> String {
+        const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        for chunk in bytes.chunks(3) {
+            let n = chunk.iter().enumerate().fold(0u32, |n, (i, b)| n | (u32::from(*b) << (16 - 8 * i)));
+            for i in 0..4 {
+                if i <= chunk.len() {
+                    out.push(T[((n >> (18 - 6 * i)) & 63) as usize] as char);
+                } else {
+                    out.push('=');
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_message_gives_its_attachments_with_their_exact_bytes_and_a_plain_one_gives_none() {
+        let source = format!(
+            "From: a@example.com\r\nSubject: with files\r\nMessage-ID: <att1@example.com>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"B1\"\r\n\r\n\
+--B1\r\nContent-Type: multipart/related; boundary=\"B2\"\r\n\r\n\
+--B2\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>see <img src=\"cid:logo\"></p>\r\n\
+--B2\r\nContent-Type: image/PNG; name=\"logo.png\"\r\nContent-Disposition: inline; filename=\"logo.png\"\r\nContent-ID: <logo>\r\nContent-Transfer-Encoding: base64\r\n\r\n{png}\r\n\
+--B2--\r\n\
+--B1\r\nContent-Type: application/pdf; name=\"cv.pdf\"\r\nContent-Disposition: attachment; filename=\"cv.pdf\"\r\nContent-Transfer-Encoding: base64\r\n\r\n{pdf}\r\n\
+--B1\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment\r\nContent-Transfer-Encoding: base64\r\n\r\n{pdf}\r\n\
+--B1--\r\n",
+            png = base64(PNG),
+            pdf = base64(PDF)
+        );
+        let m = one(source.as_bytes(), NOV_20, Vec::new()).expect("read");
+        let got: Vec<(&str, &str, bool, &[u8])> =
+            m.attachments.iter().map(|a| (a.name.as_str(), a.mime.as_str(), a.inline, a.bytes.as_slice())).collect();
+        assert_eq!(got.len(), 3, "{got:?}");
+        assert!(got.contains(&("logo.png", "image/png", true, PNG)), "{got:?}");
+        assert!(got.contains(&("cv.pdf", "application/pdf", false, PDF)), "{got:?}");
+        assert!(got.contains(&("", "application/octet-stream", false, PDF)), "an unnamed part keeps an empty name: {got:?}");
+        assert!(m.body.contains("see"), "the body is still read: {}", m.body);
+
+        let plain = one(b"From: a@example.com\r\nSubject: s\r\nContent-Type: text/plain\r\n\r\nhello\r\n", NOV_20, Vec::new()).unwrap();
+        assert!(plain.attachments.is_empty());
+    }
+
+    #[test]
+    fn an_attached_message_is_an_attachment_whose_bytes_are_its_source() {
+        let inner = "From: b@example.com\r\nSubject: inner\r\nMessage-ID: <in@example.com>\r\n\r\ninner text\r\n";
+        let source = format!(
+            "From: a@example.com\r\nSubject: fwd\r\nMessage-ID: <att2@example.com>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"B1\"\r\n\r\n\
+--B1\r\nContent-Type: text/plain\r\n\r\nsee attached\r\n\
+--B1\r\nContent-Type: message/rfc822\r\nContent-Disposition: attachment; filename=\"inner.eml\"\r\n\r\n{inner}\r\n\
+--B1--\r\n"
+        );
+        let m = one(source.as_bytes(), NOV_20, Vec::new()).expect("read");
+        assert_eq!(m.attachments.len(), 1, "{:?}", m.attachments);
+        let a = &m.attachments[0];
+        assert_eq!((a.name.as_str(), a.mime.as_str()), ("inner.eml", "message/rfc822"));
+        assert_eq!(String::from_utf8_lossy(&a.bytes).trim_end(), inner.trim_end());
     }
 
     #[test]
