@@ -79,7 +79,180 @@ pub const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (account, gmail_id)
     ) WITHOUT ROWID;
 ",
+    "
+    CREATE TABLE attachment(
+        hash TEXT PRIMARY KEY,
+        size INTEGER NOT NULL,
+        mime TEXT NOT NULL
+    );
+    CREATE TABLE message_attachment(
+        message_row INTEGER NOT NULL REFERENCES message(row),
+        position    INTEGER NOT NULL,
+        name        TEXT NOT NULL,
+        mime        TEXT NOT NULL,
+        inline      INTEGER NOT NULL,
+        hash        TEXT NOT NULL REFERENCES attachment(hash),
+        PRIMARY KEY (message_row, position)
+    );
+    CREATE INDEX message_attachment_hash ON message_attachment(hash);
+    CREATE INDEX IF NOT EXISTS gmail_archive_message_row ON gmail_archive_message(archive_row);
+",
 ];
+
+/// One attachment of a message as the store keeps it: its content lives in a file the shell wrote, named by `hash`
+/// (lower-case hex SHA-256 of the bytes); the store never touches the file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttachmentRow {
+    pub name: String,
+    pub mime: String,
+    pub inline: bool,
+    pub hash: String,
+    pub size: u64,
+}
+
+/// Writes the attachments of the message `message_id`, inside the caller's write transaction, at the positions they
+/// have in `list`. The message may have been written in the same call or long before; what is already there is left as
+/// it is (`INSERT OR IGNORE`), so a second import of the same mail adds nothing. The count is of the message rows
+/// written. A message the store does not hold gets nothing.
+///
+/// # Errors
+/// The database refused.
+pub fn put_attachments(conn: &Connection, message_id: &str, list: &[AttachmentRow]) -> Result<u64, rusqlite::Error> {
+    use rusqlite::OptionalExtension;
+    if list.is_empty() {
+        return Ok(0);
+    }
+    let Some(row) = conn.query_row("SELECT row FROM message WHERE message_id = ?1", [message_id], |r| r.get::<_, i64>(0)).optional()?
+    else {
+        return Ok(0);
+    };
+    let mut content = conn.prepare_cached("INSERT OR IGNORE INTO attachment(hash, size, mime) VALUES (?1, ?2, ?3)")?;
+    let mut link = conn.prepare_cached(
+        "INSERT OR IGNORE INTO message_attachment(message_row, position, name, mime, inline, hash) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+    )?;
+    let mut written = 0u64;
+    for (position, a) in list.iter().enumerate() {
+        content.execute(params![a.hash, i64::try_from(a.size).unwrap_or(i64::MAX), a.mime])?;
+        written += link.execute(params![row, position as i64, a.name, a.mime, a.inline, a.hash])? as u64;
+    }
+    Ok(written)
+}
+
+/// What the store holds of attachments.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AttachmentTotals {
+    /// Messages with at least one attachment.
+    pub messages: u64,
+    /// Attachment rows (one per attachment of each message).
+    pub rows: u64,
+    /// Distinct contents.
+    pub distinct: u64,
+    /// Bytes of the distinct contents: what the files take.
+    pub bytes: u64,
+    /// Bytes if every attachment of every message were kept apart.
+    pub bytes_unshared: u64,
+}
+
+/// The totals of the attachments kept.
+///
+/// # Errors
+/// The database refused.
+pub fn attachment_totals(conn: &Connection) -> Result<AttachmentTotals, rusqlite::Error> {
+    let n = |v: i64| v.max(0) as u64;
+    let (messages, rows, bytes_unshared) = conn.query_row(
+        "SELECT COUNT(DISTINCT ma.message_row), COUNT(*), COALESCE(SUM(a.size), 0)
+         FROM message_attachment ma JOIN attachment a ON a.hash = ma.hash",
+        [],
+        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)),
+    )?;
+    let (distinct, bytes) =
+        conn.query_row("SELECT COUNT(*), COALESCE(SUM(size), 0) FROM attachment", [], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?;
+    Ok(AttachmentTotals { messages: n(messages), rows: n(rows), distinct: n(distinct), bytes: n(bytes), bytes_unshared: n(bytes_unshared) })
+}
+
+/// One message that carries attachments, as the latest list shows it: no subject, sender or id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LatestWithAttachments {
+    pub row: i64,
+    /// The day the message was received, `YYYY-MM-DD` (UTC).
+    pub date: String,
+    /// Attachment rows of the message.
+    pub files: u64,
+    /// Bytes of those attachments.
+    pub bytes: u64,
+}
+
+/// The newest messages that carry attachments, newest first, at most `limit`.
+///
+/// # Errors
+/// The database refused.
+pub fn attachments_latest(conn: &Connection, limit: u32) -> Result<Vec<LatestWithAttachments>, rusqlite::Error> {
+    let mut statement = conn.prepare(
+        "SELECT m.row, date(m.received_at, 'unixepoch'), COUNT(*), COALESCE(SUM(a.size), 0)
+         FROM message m JOIN message_attachment ma ON ma.message_row = m.row JOIN attachment a ON a.hash = ma.hash
+         GROUP BY m.row ORDER BY m.received_at DESC, m.row DESC LIMIT ?1",
+    )?;
+    let rows = statement.query_map([i64::from(limit)], |r| {
+        Ok(LatestWithAttachments {
+            row: r.get(0)?,
+            date: r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+            files: r.get::<_, i64>(2)?.max(0) as u64,
+            bytes: r.get::<_, i64>(3)?.max(0) as u64,
+        })
+    })?;
+    rows.collect()
+}
+
+/// One attachment of one message, as listed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listed {
+    pub name: String,
+    pub mime: String,
+    pub inline: bool,
+    pub size: u64,
+    pub hash: String,
+}
+
+/// The attachments of one message, named by its `Message-ID` or by its row, in the order they have in the message.
+/// `None` when the store holds no such message.
+///
+/// # Errors
+/// The database refused.
+pub fn attachments_of(conn: &Connection, key: &str) -> Result<Option<(String, Vec<Listed>)>, rusqlite::Error> {
+    use rusqlite::OptionalExtension;
+    let key = key.trim().trim_start_matches('<').trim_end_matches('>');
+    let found = conn
+        .query_row("SELECT row, message_id FROM message WHERE message_id = ?1", [key], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+        })
+        .optional()?;
+    let found = match found {
+        Some(found) => Some(found),
+        None => match key.parse::<i64>() {
+            Ok(row) => conn
+                .query_row("SELECT row, message_id FROM message WHERE row = ?1", [row], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                })
+                .optional()?,
+            Err(_) => None,
+        },
+    };
+    let Some((row, message_id)) = found else { return Ok(None) };
+    let mut statement = conn.prepare(
+        "SELECT ma.name, ma.mime, ma.inline, a.size, ma.hash FROM message_attachment ma JOIN attachment a ON a.hash = ma.hash
+         WHERE ma.message_row = ?1 ORDER BY ma.position",
+    )?;
+    let rows = statement.query_map([row], |r| {
+        Ok(Listed {
+            name: r.get(0)?,
+            mime: r.get(1)?,
+            inline: r.get::<_, i64>(2)? != 0,
+            size: r.get::<_, i64>(3)?.max(0) as u64,
+            hash: r.get(4)?,
+        })
+    })?;
+    Ok(Some((message_id, rows.collect::<Result<_, _>>()?)))
+}
 
 /// Records which provider messages are represented by archive rows, inside the caller's write transaction.
 pub fn link_gmail(conn: &Connection, account: &str, pairs: &[(String, String)]) -> Result<(), rusqlite::Error> {
@@ -583,6 +756,100 @@ mod tests {
         let replaced = gmail_inventory(&conn, account).unwrap().unwrap();
         assert_eq!((replaced.online, replaced.linked, replaced.unlisted_estimate), (1, 1, 1));
         assert!(gmail_resume_ids(&conn, account).unwrap().is_none());
+    }
+
+    fn file(name: &str, hash: &str, size: u64) -> AttachmentRow {
+        AttachmentRow { name: name.into(), mime: "application/pdf".into(), inline: false, hash: hash.into(), size }
+    }
+
+    #[test]
+    fn the_attachment_migration_applies_over_a_database_at_the_previous_version_with_rows_in_it() {
+        let conn = Connection::open_in_memory().unwrap();
+        let (last, before) = MIGRATIONS.split_last().unwrap();
+        for batch in before {
+            conn.execute_batch(batch).unwrap();
+        }
+        put(&conn, &[message("old@x", 10, "a@example.com", "kept before", "text")]).unwrap();
+        link_gmail(&conn, "me@example.com", &[("g1".into(), "old@x".into())]).unwrap();
+        conn.execute_batch(last).unwrap();
+        assert_eq!(counts(&conn).unwrap(), (1, Some((10, 10))));
+        let linked: i64 = conn.query_row("SELECT count(*) FROM gmail_archive_message", [], |r| r.get(0)).unwrap();
+        assert_eq!(linked, 1);
+        let index: i64 = conn
+            .query_row("SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'gmail_archive_message_row'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(index, 1, "the archive_row lookup has its index");
+        assert_eq!(attachment_totals(&conn).unwrap(), AttachmentTotals::default());
+        assert_eq!(put_attachments(&conn, "old@x", &[file("late.pdf", "aa", 5)]).unwrap(), 1, "a message kept before gets its attachments");
+    }
+
+    #[test]
+    fn one_content_in_two_messages_is_one_attachment_row_and_two_links_and_putting_twice_changes_nothing() {
+        let conn = store();
+        put(&conn, &[message("a@x", 10, "a@example.com", "one", ""), message("b@x", 20, "b@example.com", "two", "")]).unwrap();
+        let shared = file("cv.pdf", "aa11", 100);
+        assert_eq!(put_attachments(&conn, "a@x", &[shared.clone(), file("n.pdf", "bb22", 7)]).unwrap(), 2);
+        assert_eq!(put_attachments(&conn, "b@x", std::slice::from_ref(&shared)).unwrap(), 1);
+        let rows = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!((rows("SELECT count(*) FROM attachment"), rows("SELECT count(*) FROM message_attachment")), (2, 3));
+        let totals = attachment_totals(&conn).unwrap();
+        assert_eq!(
+            totals,
+            AttachmentTotals { messages: 2, rows: 3, distinct: 2, bytes: 107, bytes_unshared: 207 },
+            "shared content is counted once in bytes and each time in the unshared bytes"
+        );
+        assert_eq!(put_attachments(&conn, "a@x", &[shared.clone(), file("n.pdf", "bb22", 7)]).unwrap(), 0);
+        assert_eq!(put_attachments(&conn, "b@x", &[shared]).unwrap(), 0);
+        assert_eq!(attachment_totals(&conn).unwrap(), totals);
+        assert_eq!(put_attachments(&conn, "nobody@x", &[file("x", "cc33", 1)]).unwrap(), 0, "no message, no rows");
+        assert_eq!(rows("SELECT count(*) FROM attachment"), 2);
+    }
+
+    #[test]
+    fn the_latest_messages_with_attachments_come_newest_first_with_their_files_and_bytes() {
+        let conn = store();
+        assert!(attachments_latest(&conn, 5).unwrap().is_empty());
+        put(
+            &conn,
+            &[
+                message("old@x", 1_795_168_800, "a@example.com", "old", ""),
+                message("new@x", 1_795_255_200, "b@example.com", "new", ""),
+                message("none@x", 1_795_300_000, "c@example.com", "none", ""),
+            ],
+        )
+        .unwrap();
+        put_attachments(&conn, "old@x", &[file("a.pdf", "aa11", 100)]).unwrap();
+        put_attachments(&conn, "new@x", &[file("b.pdf", "bb22", 7), file("c.pdf", "cc33", 5)]).unwrap();
+        let row = |id: &str| conn.query_row("SELECT row FROM message WHERE message_id = ?1", [id], |r| r.get::<_, i64>(0)).unwrap();
+        let latest = attachments_latest(&conn, 5).unwrap();
+        assert_eq!(
+            latest,
+            [
+                LatestWithAttachments { row: row("new@x"), date: "2026-11-21".into(), files: 2, bytes: 12 },
+                LatestWithAttachments { row: row("old@x"), date: "2026-11-20".into(), files: 1, bytes: 100 },
+            ]
+        );
+        assert!(latest.iter().all(|l| l.row != row("none@x")));
+        assert_eq!(attachments_latest(&conn, 1).unwrap(), latest[..1]);
+        assert!(attachments_latest(&conn, 0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_message_lists_its_attachments_by_id_or_by_row_in_order() {
+        let conn = store();
+        put(&conn, &[message("a@x", 10, "a@example.com", "one", "")]).unwrap();
+        let mut inline = file("logo.png", "bb22", 7);
+        inline.inline = true;
+        put_attachments(&conn, "a@x", &[file("cv.pdf", "aa11", 100), inline]).unwrap();
+        let (id, listed) = attachments_of(&conn, "<a@x>").unwrap().unwrap();
+        assert_eq!(id, "a@x");
+        assert_eq!(
+            listed.iter().map(|l| (l.name.as_str(), l.size, l.inline, l.hash.as_str())).collect::<Vec<_>>(),
+            [("cv.pdf", 100, false, "aa11"), ("logo.png", 7, true, "bb22")]
+        );
+        let row: i64 = conn.query_row("SELECT row FROM message", [], |r| r.get(0)).unwrap();
+        assert_eq!(attachments_of(&conn, &row.to_string()).unwrap().unwrap().1.len(), 2);
+        assert_eq!(attachments_of(&conn, "999999").unwrap(), None);
     }
 
     #[test]
