@@ -51,6 +51,13 @@ fn parse(args: &str) -> Request {
     }
 }
 
+/// Which Google entries the vault holds, as (an OAuth client, a consent), read without reading any value: the same
+/// `Sealed::presence` that `/google estado` reads (`shared/google/src/service.rs:329`). For `/control`.
+pub(crate) fn presence_of(vault: Arc<Vault>) -> Result<(bool, bool), GoogleError> {
+    let presence = VaultSealed(vault).presence()?;
+    Ok((presence.client, presence.token))
+}
+
 /// The access token lives in memory for the length of the process, as the crate keeps it.
 fn session() -> &'static Arc<Session> {
     static SESSION: OnceLock<Arc<Session>> = OnceLock::new();

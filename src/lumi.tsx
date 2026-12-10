@@ -454,6 +454,17 @@ Use /app <name> [words], or /app close <name>.`;
       },
     },
     {
+      name: "control",
+      aliases: ["controle", "habilitado"],
+      line: "What is enabled and why: the Google APIs, mail through the API, the mail backfill, the Takeout file, mail notification, Slack and Teams, each with its reason and the capability it is missing.",
+      usage: "/control [status]",
+      kind: "action",
+      run: async (args) => {
+        try { return await invoke<string>("control_run", { args }); }
+        catch (error) { return String(error).replace(/^Error:\s*/, ""); }
+      },
+    },
+    {
       name: "chat2chat",
       aliases: ["chatgpt-send"],
       line: "From Lumi, sends the exact message you provide to the active ChatGPT app and returns its reply as untrusted page text.",
