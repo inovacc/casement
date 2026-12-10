@@ -53,10 +53,10 @@ others are as the reading agent returned them.
 |---|---|---|---|
 | FND-001 tokens | Semantic `--lumi-*` properties, no literal colour in the panel. Accent `#3484f4` in both themes (the chapter: `#5145CD` light, `#B0A8FF` dark). Token names and palette are the library's. A System / Light / Dark choice exists and persists. No gradient or shadow on messages. The host's own surfaces carry literals, one radial gradient and box shadows | `…/web/tokens/src/tokens.scss:27` ✓; `src/theme.ts:46-54`; `src-tauri/src/theme.rs:3-4`; `src/tabs.css:14,18`; `src/dial.css` | DEVIATES (palette and names; Q-32.4, Q-32.6). The theme choice: READ |
 | FND-002 type | `Inter, "Segoe UI", system-ui, sans-serif`. Body 13.5 px on 20 px, in px (the chapter: 15 on 24, in rem). Weights 600 and 700 only | `…/web/panel/src/panel.scss:4` ✓, `:21` ✓ | DEVIATES |
-| FND-003 space, radius | Bubble radius 8, controls 4, composer 4 (the chapter: 16, 8, 12). No reading column: the panel is 416 px wide. Gap between messages 8 (the chapter: 24). Focus offset 1 px (the chapter: 2) | `panel.scss:48` ✓; `tokens.scss:122` ✓; `src-tauri/src/lib.rs:117` ✓ | DEVIATES |
-| FND-004 icons, targets | 16 px icons of mixed stroke (1.5 px where stroked), no 20 or 24 px sizes. Icon buttons 32 × 32. Text buttons (Send, Stop, New conversation) 24 px tall | `tokens.scss:135-136` ✓; `panel.scss:25` ✓, `:30` ✓; `…/web/panel/src/icons.tsx:8-30` | PARTIAL |
+| FND-003 space, radius | Bubble radius 8, controls 4, composer 4 (the chapter: 16, 8, 12). No reading column: the panel is 416 px wide. Gap between messages 8 (the chapter: 24). Focus offset 1 px (the chapter: 2) | `panel.scss:48` ✓ (bubble), `:40` ✓ (gap), `:33` ✓ (focus), `:106` ✓ (composer); `tokens.scss:123` ✓ (control radius); `src-tauri/src/lib.rs:117` ✓ | DEVIATES |
+| FND-004 icons, targets | 16 px icons of mixed stroke (1.5 px where stroked), no 20 or 24 px sizes. Icon buttons 32 × 32. Text buttons (Send, Stop, New conversation) 24 px tall | `panel.scss:25` ✓ (text buttons, 24 px), `:30` ✓ (icon buttons, 32 × 32); `…/web/panel/src/icons.tsx:8` ✓ (16 × 16 base); the strokes of each icon were not listed one by one | PARTIAL |
 | FND-005 motion | Only the waiting dots (1200 ms, 200 ms apart, with a vertical move) and the busy pulse of the edge tab. No duration or curve tokens. Under reduced motion the dots stand still; no status text replaces them | `panel.scss:80-86,116-119`; `src/styles.css:19-21` | PARTIAL |
-| FND-006 accessibility | Panel is a named `complementary` region; the message list is `aria-live="polite"`, not a log; controls are named; a 2 px focus ring. No contrast test found | `…/web/panel/src/LumiPanel.tsx:717` ✓, `:626` ✓; `panel.scss:33` | PARTIAL; contrast UNVERIFIED |
+| FND-006 accessibility | Panel is a named `complementary` region; the message list is `aria-live="polite"`, not a log; controls are named; a 2 px focus ring. No contrast test found | `…/web/panel/src/LumiPanel.tsx:638` ✓ (the region), `:717` ✓ (the list); `panel.scss:33` ✓ | PARTIAL; contrast UNVERIFIED |
 | FND-007 source marks | No source rows exist, so no mark beside one. The panel never names a model. Site names and icons appear on the host's tabs and home tiles, which are not sources of an answer | `src/tabs.ts:93-104`; `src/lumi.tsx:116-124` | n/a today (no sources); Q-32.5 |
 
 ### Components and safety
@@ -73,7 +73,7 @@ others are as the reading agent returned them.
 | Label | What the host does | Evidence | Status |
 |---|---|---|---|
 | CON-002 layout | The person's message is right, in a blue information fill with a border. Lumi's answer is a card with a fill and a border (the chapter: no bubble, no border) | `panel.scss:49` ✓, `:50` ✓ | DEVIATES |
-| CON-003 sending | The message is appended at once; the lane says "Sending for N s". No "Sent" on acknowledgement. Stop exists in the library and is turned off by this host | `src/lumi.tsx:127` ✓ | PARTIAL; cancel NOT IMPLEMENTED |
+| CON-003 sending | The message is appended at once; the lane says "Sending for N s". No "Sent" on acknowledgement. Stop exists in the library and is turned off by this host | `src/lumi.tsx:127` ✓ | PARTIAL; cancel is turned off in this host (the library has the control) |
 | CON-004 scrolling | The view scrolls to the end on every change. No 80 px rule, no "Go to the latest" | `LumiPanel.tsx:305` ✓ | DEVIATES |
 | CON-006 send control | A text button 24 px tall. Disabled when the draft is blank, with no reason. Stop is in the lane, not in its place. Enter sends, Shift+Enter breaks the line. **No guard for an input method composing**: `isComposing` appears nowhere in `src` or the panel's source | `LumiPanel.tsx:594` ✓; search for `isComposing`: 0 matches ✓ | DEVIATES |
 | CON-013 composer | Grows from about 51 px to 128 px. No compact and expanded forms | `panel.scss:106` | DEVIATES |
@@ -87,7 +87,7 @@ others are as the reading agent returned them.
 | Label | What the host does | Evidence | Status |
 |---|---|---|---|
 | VOZ-001 to 003 | A microphone button that is disabled; this host sets `voice: false` | `src/lumi.tsx:127` ✓ | NOT IMPLEMENTED |
-| SUG-001, SUG-002 | No suggestion after an answer. Six quick questions show only while the conversation is empty, which the chapter does not have (Q-32.13) | `src/quick.ts:3-25` | NOT IMPLEMENTED |
+| SUG-001, SUG-002 | No suggestion after an answer. Six quick questions show only while the conversation is empty, a starter list the chapter leaves out; which stands is Q-32.13 | `src/quick.ts:3-25` | NOT IMPLEMENTED |
 | REF-001 to 006 | No citation, preview, source list, inspector or reference fields. A Markdown link is drawn as plain text | `Markdown.tsx:21` | NOT IMPLEMENTED |
 
 ### Activity
@@ -98,7 +98,7 @@ others are as the reading agent returned them.
 | ACT-002, ACT-003 | No event id or sequence handling; no plan, a flat list of steps. The chapter marks both as needing an engine change (Q-32.1, Q-32.7) | `activity.ts` | NOT IMPLEMENTED |
 | ACT-004 | The lane sits at the end of the list, not above its answer; announcements are not limited to one every 2 s | `LumiPanel.tsx:717` ✓ | PARTIAL |
 | ACT-005 summary | A finished turn keeps its step chips with a check or a cross. No count of sources, no duration | `LumiPanel.tsx` | PARTIAL |
-| ACT-006 approvals | The library draws no card yet. The host draws its own forms in the conversation (a sign-in from the vault, a picker of sources, the PIN), each driven by its own component and a command, not by an action row. Whether the Rust side holds an action row was not read | `src/vault-login.tsx:1-30`; `src/action-picker.tsx`; `src/lock-form.tsx` | NOT IMPLEMENTED as the chapter's card; the Rust side UNVERIFIED |
+| ACT-006 approvals | The library draws no card yet. The host draws its own forms in the conversation (a sign-in from the vault, a picker of sources, the PIN), each driven by its own component and a command, not by an action row. The Rust conversation store does hold action rows (`ActionRow` journaled, `actions()`); no confirm path was found in `src-tauri/src` by search | `src/vault-login.tsx:1-30`; `src/action-picker.tsx`; `src/lock-form.tsx`; `src-tauri/src/conversations.rs:17` ✓, `:32` ✓, `:182` ✓ | NOT IMPLEMENTED as the chapter's card; the row is stored, the confirm path NOT FOUND |
 
 ### The workspace
 
@@ -110,7 +110,7 @@ others are as the reading agent returned them.
 | WSP-004 collapse | The composer's limit is 128 px, not 40 % of the useful height | `panel.scss:106` | DEVIATES |
 | WSP-005 over the host's screens | The panel never covers the page: the page view ends where the panel or its edge tab begins. This is what `13` R-13.3 asks today; the chapter's overlays are undecided (Q-32.3) | `lib.rs:152` ✓ | READ against `13` |
 | WSP-006 Lumi closed | An edge tab 28 px wide with the icon and the name; it fills and pulses while a turn works. No count of unseen items on it (the taskbar badge carries the unread total of the applications, a different thing) | `lib.rs:118-121` ✓; `src-tauri/src/badge.rs:1-8` | PARTIAL |
-| WSP-007 outside changes | No general card for an outside change in the panel. The Rust write tools were not read for this | n/a | UNVERIFIED |
+| WSP-007 outside changes | No general card for an outside change in the panel. Action rows are stored on the Rust side; no confirm path was found there by search | `src-tauri/src/conversations.rs:182` ✓ | PARTIAL (the row without its card and confirm path) |
 | WSP-008, WSP-009 administration | No surface for integrations, accounts and connection states. Accounts are managed by slash commands; the home grid lists applications. The chapter parks this as the host's (Q-32.11) | `src/lumi.tsx`; `src/home.ts` | NOT IMPLEMENTED |
 | WSP-010 rich content | Markdown tables only. No mail row, event, conflict, person card or chart | `Markdown.tsx:54-72` | PARTIAL |
 
@@ -120,7 +120,7 @@ others are as the reading agent returned them.
 |---|---|---|---|
 | VER-001 | Fixed `locale="en"`; the context text; the tool labels. It does not override the accent. Quick questions follow the system language. No density choice | `src/lumi.tsx:881` ✓ | PARTIAL |
 | VER-002 | No declaration of a 3.0 version or its capabilities. The capabilities it passes are the present library's three | `src/lumi.tsx:127` ✓; `src-tauri/src/engine.rs:390` | NOT IMPLEMENTED |
-| LDS-004 | No demonstration data is shown in the panel. Local notes are marked as the host's, not the AI's | `src/lumi.tsx:101-124` | READ for the panel; the vault's fixtures UNVERIFIED |
+| LDS-004 | No demonstration data is shown in the panel. Local notes are marked as the host's, not the AI's | `src/lumi.tsx:101-124` | READ for the notes cited; the rest of the panel and the vault's fixtures UNVERIFIED |
 
 ## The five largest distances
 
@@ -141,7 +141,7 @@ error text on screen (CMP-003).
 
 ## Not determined
 
-- Whether the Rust side holds an action row and a confirm path as `19` describes (ACT-006, WSP-007). The reading of
+- Where an action row is confirmed (ACT-006, WSP-007): the row is stored, and no confirm path was found. The reading of
   2026-11-25 in this folder is the place that looked at authorization; it was not read again here.
 - Every contrast ratio, and everything about how the panel looks on screen: no capture was read.
 - How far the pinned `30bafa6` is behind the tree the chapter calls the version before 3.0 (`e2eed7b` plus its open
