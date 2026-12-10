@@ -1,6 +1,6 @@
 # Bugs
 
-<!-- rev:083 (RFC 3339) 2026-12-09T23:50:29Z -->
+<!-- rev:084 (RFC 3339) 2026-12-10T00:35:17Z -->
 
 Defects found in Casement, one row each. `docs/STABILIZATION.md` groups them by what closing them needs.
 
@@ -245,3 +245,5 @@ The six rows of the Codex session's own `BUGS.md` (CAS-001 to CV-001, on PR #7) 
 | B-hidden-page-does-not-load-older-messages | 2026-12-09 | Asked: read a whole ChatGPT conversation in the ChatGPT app. The page reported `visibilityState: hidden` and showed only its last 11 turns under "Loading older messages…"; scrolling its list to the top from `/tab run` loaded nothing in 6 rounds, and page timers ran about once in 8 s. The earlier turns and the generated images were not read. | open: a tab Casement is asked to read is shown to the page as visible while it is read, or the reader says the page is hidden and what was not loaded |
 | B-tab-run-stops-at-20-seconds | 2026-12-09 | `/tab run` answers "The page's promise did not settle in 20 s." for a page act that needs longer (loading a long list by steps); the act had to be started without waiting and polled by hand. | open: a page act may run past 20 s with its progress told, or a documented way to start one and read its state |
 | B-hand-cannot-wake-or-capture | 2026-12-09 | Asked: wake the computer and look at the screen. `/hand` has no capture and no wake, `/hand key shift` is refused as an unknown key, and `/hand state` answered `paused_by_human`. | open: the hand can tell whether the screen is on and the session unlocked, and capture the Casement window |
+| B-no-way-to-give-a-page-a-file | 2026-12-10 | Asked: hand two local files (173 KB and 17 KB) to the ChatGPT app. Casement has no command that puts a file from disk into a page's file input; the bytes were carried into the page as base64 text in pieces through `/tab run`. | open: a command gives a named file from disk to the page's file input, with the page told its name, type and size |
+| B-agent-line-over-a-few-thousand-characters-is-dropped | 2026-12-10 | A line of 2000 characters sent with `--lumi` is answered; lines of 6000, 12000 and 20000 characters leave no reply file, exit 0 and no error. | open: a long line is either run or refused with its limit said in the reply file |
