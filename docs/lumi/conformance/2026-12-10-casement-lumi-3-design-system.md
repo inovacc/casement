@@ -87,7 +87,7 @@ others are as the reading agent returned them.
 | Label | What the host does | Evidence | Status |
 |---|---|---|---|
 | VOZ-001 to 003 | A microphone button that is disabled; this host sets `voice: false` | `src/lumi.tsx:127` ✓ | NOT IMPLEMENTED |
-| SUG-001, SUG-002 | No suggestion after an answer. Six quick questions show only while the conversation is empty. The chapter's section 6 says it has no starter questions, and its Q-32.13 asks whether its suggestions or those of chapter `26` (which include starter questions) are kept | `src/quick.ts:3-25` (the quick questions); the chapter, section 6 and Q-32.13 | NOT IMPLEMENTED |
+| SUG-001, SUG-002 | No suggestion after an answer. Six quick questions show only while the conversation is empty. The chapter's section 6 says it has no starter questions, and Q-32.13 (suggestions against chapter `26`: count, the mutation kind, starter questions) has the default "SUG as written", that is, no starter questions | `src/quick.ts:3-25` (the quick questions); the chapter, section 6 and Q-32.13 | NOT IMPLEMENTED |
 | REF-001 to 006 | No citation, preview, source list, inspector or reference fields. A Markdown link is drawn as plain text | `Markdown.tsx:21` | NOT IMPLEMENTED |
 
 ### Activity
