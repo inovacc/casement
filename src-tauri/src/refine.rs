@@ -733,7 +733,23 @@ fn read_box(page: &Webview) -> Result<BoxRead, Fail> {
     let v = eval(page, BOX_JS).map_err(|e| fail("box-read", format!("ChatGPT's page could not be read ({e}); nothing was sent.")))?;
     let n = usize::try_from(v["n"].as_i64().unwrap_or(-1))
         .map_err(|_| fail("box-read", "ChatGPT's page shows no message box; nothing was sent."))?;
-    Ok(BoxRead { n, h: v["h"].as_u64().unwrap_or(0) })
+    Ok(BoxRead { n, h: hash_of(&v["h"]) })
+}
+
+/// The page's 32-bit hash as it arrives: a whole number, or the same value as a float (the bridge gave `0` for
+/// `as_u64` on 4022772959 on 2026-12-10, so a float is taken when it is whole and in range). Anything else is 0, which
+/// matches no mark.
+pub(crate) fn hash_of(value: &Value) -> u64 {
+    if let Some(text) = value.as_str() {
+        return text.parse::<u32>().map(u64::from).unwrap_or(0);
+    }
+    if let Some(whole) = value.as_u64() {
+        return whole;
+    }
+    match value.as_f64() {
+        Some(f) if f.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&f) => format!("{f:.0}").parse().unwrap_or(0),
+        _ => 0,
+    }
 }
 
 /// Clears the box when it still holds exactly the leftover `read` saw (count and hash re-read in the same expression).
@@ -827,7 +843,10 @@ fn run(app: &AppHandle, tag: &str, project: &str, message: &str) -> Result<Strin
     let first = read_box(&page)?;
     let mut cleared = false;
     if first.n != 0 {
-        if !own_leftover(&first.mark(), &read_marks(app, project)) {
+        let marks = read_marks(app, project);
+        if !own_leftover(&first.mark(), &marks) {
+            // Counts and checksums only: why a text was not taken as this command's own is read from the log.
+            eprintln!("casement refine: the box holds {} and the sent marks of {project} are [{}]", first.mark(), marks.join(", "));
             return Err(fail("box-not-empty", box_held_sentence(first.n)));
         }
         clear_leftover(&page, &first)?;
@@ -1307,6 +1326,19 @@ mod tests {
         assert_eq!(std::fs::read_to_string(dir.join("answer.md")).unwrap(), "la respuesta");
         assert!(!dir.join("answer.part").exists());
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
+    fn the_pages_hash_is_read_as_a_whole_number_a_float_or_text() {
+        assert_eq!(hash_of(&serde_json::json!(4_022_772_959_u64)), 4_022_772_959);
+        assert_eq!(hash_of(&serde_json::json!(4_022_772_959.0_f64)), 4_022_772_959);
+        assert_eq!(hash_of(&serde_json::json!("4022772959")), 4_022_772_959);
+        assert_eq!(hash_of(&serde_json::json!(4_294_967_295.0_f64)), 4_294_967_295);
+        // One past the 32-bit range, a fraction, a negative and nothing: no mark.
+        assert_eq!(hash_of(&serde_json::json!(4_294_967_296.0_f64)), 0);
+        assert_eq!(hash_of(&serde_json::json!(1.5)), 0);
+        assert_eq!(hash_of(&serde_json::json!(-1.0)), 0);
+        assert_eq!(hash_of(&Value::Null), 0);
     }
 
     #[test]
