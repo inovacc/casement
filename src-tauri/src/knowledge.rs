@@ -56,7 +56,7 @@ const LIST_USAGE: &str = "Usage: /kb list [#tag ...] [@source]";
 
 /// Run in the page by `/kb add`: the title, the address, the host and the text of the page (`document.body.innerText`), the text
 /// cut to 400000 characters in the page (a lone high surrogate left at the cut is dropped) and `chars`, its full length.
-const PAGE: &str = r#"(()=>{const t=document.body?document.body.innerText:"";let s=t.slice(0,400000);if(s.length>0&&/[\ud800-\udbff]/.test(s[s.length-1]))s=s.slice(0,-1);return {title:document.title||"",url:location.href,host:location.host,text:s,chars:t.length};})()"#;
+const PAGE: &str = r#"(()=>{const t=document.body?document.body.innerText:"";let s=t.slice(0,400000);if(s.length>0&&/[\ud800-\udbff]/.test(s[s.length-1]))s=s.slice(0,-1);return {title:String(document.title||"").slice(0,600),url:String(location.href).slice(0,4000),host:String(location.host).slice(0,300),text:s,chars:t.length};})()"#;
 
 /// `raw` as the address of an item: it must parse as http or https with a host; the fragment is dropped; at most 2000 characters.
 fn clean_url(raw: &str) -> Result<String, String> {
@@ -236,9 +236,9 @@ impl Stored {
 
 /// Keeps `item`: a new row; the same source and key with another body updates the row (same id); the same body changes nothing.
 fn put_item(conn: &Connection, item: &NewItem) -> Result<Stored, String> {
-    let found: Option<(i64, String)> = conn
-        .query_row("SELECT id, hash FROM kb_item WHERE source = ?1 AND key = ?2", params![item.source, item.key], |r| {
-            Ok((r.get(0)?, r.get(1)?))
+    let found: Option<(i64, String, String)> = conn
+        .query_row("SELECT id, hash, title FROM kb_item WHERE source = ?1 AND key = ?2", params![item.source, item.key], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
         })
         .optional()
         .map_err(|e| e.to_string())?;
@@ -251,8 +251,8 @@ fn put_item(conn: &Connection, item: &NewItem) -> Result<Stored, String> {
             .map_err(|e| e.to_string())?;
             Ok(Stored::Added(conn.last_insert_rowid()))
         }
-        Some((id, hash)) if hash == item.hash => Ok(Stored::Unchanged(id)),
-        Some((id, _)) => {
+        Some((id, hash, title)) if hash == item.hash && title == item.title => Ok(Stored::Unchanged(id)),
+        Some((id, _, _)) => {
             conn.execute(
                 "UPDATE kb_item SET title = ?2, body = ?3, url = ?4, at = ?5, hash = ?6, added_at = ?7 WHERE id = ?1",
                 params![id, item.title, item.body, item.url, item.at, item.hash, item.added_at],
@@ -667,6 +667,11 @@ mod tests {
         assert_eq!((title.as_str(), body.as_str(), added_at), ("One v2", "gamma delta", 300));
         let rows: i64 = conn.query_row("SELECT COUNT(*) FROM kb_item", [], |r| r.get(0)).unwrap();
         assert_eq!(rows, 1);
+        // the same text under a new title is an update: the title kept is the page's title now
+        let retitled = put_item(&conn, &item("https://a.example/p", "a.example", "One final", "gamma delta", 350)).unwrap();
+        assert_eq!(retitled, Stored::Updated(id));
+        let title: String = conn.query_row("SELECT title FROM kb_item WHERE id = ?1", [id], |r| r.get(0)).unwrap();
+        assert_eq!(title, "One final");
         let other = put_item(&conn, &item("https://b.example/p", "b.example", "Two", "alpha", 400)).unwrap();
         assert!(matches!(other, Stored::Added(n) if n != id));
         // the index follows the update: the old body is gone, the new one is found
