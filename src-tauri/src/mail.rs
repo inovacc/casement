@@ -1006,18 +1006,44 @@ fn size_of(bytes: u64) -> String {
 /// that message, each with the full path of its file under `root`.
 fn attachments(broker: &Broker, root: &Path, key: &str) -> String {
     if key.is_empty() {
-        return match broker.shell_read(MAIL, |conn| mail_store::attachment_totals(conn).map_err(|e| e.to_string())) {
+        return match broker.shell_read(MAIL, |conn| {
+            let totals = mail_store::attachment_totals(conn).map_err(|e| e.to_string())?;
+            let latest = mail_store::attachments_latest(conn, 5).map_err(|e| e.to_string())?;
+            Ok((totals, latest))
+        }) {
             Err(why) => format!("The attachments could not be read ({why})."),
-            Ok(t) if t.rows == 0 => "No attachment is kept yet; /mail import <file.mbox> keeps the attachments of every message it reads.".to_owned(),
-            Ok(t) => format!(
-                "{} messages carry attachments: {} attachments, {} distinct contents taking {} in {} ({} if every copy were kept apart). /mail attachments <message id or row> lists one message's files.",
-                t.messages,
-                t.rows,
-                t.distinct,
-                gib(t.bytes),
-                root.display(),
-                gib(t.bytes_unshared)
-            ),
+            Ok((t, _)) if t.rows == 0 => {
+                "No attachment is kept yet; /mail import <file.mbox> keeps the attachments of every message it reads.".to_owned()
+            }
+            Ok((t, latest)) => {
+                let recent = if latest.is_empty() {
+                    String::new()
+                } else {
+                    let items: Vec<String> = latest
+                        .iter()
+                        .map(|m| {
+                            format!(
+                                "row {} ({}, {} {}, {})",
+                                m.row,
+                                m.date,
+                                m.files,
+                                if m.files == 1 { "file" } else { "files" },
+                                size_of(m.bytes)
+                            )
+                        })
+                        .collect();
+                    format!(" Latest with files: {}.", items.join("; "))
+                };
+                format!(
+                    "{} messages carry attachments: {} attachments, {} distinct contents taking {} in {} ({} if every copy were kept apart).{recent} /mail attachments <message id or row> lists one message's files.",
+                    t.messages,
+                    t.rows,
+                    t.distinct,
+                    gib(t.bytes),
+                    root.display(),
+                    gib(t.bytes_unshared)
+                )
+            }
         };
     }
     match broker.shell_read(MAIL, |conn| mail_store::attachments_of(conn, key).map_err(|e| e.to_string())) {
@@ -1383,7 +1409,10 @@ mod tests {
         let listed = attachments(&broker, &root, "m1@acme.com");
         assert!(listed.starts_with("2 attachments of m1@acme.com:"), "{listed}");
         assert!(listed.contains("cv.pdf") && listed.contains("note.txt") && listed.contains(&root.display().to_string()), "{listed}");
-        assert!(attachments(&broker, &root, "").starts_with("2 messages carry attachments: 3 attachments, 2 distinct contents"));
+        let totals_reply = attachments(&broker, &root, "");
+        assert!(totals_reply.starts_with("2 messages carry attachments: 3 attachments, 2 distinct contents"), "{totals_reply}");
+        assert!(totals_reply.contains("Latest with files: row "), "{totals_reply}");
+        assert!(totals_reply.ends_with("lists one message's files."), "{totals_reply}");
         assert!(attachments(&broker, &root, "nobody@x").contains("No kept message"));
         assert!(progress_line(&third).contains("2 messages carry attachments: 3 attachments seen, 0 new files written (0.00 GiB)"));
     }

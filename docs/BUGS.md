@@ -1,6 +1,6 @@
 # Bugs
 
-<!-- rev:082 (RFC 3339) 2026-12-09T20:15:33Z -->
+<!-- rev:083 (RFC 3339) 2026-12-10T02:10:27Z -->
 
 Defects found in Casement, one row each. `docs/STABILIZATION.md` groups them by what closing them needs.
 
@@ -247,3 +247,4 @@ The six rows of the Codex session's own `BUGS.md` (CAS-001 to CV-001, on PR #7) 
 | B-database-copy-before-v3-does-not-open | 2026-12-09 | `database.sqlite.before-v3` (741 MB) starts with zero bytes instead of the SQLite header, an interrupted copy; the copy a migration makes is not checked after it is written. | open |
 | B-update-not-installed-at-start | 2026-12-09 | An installed 0.2.1 started while 0.2.2 was the latest release ran for 75 seconds and stayed 0.2.1; the check at start did not install it. `/update check` then answered that 0.2.2 was available and `/update install` installed it and restarted as 0.2.2. Not read: whether the start check found the update and only showed it, or did not run. | open |
 | B-update-install-leaves-no-answer | 2026-12-09 | `/update install` sent through the agent channel with a reply name restarted the application before the reply file was written; the caller gets no answer and has to read the installed version to know it worked. | open |
+| B-attachments-command-names-no-message | 2026-12-10 | Asked: open the files of one message with `/mail attachments <row>`. Nothing in the application said which rows carry attachments; rows 1 to 8 and the first rows of a search all answered "has no attachment". | closed 2026-12-10. Cause: the reply without an argument gave only totals. Origin: the command was written from the store outward and never used by a person on the real mailbox. Mitigation: `attachments_latest` in `stores/mail` and the reply now names the five newest messages with files (row, day, count, size; no subject, sender or id). Evidence: on the real mailbox the reply named rows 42, 83, 166, 104, 283; `/mail attachments 42` listed one PDF of 218.4 KiB and the file on disk is 223652 bytes; `task test:crate PKG=mail-store` 11 passed |

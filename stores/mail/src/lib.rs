@@ -170,6 +170,39 @@ pub fn attachment_totals(conn: &Connection) -> Result<AttachmentTotals, rusqlite
     Ok(AttachmentTotals { messages: n(messages), rows: n(rows), distinct: n(distinct), bytes: n(bytes), bytes_unshared: n(bytes_unshared) })
 }
 
+/// One message that carries attachments, as the latest list shows it: no subject, sender or id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LatestWithAttachments {
+    pub row: i64,
+    /// The day the message was received, `YYYY-MM-DD` (UTC).
+    pub date: String,
+    /// Attachment rows of the message.
+    pub files: u64,
+    /// Bytes of those attachments.
+    pub bytes: u64,
+}
+
+/// The newest messages that carry attachments, newest first, at most `limit`.
+///
+/// # Errors
+/// The database refused.
+pub fn attachments_latest(conn: &Connection, limit: u32) -> Result<Vec<LatestWithAttachments>, rusqlite::Error> {
+    let mut statement = conn.prepare(
+        "SELECT m.row, date(m.received_at, 'unixepoch'), COUNT(*), COALESCE(SUM(a.size), 0)
+         FROM message m JOIN message_attachment ma ON ma.message_row = m.row JOIN attachment a ON a.hash = ma.hash
+         GROUP BY m.row ORDER BY m.received_at DESC, m.row DESC LIMIT ?1",
+    )?;
+    let rows = statement.query_map([i64::from(limit)], |r| {
+        Ok(LatestWithAttachments {
+            row: r.get(0)?,
+            date: r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+            files: r.get::<_, i64>(2)?.max(0) as u64,
+            bytes: r.get::<_, i64>(3)?.max(0) as u64,
+        })
+    })?;
+    rows.collect()
+}
+
 /// One attachment of one message, as listed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Listed {
@@ -770,6 +803,35 @@ mod tests {
         assert_eq!(attachment_totals(&conn).unwrap(), totals);
         assert_eq!(put_attachments(&conn, "nobody@x", &[file("x", "cc33", 1)]).unwrap(), 0, "no message, no rows");
         assert_eq!(rows("SELECT count(*) FROM attachment"), 2);
+    }
+
+    #[test]
+    fn the_latest_messages_with_attachments_come_newest_first_with_their_files_and_bytes() {
+        let conn = store();
+        assert!(attachments_latest(&conn, 5).unwrap().is_empty());
+        put(
+            &conn,
+            &[
+                message("old@x", 1_795_168_800, "a@example.com", "old", ""),
+                message("new@x", 1_795_255_200, "b@example.com", "new", ""),
+                message("none@x", 1_795_300_000, "c@example.com", "none", ""),
+            ],
+        )
+        .unwrap();
+        put_attachments(&conn, "old@x", &[file("a.pdf", "aa11", 100)]).unwrap();
+        put_attachments(&conn, "new@x", &[file("b.pdf", "bb22", 7), file("c.pdf", "cc33", 5)]).unwrap();
+        let row = |id: &str| conn.query_row("SELECT row FROM message WHERE message_id = ?1", [id], |r| r.get::<_, i64>(0)).unwrap();
+        let latest = attachments_latest(&conn, 5).unwrap();
+        assert_eq!(
+            latest,
+            [
+                LatestWithAttachments { row: row("new@x"), date: "2026-11-21".into(), files: 2, bytes: 12 },
+                LatestWithAttachments { row: row("old@x"), date: "2026-11-20".into(), files: 1, bytes: 100 },
+            ]
+        );
+        assert!(latest.iter().all(|l| l.row != row("none@x")));
+        assert_eq!(attachments_latest(&conn, 1).unwrap(), latest[..1]);
+        assert!(attachments_latest(&conn, 0).unwrap().is_empty());
     }
 
     #[test]
