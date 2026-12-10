@@ -1560,6 +1560,8 @@ struct Verified {
     first_orphans: Vec<String>,
     /// Leftover `.part` files of writes that did not finish.
     parts: u64,
+    /// Hash folders or folder entries the walk could not read: what they hold was not counted.
+    unread: u64,
 }
 
 /// Whether `name` is `<64 lower-case hex>.eml.gz`; the hash if so.
@@ -1573,10 +1575,23 @@ fn source_file_hash(name: &str) -> Option<&str> {
 fn verify_folders(broker: &Broker, root: &Path, out: &mut Verified) -> Result<(), String> {
     for n in 0..=255u8 {
         let prefix = format!("{n:02x}");
-        let Ok(entries) = std::fs::read_dir(root.join(&prefix)) else { continue };
+        let folder = root.join(&prefix);
+        let entries = match std::fs::read_dir(&folder) {
+            Ok(entries) => entries,
+            // A folder that does not exist holds nothing; any other failure is a folder that was not looked at.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => {
+                out.unread = checked(out.unread, 1)?;
+                continue;
+            }
+        };
         let named: std::collections::HashSet<String> =
             broker.shell_read(MAIL, |conn| mail_store::hashes_with_prefix(conn, &prefix).map_err(|e| e.to_string()))?.into_iter().collect();
-        for entry in entries.flatten() {
+        for entry in entries {
+            let Ok(entry) = entry else {
+                out.unread = checked(out.unread, 1)?;
+                continue;
+            };
             let name = entry.file_name().to_string_lossy().into_owned();
             if name.ends_with(".part") {
                 out.parts = checked(out.parts, 1)?;
@@ -1634,7 +1649,7 @@ fn verify(broker: &Broker, root: &Path) -> String {
         None => format!("Checked {total} sources"),
     };
     format!(
-        "{head} in {:.1} s: {} right, {} files missing{}, {} do not match{}; {} files on disk have no row{}, {} unfinished .part files. Nothing was changed. This checks that each kept source is whole; it does not compare the store with the export file (the import's account does).",
+        "{head} in {:.1} s: {} right, {} files missing{}, {} do not match{}; {} files on disk have no row{}, {} unfinished .part files, {} folders or entries could not be read (what they hold is not counted). Nothing was changed. This checks that each kept source is whole; it does not compare the store with the export file (the import's account does).",
         started.elapsed().as_secs_f64(),
         v.right,
         v.missing,
@@ -1643,7 +1658,8 @@ fn verify(broker: &Broker, root: &Path) -> String {
         listed(&v.first_wrong),
         v.orphans,
         listed(&v.first_orphans),
-        v.parts
+        v.parts,
+        v.unread
     )
 }
 
@@ -2228,7 +2244,7 @@ mod tests {
         assert!(good.starts_with("Checked 5 sources in "), "{good}");
         assert!(
             good.contains(
-                "5 right, 0 files missing, 0 do not match; 0 files on disk have no row, 0 unfinished .part files. Nothing was changed."
+                "5 right, 0 files missing, 0 do not match; 0 files on disk have no row, 0 unfinished .part files, 0 folders or entries could not be read (what they hold is not counted). Nothing was changed."
             ),
             "{good}"
         );
@@ -2287,7 +2303,11 @@ mod tests {
         std::fs::write(&part, b"half a write").unwrap();
         let said = verify(&broker, &sources);
         assert!(said.contains("5 right, 0 files missing, 0 do not match; 1 files on disk have no row (first: "), "{said}");
-        assert!(said.contains(&format!("(first: {})", &stray[..12])) && said.contains(", 1 unfinished .part files."), "{said}");
+        assert!(
+            said.contains(&format!("(first: {})", &stray[..12]))
+                && said.contains(", 1 unfinished .part files, 0 folders or entries could not be read"),
+            "{said}"
+        );
         assert!(orphan.exists() && part.exists(), "verify removes nothing");
         assert_eq!(std::fs::read(&part).unwrap(), b"half a write");
         assert_eq!(count_of(&broker, "SELECT count(*) FROM message_source"), 5, "and records nothing");
