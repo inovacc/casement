@@ -514,6 +514,12 @@ fn already_asked_sentence(tag: &str, at: &str) -> String {
     )
 }
 
+/// The ask could not be recorded, so nothing was sent; `left` says whether the typed phrase is still in the box.
+fn not_recorded_sentence(left: bool) -> String {
+    let box_state = if left { "the phrase typed is still in the chat's box" } else { "the chat's box was emptied" };
+    format!("The request for the file could not be recorded in the database, so nothing was sent; {box_state}.")
+}
+
 fn other_chat_sentence() -> &'static str {
     "The message was sent but the ChatGPT tab is on another chat; nothing was downloaded."
 }
@@ -976,6 +982,11 @@ fn clear_leftover(page: &Webview, read: &BoxRead) -> Result<(), Fail> {
     }
 }
 
+/// Removes the text this command just typed and did not send; true when the box could not be emptied.
+fn clear_typed(page: &Webview) -> bool {
+    read_box(page).and_then(|read| if read.n == 0 { Ok(()) } else { clear_leftover(page, &read) }).is_err()
+}
+
 /// The marks the runs of `project` left in the database; none when it cannot be read.
 fn read_marks(app: &AppHandle, project: &str) -> Vec<String> {
     let Some(broker) = app.try_state::<Arc<Broker>>() else { return Vec::new() };
@@ -1252,12 +1263,16 @@ fn deliver(app: &AppHandle, tag: &str, chat: &str, asked_at: &str, again: bool) 
         if !fill_ok(expected, in_box) {
             return Err(fail("fill-mismatch", mismatch_sentence(in_box, expected)));
         }
-        press_send(&page)?;
-        let now_on = confirm_sent(&page)?;
-        // The phrase is sent: it is recorded before anything else can fail, so a second command does not send it again.
+        // The ask is recorded BEFORE the send: when the record cannot be written nothing is sent, so no later command can
+        // send the phrase a second time without knowing of the first. A send that then fails leaves the run marked as asked;
+        // `again` asks once more.
         if let Err(e) = write_db(app, |conn| asked(conn, tag, now_secs())) {
             eprintln!("refine: {e}");
+            let left = clear_typed(&page);
+            return Err(fail("not-recorded", not_recorded_sentence(left)));
         }
+        press_send(&page)?;
+        let now_on = confirm_sent(&page)?;
         if now_on != chat {
             return Err(fail("other-chat", other_chat_sentence()));
         }
@@ -1841,6 +1856,11 @@ mod tests {
         );
         assert!(stale_hook_sentence().contains("reload the tab") && stale_hook_sentence().ends_with("nothing was sent."));
         assert!(other_chat_sentence().starts_with("The message was sent") && other_chat_sentence().contains("another chat"));
+        assert_eq!(
+            not_recorded_sentence(false),
+            "The request for the file could not be recorded in the database, so nothing was sent; the chat's box was emptied."
+        );
+        assert!(not_recorded_sentence(true).ends_with("the phrase typed is still in the chat's box."));
         assert!(left_chat_sentence().contains("left the run's chat"));
         assert_eq!(
             skipped_sentence("T1", &crate::page_download::safe_name("../x\\y.bin"), "application/zip", 9, "not text"),
