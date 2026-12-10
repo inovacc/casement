@@ -118,7 +118,7 @@ hand = { package = "motus", git = "https://github.com/inovacc/motus.git", rev = 
 webview2-com = "0.39"
 # The supervisor (`supervisor/os.rs`) adds `Win32_System_IO` (the port a job object tells its memory limit on), `Win32_System_JobObjects` (the job object of a runtime), `Win32_System_Threading` (process times, the no-window flag), `Win32_System_ProcessStatus` (private memory) and `Win32_Security` (the attributes parameter of `CreateJobObjectW`).
 # The vault's Windows Hello signer (`vault/hello.rs`, `KeyCredentialManager`) adds `Foundation`, `Security_Credentials`, `Security_Cryptography` and `Storage_Streams` (the features the vault needs).
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security_Credentials", "Foundation", "Security_Credentials", "Security_Credentials_UI", "Security_Cryptography", "Win32_System_WinRT", "Storage_Streams", "Win32_Security", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_ProcessStatus", "Win32_System_Threading", "UI_Notifications", "Data_Xml_Dom"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Security_Credentials", "Foundation", "Security_Credentials", "Security_Credentials_UI", "Security_Cryptography", "Win32_System_WinRT", "Storage_Streams", "Win32_Security", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_ProcessStatus", "Win32_System_Threading", "UI_Notifications", "Data_Xml_Dom"] }
 # The toast (`toast.rs`): `UI_Notifications` and `Data_Xml_Dom` (the windows crate above) show it; `windows-registry` writes its identity under HKCU Software Classes AppUserModelId, at the version already in the lock file.
 windows-registry = "0.6"
 

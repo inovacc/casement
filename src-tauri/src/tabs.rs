@@ -1077,7 +1077,7 @@ fn sign_in_window(app: &AppHandle, id: u32, features: tauri::webview::NewWindowF
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let blank = Url::parse("about:blank").map_err(|e| e.to_string())?;
-    tauri::WebviewWindowBuilder::new(app, format!("signin-{id}-{n}"), WebviewUrl::External(blank))
+    let window = tauri::WebviewWindowBuilder::new(app, format!("signin-{id}-{n}"), WebviewUrl::External(blank))
         .window_features(features)
         .title("Sign in")
         .on_permission_request(crate::watchers::browser_layer(app.clone()))
@@ -1087,7 +1087,42 @@ fn sign_in_window(app: &AppHandle, id: u32, features: tauri::webview::NewWindowF
             let _ = window.set_title(&title);
         })
         .build()
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    close_when_emptied(window.clone());
+    Ok(window)
+}
+
+/// Closes a sign-in window once its page is gone. When the page calls `window.close()`, the engine layer destroys only the
+/// page's own child window (`wry`, `webview2/mod.rs`, the `WindowCloseRequested` handler) and the frame stays, blank
+/// (2026-12-10: a finished sign-in left a white "Sign In - Google Accounts" window behind the application). Looked at
+/// twice a second while the window exists; ends when the window is closed, by this or by the person.
+#[cfg(windows)]
+fn close_when_emptied(window: tauri::WebviewWindow) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindow, GW_CHILD};
+    std::thread::spawn(move || {
+        let mut seen = false;
+        let mut waited = 0u32;
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            let Ok(frame) = window.hwnd() else { return };
+            // SAFETY: `GetWindow` only reads the window tree; a handle that is no longer a window makes it fail.
+            let has_page = unsafe { GetWindow(HWND(frame.0), GW_CHILD) }.is_ok_and(|child| !child.is_invalid());
+            if has_page {
+                seen = true;
+            } else if seen {
+                eprintln!("tabs: a sign-in window lost its page; closed");
+                let _ = window.close();
+                return;
+            } else {
+                waited += 1;
+                if waited > 20 {
+                    return;
+                }
+            }
+        }
+    });
 }
 
 #[cfg(test)]
