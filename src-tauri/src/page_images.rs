@@ -156,7 +156,7 @@ fn host_tag(host: &str) -> Option<String> {
 }
 
 /// The tags every image of a run gets: the ones typed, the application word when a target was named, and the host's.
-fn all_tags(typed: &[String], app_word: &str, host: &str) -> Vec<String> {
+pub(crate) fn all_tags(typed: &[String], app_word: &str, host: &str) -> Vec<String> {
     let mut tags: Vec<String> = Vec::new();
     for tag in typed.iter().cloned().chain((!app_word.is_empty()).then(|| app_word.to_owned())).chain(host_tag(host)) {
         if !tags.contains(&tag) {
@@ -298,7 +298,7 @@ fn removal_sentence(base: &str, gone: usize, stuck: usize) -> String {
 
 /// The host a page reports, cleaned: lower case, only `[a-z0-9.:-]` (anything else becomes `-`), at most 100 characters, and
 /// `unknown-host` when nothing is left.
-fn clean_host(host: &str) -> String {
+pub(crate) fn clean_host(host: &str) -> String {
     let clean: String = host
         .to_lowercase()
         .chars()
@@ -476,7 +476,7 @@ struct Scan {
 }
 
 /// The `value` of a page's answer, or why there is none.
-fn answer_value(answer: &Value) -> Result<&Value, String> {
+pub(crate) fn answer_value(answer: &Value) -> Result<&Value, String> {
     if answer.get("error").is_some() {
         return Err("the page did not answer".to_owned());
     }
