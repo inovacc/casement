@@ -64,10 +64,19 @@ where
     Some((line, crate::shell::valued(args.iter(), REPLY_ARG)))
 }
 
+/// The refusal of a line that arrived with characters already lost (U+FFFD): the sender's shell wrote it in another
+/// encoding, and Lumi would act on a text its author did not write (BUGS B-text-reaches-a-page-with-its-accents-replaced).
+pub(crate) fn broken_refusal(line: &str) -> Option<String> {
+    let lost = intake::check(line, intake::Language::Unknown).replacement_chars;
+    (lost > 0).then(|| {
+        format!("the line holds {lost} broken characters (U+FFFD): it was not written in UTF-8 by its sender, and it was not delivered")
+    })
+}
+
 /// Hands `line` to Lumi's panel; with `reply`, the answer is written to that name when the panel gives it.
 pub(crate) fn deliver(app: &AppHandle, line: &str, reply: Option<&str>) -> Result<(), String> {
-    if line.trim().is_empty() || line.len() > LINE_MAX {
-        let refusal = size_refusal(line.len());
+    let refused = if line.trim().is_empty() || line.len() > LINE_MAX { Some(size_refusal(line.len())) } else { broken_refusal(line) };
+    if let Some(refusal) = refused {
         // A caller waiting for an answer file is told why there is none (BUGS B-agent-channel-drops-a-long-line-without-an-answer).
         if let Some(name) = reply.filter(|name| valid_name(name)) {
             if let Err(e) = write_reply(name, &format!("{refusal}.")) {
@@ -125,6 +134,13 @@ mod tests {
     fn a_refused_line_says_its_size_and_the_limit() {
         assert_eq!(size_refusal(5000), "the line must hold 1 to 4096 bytes (it held 5000)");
         assert!(size_refusal(0).contains("(it held 0)"));
+    }
+
+    #[test]
+    fn a_line_that_lost_characters_is_refused_with_their_count() {
+        assert!(broken_refusal("mensajer\u{FFFD}a de p\u{FFFD}gina").unwrap().contains("2 broken characters"));
+        assert_eq!(broken_refusal("/kb about día"), None);
+        assert_eq!(broken_refusal("/tab run https://a.test/?a=b"), None);
     }
 
     #[test]

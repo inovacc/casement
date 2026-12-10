@@ -25,3 +25,6 @@
 [submodule "shared/media"]
 	path = shared/media
 	url = https://github.com/inovacc-shared/media.git
+[submodule "shared/text"]
+	path = shared/text
+	url = https://github.com/inovacc-shared/text

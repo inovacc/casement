@@ -132,10 +132,29 @@ pub(crate) fn check_seed(text: &str) -> Result<String, String> {
     if n > SEED_MAX {
         return Err(format!("The seed holds {n} characters; the most is {SEED_MAX}; nothing was sent."));
     }
+    // A text that already lost characters is not sent as if its author had written it
+    // (BUGS B-text-reaches-a-page-with-its-accents-replaced). Nothing is altered here: `check` only reports.
+    let report = intake::check(seed, SEED_LANGUAGE);
+    if report.replacement_chars > 0 {
+        return Err(format!(
+            "The seed holds {} broken characters (U+FFFD): it reached Casement in another encoding; nothing was sent.",
+            report.replacement_chars
+        ));
+    }
+    if report.suspicious {
+        return Err(
+            "The seed looks damaged (letters replaced by ? or by pairs such as Ã©); nothing was sent. Give it as a file: /refine file <path>."
+                .into(),
+        );
+    }
     Ok(seed.to_owned())
 }
 
-/// The seed a file holds: UTF-8, at most [`FILE_MAX`] bytes. A refusal never quotes the file.
+/// The language a seed is expected in when its bytes are not UTF-8 and a code page has to be chosen: the owner's.
+const SEED_LANGUAGE: intake::Language = intake::Language::Spanish;
+
+/// The seed a file holds, at most [`FILE_MAX`] bytes: UTF-8 or UTF-16, else the legacy code page that reads as the expected
+/// language, with certain mojibake repaired (`intake`). A refusal never quotes the file.
 pub(crate) fn read_seed(path: &Path) -> Result<String, String> {
     let unreadable = || "The file could not be read; nothing was sent.".to_owned();
     let meta = std::fs::metadata(path).map_err(|_| unreadable())?;
@@ -146,8 +165,7 @@ pub(crate) fn read_seed(path: &Path) -> Result<String, String> {
         return Err(format!("The file holds {} bytes; the most is {FILE_MAX}; nothing was sent.", meta.len()));
     }
     let bytes = std::fs::read(path).map_err(|_| unreadable())?;
-    let text = String::from_utf8(bytes).map_err(|_| "The file is not UTF-8 text; nothing was sent.".to_owned())?;
-    check_seed(&text)
+    check_seed(&intake::from_bytes(&bytes, SEED_LANGUAGE).text)
 }
 
 /// `/refine`'s words: `[project=<name>] <text>`, `[project=<name>] file <path>` or `status`.
@@ -264,14 +282,19 @@ pub(crate) fn split_pieces(text: &str, max: usize) -> Vec<&str> {
     pieces
 }
 
-/// The length ChatGPT's box counts for `text`: its trimmed length in UTF-16 units, as the page's `length` reads it.
-pub(crate) fn box_len(text: &str) -> usize {
-    text.trim().encode_utf16().count()
+/// Whether JavaScript's `\s` matches `c` (the ECMAScript white space and line terminators).
+pub(crate) fn is_js_space(c: char) -> bool {
+    matches!(c, '\u{9}'..='\u{D}' | ' ' | '\u{A0}' | '\u{1680}' | '\u{2000}'..='\u{200A}' | '\u{2028}' | '\u{2029}' | '\u{202F}' | '\u{205F}' | '\u{3000}' | '\u{FEFF}')
 }
 
-/// Whether the box's trimmed length `got` is within 2% of the message's `expected`.
-pub(crate) fn within_tolerance(expected: usize, got: usize) -> bool {
-    expected.abs_diff(got).checked_mul(50).is_some_and(|d| d <= expected)
+/// What the page's `innerText.replace(/\s/g,'').length` reads for `text`: the UTF-16 units of the characters `\s` does not match.
+pub(crate) fn nonspace_len(text: &str) -> usize {
+    text.chars().filter(|c| !is_js_space(*c)).try_fold(0usize, |n, c| n.checked_add(c.len_utf16())).unwrap_or(usize::MAX)
+}
+
+/// Whether the box holds exactly what the message holds, spaces not counted.
+pub(crate) fn fill_ok(expected: usize, got: usize) -> bool {
+    expected == got
 }
 
 // ---- what a page says ------------------------------------------------------------------------------------------------------
@@ -294,7 +317,8 @@ pub(crate) fn slug(name: &str) -> String {
     mapped.split('-').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-")
 }
 
-/// The distinct projects of the sidebar's links, at most [`PROJECTS_MAX`]; one whose slug ends with `-<slug of name>` first.
+/// The distinct projects of the sidebar's links (by their whole `g-p-<hex>` key), up to 200; those whose slug ends with
+/// `-<slug of name>` first. Only [`to_visit`] of them are visited.
 pub(crate) fn project_ids(raw: &[String], name: &str) -> Vec<String> {
     let mut seen: Vec<String> = Vec::new();
     let mut ids: Vec<String> = Vec::new();
@@ -310,8 +334,23 @@ pub(crate) fn project_ids(raw: &[String], name: &str) -> Vec<String> {
         let suffix = format!("-{want}");
         ids.sort_by_key(|id| !id.ends_with(&suffix));
     }
-    ids.truncate(PROJECTS_MAX);
+    ids.truncate(200);
     ids
+}
+
+/// The projects visited: the first [`PROJECTS_MAX`].
+pub(crate) fn to_visit(ids: &[String]) -> &[String] {
+    &ids[..ids.len().min(PROJECTS_MAX)]
+}
+
+/// How many of the projects are named `name` by their slug (`...-<slug of name>`).
+pub(crate) fn same_name_count(ids: &[String], name: &str) -> usize {
+    let want = slug(name);
+    if want.is_empty() {
+        return 0;
+    }
+    let suffix = format!("-{want}");
+    ids.iter().filter(|id| id.ends_with(&suffix)).count()
 }
 
 /// Whether a page title is `ChatGPT - <name>`, the name compared without regard to case.
@@ -321,7 +360,9 @@ pub(crate) fn title_matches(title: &str, name: &str) -> bool {
 
 /// Whether `path` is the new-chat page of the project `id` names.
 pub(crate) fn path_is_project(path: &str, id: &str) -> bool {
-    project_key(id).is_some_and(|key| path.starts_with(&format!("/g/{key}")) && path.ends_with("/project"))
+    let Some(key) = project_key(id) else { return false };
+    let Some(after) = path.strip_prefix(&format!("/g/{key}")) else { return false };
+    (after.starts_with('/') || after.starts_with('-')) && path.ends_with("/project")
 }
 
 /// The path of a project's chat, `/g/g-p-…/c/<id>`, when `path` is one; bounded and plain.
@@ -352,8 +393,31 @@ fn box_held_sentence(chars: usize) -> String {
 
 fn mismatch_sentence(got: usize, expected: usize) -> String {
     format!(
-        "The message box holds {got} characters where about {expected} were expected; the text was left in the box and nothing was sent."
+        "The message box holds {got} characters where {expected} were expected (spaces not counted); the text was left in the box and nothing was sent."
     )
+}
+
+const BOX_CHANGED: &str = "The message box changed while it was being filled; nothing was sent.";
+
+fn partial_sentence(chars: usize) -> String {
+    format!("{chars} characters of the message were left in the project's message box; nothing was sent.")
+}
+
+fn ambiguous_sentence(n: usize, project: &str) -> String {
+    format!("{n} projects in ChatGPT's sidebar are named {project}; nothing was sent.")
+}
+
+fn unchecked_sentence(project: &str, unchecked: usize) -> String {
+    format!("The project {project} could not be checked: ChatGPT did not finish loading {unchecked} of its project pages.")
+}
+
+/// What a search that matched no project ends with: the note and the sentence. Unchecked pages are not "not found".
+pub(crate) fn no_match(project: &str, unchecked: usize) -> (&'static str, String) {
+    if unchecked > 0 {
+        ("project-unchecked", unchecked_sentence(project, unchecked))
+    } else {
+        ("project-not-found", not_found_sentence(project))
+    }
 }
 
 // ---- the run's row ---------------------------------------------------------------------------------------------------------
@@ -528,8 +592,8 @@ fn chatgpt_page(app: &AppHandle) -> Result<Webview, Fail> {
 const IDS_JS: &str = r#"({ids:(()=>{const out=[];for(const a of document.querySelectorAll('a[href*="/g/g-p-"]')){const m=/\/g\/(g-p-[A-Za-z0-9-]+)/.exec(a.getAttribute('href')||'');if(m)out.push(m[1]);if(out.length>=200)break}return out})()})"#;
 /// The page's path, whether the message box is there and its title.
 const POLL_JS: &str = r#"({p:location.pathname,e:!!document.querySelector('form .ProseMirror[contenteditable="true"]'),t:String(document.title||'').slice(0,300)})"#;
-/// The characters the message box holds, or -1 with no box; and the page's path.
-const BOX_JS: &str = r#"({n:(()=>{const e=document.querySelector('form .ProseMirror[contenteditable="true"]');return e?e.innerText.trim().length:-1})(),p:location.pathname})"#;
+/// The characters the message box holds, spaces (`\s`) not counted, or -1 with no box; and the page's path.
+const BOX_JS: &str = r#"({n:(()=>{const e=document.querySelector('form .ProseMirror[contenteditable="true"]');return e?e.innerText.replace(/\s/g,'').length:-1})(),p:location.pathname})"#;
 /// Presses "Send" in the form when it is there and enabled.
 const SEND_JS: &str = r#"({r:(()=>{const b=[...document.querySelectorAll('form button')].find(b=>b.getAttribute('aria-label')==='Send'&&!b.disabled);if(!b)return 'no send button';b.click();return 'sent'})()})"#;
 
@@ -548,21 +612,21 @@ fn sidebar_ids(page: &Webview, name: &str) -> Vec<String> {
     Vec::new()
 }
 
-/// Goes to the new-chat page of project `id`; answers its title once the page and its box are there, None past [`READY`].
+/// Goes to the new-chat page of project `id`; answers its title (`ChatGPT - <name>`) once the page, its box and a title the
+/// page itself set after the move are there; None past [`READY`], when the page was not checked. The old title is blanked
+/// before leaving, so a title left by the previous page is never read as this one's.
 fn goto_project(page: &Webview, id: &str) -> Option<String> {
     let id_js = serde_json::to_string(id).ok()?;
     // The page leaves while the script runs, so its answer may never come: it is not read.
-    let _ = eval(page, &format!("({{r:(()=>{{location.assign('/g/'+{id_js}+'/project');return 'go'}})()}})"));
+    let _ = eval(page, &format!("({{r:(()=>{{document.title='';location.assign('/g/'+{id_js}+'/project');return 'go'}})()}})"));
     std::thread::sleep(Duration::from_secs(2));
     let until = Instant::now() + READY;
-    let mut shown: Option<Instant> = None;
     loop {
         if let Ok(v) = eval(page, POLL_JS) {
             let path = v["p"].as_str().unwrap_or_default();
             if v["e"] == Value::Bool(true) && path_is_project(path, id) {
                 let title = clean_text(v["t"].as_str().unwrap_or_default(), 200);
-                let since = *shown.get_or_insert_with(Instant::now);
-                if title.starts_with(TITLE_PREFIX) || since.elapsed() > Duration::from_secs(5) {
+                if title.starts_with(TITLE_PREFIX) {
                     return Some(title);
                 }
             }
@@ -577,12 +641,21 @@ fn goto_project(page: &Webview, id: &str) -> Option<String> {
 /// Opens the new-chat page of the project called `name`: each project of the sidebar's links, at most [`PROJECTS_MAX`], is
 /// visited until a page's title is `ChatGPT - <name>`.
 fn open_project(page: &Webview, name: &str) -> Result<(), Fail> {
-    for id in sidebar_ids(page, name) {
-        if goto_project(page, &id).is_some_and(|title| title_matches(&title, name)) {
-            return Ok(());
+    let ids = sidebar_ids(page, name);
+    let same = same_name_count(&ids, name);
+    if same > 1 {
+        return Err(fail("project-ambiguous", ambiguous_sentence(same, name)));
+    }
+    let mut unchecked = 0usize;
+    for id in to_visit(&ids) {
+        match goto_project(page, id) {
+            Some(title) if title_matches(&title, name) => return Ok(()),
+            Some(_) => {}
+            None => unchecked = unchecked.saturating_add(1),
         }
     }
-    Err(fail("project-not-found", not_found_sentence(name)))
+    let (note, sentence) = no_match(name, unchecked);
+    Err(fail(note, sentence))
 }
 
 /// The characters the message box holds now, and the page's path.
@@ -593,30 +666,43 @@ fn read_box(page: &Webview) -> Result<(usize, String), Fail> {
     Ok((n, v["p"].as_str().unwrap_or_default().to_owned()))
 }
 
-/// Puts one piece in the box, replacing what is there or appended; answers the box's trimmed length after it.
-fn put_piece(page: &Webview, piece: &str, append: bool) -> Result<usize, Fail> {
-    let text_js = serde_json::to_string(piece).map_err(|e| fail("fill", e.to_string()))?;
-    let script = format!("(()=>{{const ed=document.querySelector('form .ProseMirror[contenteditable=\"true\"]');if(!ed)return {{r:'no editor',n:-1}};ed.focus();const g=document.createRange();g.selectNodeContents(ed);if({append})g.collapse(false);const s=window.getSelection();s.removeAllRanges();s.addRange(g);const ok=document.execCommand('insertText',false,{text_js});return {{r:ok?'put':'refused',n:ed.innerText.trim().length}}}})()");
-    let v = eval(page, &script).map_err(|e| fail("fill", format!("ChatGPT's message box did not answer ({e}); nothing was sent.")))?;
-    if v["r"] != "put" {
-        return Err(fail(
-            "fill",
-            format!(
-                "ChatGPT's message box did not take the text ({}); nothing was sent.",
-                clean_text(v["r"].as_str().unwrap_or("no answer"), 40)
-            ),
-        ));
+/// The sentence of a piece that failed: when earlier pieces are in the box (`put` non-space characters), it says so.
+pub(crate) fn fill_failure_sentence(put: usize, own: &str) -> String {
+    if put > 0 {
+        partial_sentence(put)
+    } else {
+        own.to_owned()
     }
-    usize::try_from(v["n"].as_i64().unwrap_or(-1)).map_err(|_| fail("fill", "ChatGPT's message box could not be read; nothing was sent."))
 }
 
-/// Presses "Send", waiting up to ten seconds for the button to be enabled.
+/// Appends one piece at the end of the box (never selecting what is there); answers the box's non-space count after it.
+/// `put` is what this run has put so far, for the sentence of a failure.
+fn put_piece(page: &Webview, piece: &str, put: usize) -> Result<usize, Fail> {
+    let text_js = serde_json::to_string(piece).map_err(|e| fail("fill", e.to_string()))?;
+    let script = format!("(()=>{{const ed=document.querySelector('form .ProseMirror[contenteditable=\"true\"]');if(!ed)return {{r:'no editor',n:-1}};ed.focus();const g=document.createRange();g.selectNodeContents(ed);g.collapse(false);const s=window.getSelection();s.removeAllRanges();s.addRange(g);const ok=document.execCommand('insertText',false,{text_js});return {{r:ok?'put':'refused',n:ed.innerText.replace(/\\s/g,'').length}}}})()");
+    let v = eval(page, &script)
+        .map_err(|e| fail("fill", fill_failure_sentence(put, &format!("ChatGPT's message box did not answer ({e}); nothing was sent."))))?;
+    if v["r"] != "put" {
+        let own = format!(
+            "ChatGPT's message box did not take the text ({}); nothing was sent.",
+            clean_text(v["r"].as_str().unwrap_or("no answer"), 40)
+        );
+        return Err(fail("fill", fill_failure_sentence(put, &own)));
+    }
+    let own = "ChatGPT's message box could not be read; nothing was sent.";
+    usize::try_from(v["n"].as_i64().unwrap_or(-1)).map_err(|_| fail("fill", fill_failure_sentence(put, own)))
+}
+
+/// Presses "Send" at most once, waiting up to ten seconds for the button to be enabled. When the evaluation that may have
+/// clicked fails or its answer is lost, it does not click again: the confirmation decides.
 fn press_send(page: &Webview) -> Result<(), Fail> {
     std::thread::sleep(Duration::from_millis(800));
     let until = Instant::now() + Duration::from_secs(10);
     loop {
-        if eval(page, SEND_JS).is_ok_and(|v| v["r"] == "sent") {
-            return Ok(());
+        match eval(page, SEND_JS) {
+            Ok(v) if v["r"] == "sent" => return Ok(()),
+            Ok(_) => {}
+            Err(_) => return Ok(()),
         }
         if Instant::now() > until {
             return Err(fail("send", "ChatGPT's send button could not be pressed; the text was left in the box."));
@@ -651,13 +737,20 @@ fn run(app: &AppHandle, tag: &str, project: &str, message: &str) -> Result<Strin
         return Err(fail("box-not-empty", box_held_sentence(held)));
     }
     let before = answers(&page).map_err(|e| fail("box-read", format!("ChatGPT's page could not be read ({e}); nothing was sent.")))?;
-    let mut in_box = 0;
-    for (i, piece) in split_pieces(message, PIECE_MAX).into_iter().enumerate() {
-        in_box = put_piece(&page, piece, i > 0)?;
+    // Every piece is appended at the end; before each one the box must hold exactly what this run has put (nothing before the
+    // first), so a draft typed meanwhile is never overwritten and never sent along.
+    let (mut put, mut in_box) = (0usize, 0usize);
+    for piece in split_pieces(message, PIECE_MAX) {
+        let (now, _) = read_box(&page)?;
+        if now != put {
+            return Err(fail("box-changed", BOX_CHANGED));
+        }
+        in_box = put_piece(&page, piece, put)?;
+        put = put.saturating_add(nonspace_len(piece));
         std::thread::sleep(Duration::from_millis(300));
     }
-    let expected = box_len(message);
-    if !within_tolerance(expected, in_box) {
+    let expected = nonspace_len(message);
+    if !fill_ok(expected, in_box) {
         return Err(fail("fill-mismatch", mismatch_sentence(in_box, expected)));
     }
     press_send(&page)?;
@@ -879,7 +972,16 @@ mod tests {
         assert!(e.contains("200010 bytes") && !e.contains("SECRETWORD"));
         let bad = dir.join("bad.md");
         std::fs::write(&bad, [0xff, 0xfe, 0x41]).unwrap();
-        assert!(read_seed(&bad).unwrap_err().contains("UTF-8"));
+        // A UTF-16 mark followed by half a character: the lost character is counted, not sent.
+        assert!(read_seed(&bad).unwrap_err().contains("1 broken characters"));
+        // A console wrote "mensajería" in code page IBM437 (byte A1 for the accented letter): read as the word.
+        let oem = dir.join("oem.md");
+        std::fs::write(&oem, [0x6D, 0x65, 0x6E, 0x73, 0x61, 0x6A, 0x65, 0x72, 0xA1, 0x61]).unwrap();
+        assert_eq!(read_seed(&oem).unwrap(), "mensajería");
+        // A text that already lost its letters, or shows them as "?", is refused whichever way it arrives.
+        assert!(check_seed("mensajer\u{FFFD}a").unwrap_err().contains("1 broken characters"));
+        assert!(check_seed("todav?a no").unwrap_err().contains("looks damaged"));
+        assert_eq!(check_seed("¿Qué hace? Así: día.").unwrap(), "¿Qué hace? Así: día.");
         assert!(read_seed(&dir.join("missing.md")).unwrap_err().contains("could not be read"));
         assert!(read_seed(&dir).is_err());
         assert_eq!(seed_of("seed.md", &dir), Seed::File(dir.join("seed.md")));
@@ -888,16 +990,57 @@ mod tests {
     }
 
     #[test]
-    fn the_box_must_hold_the_message_within_two_percent() {
-        assert!(within_tolerance(1_000, 1_000));
-        assert!(within_tolerance(1_000, 980), "exactly 2% short");
-        assert!(!within_tolerance(1_000, 979), "one past");
-        assert!(within_tolerance(1_000, 1_020), "exactly 2% over");
-        assert!(!within_tolerance(1_000, 1_021));
-        assert!(!within_tolerance(0, 1));
-        assert!(within_tolerance(0, 0));
-        assert!(!within_tolerance(usize::MAX, 0), "no overflow on a huge count");
-        assert_eq!(box_len("  😀a \n"), 3);
+    fn the_mismatch_sentence_names_both_counts_and_that_spaces_are_not_counted() {
+        assert_eq!(
+            mismatch_sentence(9, 10),
+            "The message box holds 9 characters where 10 were expected (spaces not counted); the text was left in the box and nothing was sent."
+        );
+    }
+
+    #[test]
+    fn the_count_ignores_what_javascripts_s_matches_and_counts_astral_characters_as_two() {
+        assert_eq!(nonspace_len("😀"), 2);
+        assert_eq!(nonspace_len("ab c\n😀 d"), 6);
+        assert_eq!(nonspace_len("\n\n\r\n"), 0, "a text of only line breaks");
+        assert_eq!(nonspace_len(" \u{a0}\u{3000}\u{feff}\u{2028}\u{2029}\u{202f}\u{205f}\u{1680}\u{2003}\t\u{b}\u{c}"), 0);
+        assert!(!is_js_space('\u{8}') && !is_js_space('\u{e}') && !is_js_space('\u{200b}') && !is_js_space('a'));
+        let expected = nonspace_len("hola mundo");
+        assert!(fill_ok(expected, 9));
+        assert!(!fill_ok(expected, 8), "one short");
+        assert!(!fill_ok(expected, 10), "one long");
+        assert!(fill_ok(0, 0) && !fill_ok(0, 1));
+    }
+
+    #[test]
+    fn a_failed_piece_says_how_much_of_the_message_was_left_in_the_box() {
+        assert_eq!(fill_failure_sentence(0, "own."), "own.");
+        assert_eq!(
+            fill_failure_sentence(3_000, "own."),
+            "3000 characters of the message were left in the project's message box; nothing was sent."
+        );
+        assert_eq!(BOX_CHANGED, "The message box changed while it was being filled; nothing was sent.");
+    }
+
+    #[test]
+    fn a_search_with_no_match_is_unchecked_when_a_page_never_finished_loading() {
+        assert_eq!(no_match("Casement", 0), ("project-not-found", "No project named Casement was found in ChatGPT's sidebar.".to_owned()));
+        assert_eq!(
+            no_match("Casement", 2),
+            (
+                "project-unchecked",
+                "The project Casement could not be checked: ChatGPT did not finish loading 2 of its project pages.".to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn two_projects_with_the_same_name_are_counted_before_any_is_visited() {
+        let ids = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<String>>();
+        assert_eq!(same_name_count(&ids(&[]), "Casement"), 0);
+        assert_eq!(same_name_count(&ids(&["g-p-a1-casement", "g-p-b2-other"]), "Casement"), 1);
+        assert_eq!(same_name_count(&ids(&["g-p-a1-casement", "g-p-b2-casement", "g-p-c3"]), "Casement"), 2);
+        assert_eq!(same_name_count(&ids(&["g-p-a1-casement"]), "!!"), 0, "a name with no slug matches nothing");
+        assert_eq!(ambiguous_sentence(2, "Casement"), "2 projects in ChatGPT's sidebar are named Casement; nothing was sent.");
     }
 
     #[test]
@@ -908,7 +1051,10 @@ mod tests {
             .collect();
         assert_eq!(project_ids(&raw, "Casement"), ["g-p-bbb222-casement", "g-p-aaa111-other", "g-p-ccc333"]);
         let many: Vec<String> = (0..30).map(|n| format!("g-p-{n:04x}")).collect();
-        assert_eq!(project_ids(&many, "x").len(), PROJECTS_MAX);
+        let all = project_ids(&many, "x");
+        assert_eq!((all.len(), to_visit(&all).len(), to_visit(&all[..3]).len()), (30, PROJECTS_MAX, 3));
+        let near: Vec<String> = ["g-p-abc", "g-p-abc2-x"].iter().map(|s| (*s).to_owned()).collect();
+        assert_eq!(project_ids(&near, "y").len(), 2, "a key is the whole g-p-<hex>, not a prefix of it");
         assert_eq!(slug("My  Big_Project!"), "my-big-project");
     }
 
@@ -930,6 +1076,9 @@ mod tests {
         assert!(path_is_project("/g/g-p-abc123/project", "g-p-abc123-casement"));
         assert!(!path_is_project("/g/g-p-abc123-casement/c/xyz", "g-p-abc123"));
         assert!(!path_is_project("/g/g-p-other/project", "g-p-abc123"));
+        assert!(!path_is_project("/g/g-p-abc2/project", "g-p-abc"), "another project whose key starts with this one's");
+        assert!(path_is_project("/g/g-p-abc/project", "g-p-abc"));
+        assert!(path_is_project("/g/g-p-abc-casement/project", "g-p-abc"));
         assert_eq!(chat_path("/g/g-p-abc123-casement/c/6789-ab_c"), Some("/g/g-p-abc123-casement/c/6789-ab_c".to_owned()));
         for bad in [
             "",

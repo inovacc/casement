@@ -63,6 +63,9 @@ base64 = "0.22"
 chrono = "0.4"
 async-trait = "0.1"
 peers = { path = "../shared/peers" }
+# Text as it arrives (a file, a line from another process) decoded, cleaned and checked for broken characters before the
+# application acts on it. Submodule `shared/text`, crate `intake`.
+intake = { path = "../shared/text/intake" }
 tokio = { version = "1", features = ["sync", "time"] }
 ulid = "1"
 # The configuration file of the supervisor (`supervisor/config.rs`); already in the lock file (Tauri reads its own configuration with it).
