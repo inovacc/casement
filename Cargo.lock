@@ -886,6 +886,7 @@ dependencies = [
  "companion",
  "dpapi",
  "fastembed",
+ "flate2",
  "google",
  "ipc",
  "jobs-contract",

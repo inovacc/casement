@@ -97,7 +97,335 @@ pub const MIGRATIONS: &[&str] = &[
     CREATE INDEX message_attachment_hash ON message_attachment(hash);
     CREATE INDEX IF NOT EXISTS gmail_archive_message_row ON gmail_archive_message(archive_row);
 ",
+    // Migration 6 (user_version 6): the source of every message an import met, kept once by content hash in a file the
+    // shell wrote; the link from a kept message's row to its source; and the account of each import.
+    "
+    CREATE TABLE message_source(
+        hash         TEXT PRIMARY KEY,
+        bytes        INTEGER NOT NULL,
+        stored_bytes INTEGER NOT NULL,
+        separator_at INTEGER,
+        outcome      TEXT NOT NULL,
+        label        TEXT,
+        message_id   TEXT
+    );
+    CREATE INDEX message_source_message_id ON message_source(message_id);
+    CREATE TABLE message_source_link(
+        message_row INTEGER PRIMARY KEY REFERENCES message(row),
+        hash        TEXT NOT NULL REFERENCES message_source(hash)
+    );
+    CREATE INDEX message_source_link_hash ON message_source_link(hash);
+    CREATE TABLE mail_import_run(
+        run             INTEGER PRIMARY KEY,
+        at              INTEGER NOT NULL,
+        file            TEXT NOT NULL,
+        file_bytes      INTEGER NOT NULL,
+        read_bytes      INTEGER NOT NULL,
+        messages        INTEGER NOT NULL,
+        bytes           INTEGER NOT NULL,
+        sources_new     INTEGER NOT NULL,
+        sources_present INTEGER NOT NULL,
+        stored_bytes    INTEGER NOT NULL
+    );
+    CREATE TABLE mail_import_outcome(
+        run     INTEGER NOT NULL REFERENCES mail_import_run(run),
+        outcome TEXT NOT NULL,
+        label   TEXT NOT NULL,
+        count   INTEGER NOT NULL,
+        bytes   INTEGER NOT NULL,
+        PRIMARY KEY (run, outcome, label)
+    );
+",
+    // Migration 7 (user_version 7): a message row may link to several sources (two messages of a file can share a
+    // Message-ID and differ in their bytes), and an import's account says how many files it repaired and how many kept
+    // messages' sources it could not link.
+    "
+    CREATE TABLE message_source_link_new(
+        message_row INTEGER NOT NULL REFERENCES message(row),
+        hash        TEXT NOT NULL REFERENCES message_source(hash),
+        PRIMARY KEY (message_row, hash)
+    );
+    INSERT INTO message_source_link_new(message_row, hash) SELECT message_row, hash FROM message_source_link;
+    DROP TABLE message_source_link;
+    ALTER TABLE message_source_link_new RENAME TO message_source_link;
+    CREATE INDEX message_source_link_hash ON message_source_link(hash);
+    ALTER TABLE mail_import_run ADD COLUMN sources_repaired INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE mail_import_run ADD COLUMN sources_unlinked INTEGER NOT NULL DEFAULT 0;
+",
 ];
+
+fn sql_int(value: u64) -> i64 {
+    i64::try_from(value).unwrap_or(i64::MAX)
+}
+
+/// One message source as the store keeps it: the bytes live in a gzip file the shell wrote, named by `hash` (lower-case
+/// hex SHA-256 of the uncompressed bytes); the store never touches the file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceRow {
+    pub hash: String,
+    /// Bytes of the source as the mbox reader gave it.
+    pub bytes: u64,
+    /// Bytes of the file that holds it.
+    pub stored_bytes: u64,
+    /// The date of the message's separator line, UNIX seconds; `None` when it had none.
+    pub separator_at: Option<i64>,
+    /// `kept`, `skipped`, `outside` or `unreadable`.
+    pub outcome: String,
+    /// The label a skipped message was dropped for.
+    pub label: Option<String>,
+    pub message_id: Option<String>,
+}
+
+/// Writes the sources not recorded yet, inside the caller's write transaction. A source never depends on a message row: it
+/// is recorded whatever became of its message, and linked to a row by [`link_sources`] as a separate, optional step. A
+/// hash already there is left as it is (`INSERT OR IGNORE`), so a second import of the same file adds nothing. The count is
+/// of the source rows written.
+///
+/// # Errors
+/// The database refused.
+pub fn put_sources(conn: &Connection, rows: &[SourceRow]) -> Result<u64, rusqlite::Error> {
+    let mut insert = conn.prepare_cached(
+        "INSERT OR IGNORE INTO message_source(hash, bytes, stored_bytes, separator_at, outcome, label, message_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+    )?;
+    let mut written = 0u64;
+    for r in rows {
+        written +=
+            insert.execute(params![r.hash, sql_int(r.bytes), sql_int(r.stored_bytes), r.separator_at, r.outcome, r.label, r.message_id])?
+                as u64;
+    }
+    Ok(written)
+}
+
+/// Links each `(message_id, hash)` to the row of the message with that `Message-ID`, inside the caller's write
+/// transaction; one message row may link to several hashes. A pair whose message the store does not hold is left unlinked
+/// (its source keeps its row). The count is of the pairs that are linked afterwards, whether this call or an earlier one
+/// linked them, so `pairs.len()` minus it is what stayed unlinked.
+///
+/// # Errors
+/// The database refused.
+pub fn link_sources(conn: &Connection, pairs: &[(String, String)]) -> Result<u64, rusqlite::Error> {
+    let mut link = conn
+        .prepare_cached("INSERT OR IGNORE INTO message_source_link(message_row, hash) SELECT row, ?2 FROM message WHERE message_id = ?1")?;
+    let mut present = conn.prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM message m JOIN message_source_link l ON l.message_row = m.row
+                       WHERE m.message_id = ?1 AND l.hash = ?2)",
+    )?;
+    let mut linked = 0u64;
+    for (id, hash) in pairs {
+        link.execute(params![id, hash])?;
+        if present.query_row(params![id, hash], |r| r.get::<_, i64>(0))? != 0 {
+            linked += 1;
+        }
+    }
+    Ok(linked)
+}
+
+/// A recorded source as a check reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceCheck {
+    pub hash: String,
+    /// Bytes the file should decompress to.
+    pub bytes: u64,
+}
+
+/// The recorded sources whose hash is above `after` (`""` for the first page), in hash order, at most `limit`.
+///
+/// # Errors
+/// The database refused.
+pub fn sources_after(conn: &Connection, after: &str, limit: u32) -> Result<Vec<SourceCheck>, rusqlite::Error> {
+    let mut statement = conn.prepare_cached("SELECT hash, bytes FROM message_source WHERE hash > ?1 ORDER BY hash LIMIT ?2")?;
+    let rows = statement
+        .query_map(params![after, i64::from(limit)], |r| Ok(SourceCheck { hash: r.get(0)?, bytes: r.get::<_, i64>(1)?.max(0) as u64 }))?;
+    rows.collect()
+}
+
+/// The hashes of the recorded sources that start with `prefix`, two lower-case hex digits (the folder a source file is in).
+/// Empty for anything else. A range on the primary key, not a scan: the hex digits sort below `g`.
+///
+/// # Errors
+/// The database refused.
+pub fn hashes_with_prefix(conn: &Connection, prefix: &str) -> Result<Vec<String>, rusqlite::Error> {
+    if prefix.len() != 2 || !prefix.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        return Ok(Vec::new());
+    }
+    let mut statement = conn.prepare_cached("SELECT hash FROM message_source WHERE hash >= ?1 AND hash < ?2 ORDER BY hash")?;
+    let rows = statement.query_map(params![prefix, format!("{prefix}g")], |r| r.get::<_, String>(0))?;
+    rows.collect()
+}
+
+/// One source a lookup found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceFound {
+    pub hash: String,
+    pub bytes: u64,
+    pub stored_bytes: u64,
+    pub separator_at: Option<i64>,
+    pub outcome: String,
+    pub label: Option<String>,
+    pub message_id: Option<String>,
+    /// The kept message's row, when one is linked to this source.
+    pub row: Option<i64>,
+}
+
+fn found_of(r: &rusqlite::Row<'_>) -> Result<SourceFound, rusqlite::Error> {
+    Ok(SourceFound {
+        hash: r.get(0)?,
+        bytes: r.get::<_, i64>(1)?.max(0) as u64,
+        stored_bytes: r.get::<_, i64>(2)?.max(0) as u64,
+        separator_at: r.get(3)?,
+        outcome: r.get(4)?,
+        label: r.get(5)?,
+        message_id: r.get(6)?,
+        row: r.get(7)?,
+    })
+}
+
+/// The source named by a kept message's `Message-ID` (brackets allowed), by a source's own `Message-ID` (a message that was
+/// not kept), by a kept message's row, or by the start of a hash (six or more hex digits), tried in that order. At most ten
+/// are returned (a message id shared by several sources, or the start of a hash several share, names more than one). Empty
+/// when nothing matches.
+///
+/// # Errors
+/// The database refused.
+pub fn source_of(conn: &Connection, key: &str) -> Result<Vec<SourceFound>, rusqlite::Error> {
+    let key = key.trim().trim_start_matches('<').trim_end_matches('>');
+    if key.is_empty() {
+        return Ok(Vec::new());
+    }
+    let by_message = "SELECT s.hash, s.bytes, s.stored_bytes, s.separator_at, s.outcome, s.label, m.message_id, m.row
+         FROM message m JOIN message_source_link l ON l.message_row = m.row JOIN message_source s ON s.hash = l.hash";
+    let by_source = "SELECT s.hash, s.bytes, s.stored_bytes, s.separator_at, s.outcome, s.label, s.message_id,
+             (SELECT MIN(message_row) FROM message_source_link WHERE hash = s.hash)
+         FROM message_source s";
+    use rusqlite::types::Value;
+    let text = || Value::Text(key.to_owned());
+    let mut attempts: Vec<(String, Value)> = vec![
+        (format!("{by_message} WHERE m.message_id = ?1 ORDER BY s.hash LIMIT 10"), text()),
+        (format!("{by_source} WHERE s.message_id = ?1 ORDER BY s.hash LIMIT 10"), text()),
+    ];
+    if let Ok(row) = key.parse::<i64>() {
+        // The row is an integer: the text `'12'` would not equal it.
+        attempts.push((format!("{by_message} WHERE m.row = ?1 ORDER BY s.hash LIMIT 10"), Value::Integer(row)));
+    }
+    if key.len() >= 6 && key.chars().all(|c| c.is_ascii_hexdigit()) {
+        attempts.push((
+            format!("{by_source} WHERE s.hash LIKE ?1 ORDER BY s.hash LIMIT 10"),
+            Value::Text(format!("{}%", key.to_ascii_lowercase())),
+        ));
+    }
+    for (sql, value) in attempts {
+        let mut statement = conn.prepare(&sql)?;
+        let found = statement.query_map(params![value], found_of)?.collect::<Result<Vec<_>, _>>()?;
+        if !found.is_empty() {
+            return Ok(found);
+        }
+    }
+    Ok(Vec::new())
+}
+
+/// What one import counted for one outcome (and, for `skipped`, one label; `""` otherwise).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutcomeTally {
+    pub outcome: String,
+    pub label: String,
+    pub count: u64,
+    pub bytes: u64,
+}
+
+/// What the store holds of message sources.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SourceTotals {
+    pub sources: u64,
+    /// Bytes of the sources, uncompressed.
+    pub bytes: u64,
+    /// Bytes of the files that hold them.
+    pub stored_bytes: u64,
+    /// Kept messages linked to a source.
+    pub linked: u64,
+    /// Per outcome (and label) of the distinct sources.
+    pub by_outcome: Vec<OutcomeTally>,
+}
+
+/// The totals of the sources kept.
+///
+/// # Errors
+/// The database refused (a sum past 2^63 is refused by SQLite as an integer overflow).
+pub fn source_totals(conn: &Connection) -> Result<SourceTotals, rusqlite::Error> {
+    let n = |v: i64| v.max(0) as u64;
+    let (sources, bytes, stored_bytes) =
+        conn.query_row("SELECT COUNT(*), COALESCE(SUM(bytes), 0), COALESCE(SUM(stored_bytes), 0) FROM message_source", [], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
+        })?;
+    let linked = conn.query_row("SELECT COUNT(*) FROM message_source_link", [], |r| r.get::<_, i64>(0))?;
+    let mut statement = conn.prepare(
+        "SELECT outcome, COALESCE(label, ''), COUNT(*), COALESCE(SUM(bytes), 0) FROM message_source GROUP BY outcome, label ORDER BY outcome, label",
+    )?;
+    let by_outcome = statement
+        .query_map([], |r| {
+            Ok(OutcomeTally { outcome: r.get(0)?, label: r.get(1)?, count: n(r.get::<_, i64>(2)?), bytes: n(r.get::<_, i64>(3)?) })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(SourceTotals { sources: n(sources), bytes: n(bytes), stored_bytes: n(stored_bytes), linked: n(linked), by_outcome })
+}
+
+/// The account of one import of a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunRow {
+    /// When the import started, UNIX seconds.
+    pub at: i64,
+    /// The file's name.
+    pub file: String,
+    /// The file's size on disk when the import started.
+    pub file_bytes: u64,
+    /// Bytes of the file the read consumed.
+    pub read_bytes: u64,
+    pub messages: u64,
+    /// Bytes of source the reader handed over.
+    pub bytes: u64,
+    /// Source files written by this import.
+    pub sources_new: u64,
+    /// Sources whose file was already there.
+    pub sources_present: u64,
+    /// Bytes of the files written by this import.
+    pub stored_bytes: u64,
+    /// Files that existed with the wrong content and were written again.
+    pub sources_repaired: u64,
+    /// Kept messages whose source is recorded but not linked to a message row.
+    pub sources_unlinked: u64,
+}
+
+/// Records one import's account and its per-outcome tallies, inside the caller's write transaction. The run's number.
+///
+/// # Errors
+/// The database refused.
+pub fn put_run(conn: &Connection, run: &RunRow, tallies: &[OutcomeTally]) -> Result<i64, rusqlite::Error> {
+    conn.execute(
+        "INSERT INTO mail_import_run(at, file, file_bytes, read_bytes, messages, bytes, sources_new, sources_present, stored_bytes,
+                                     sources_repaired, sources_unlinked)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        params![
+            run.at,
+            run.file,
+            sql_int(run.file_bytes),
+            sql_int(run.read_bytes),
+            sql_int(run.messages),
+            sql_int(run.bytes),
+            sql_int(run.sources_new),
+            sql_int(run.sources_present),
+            sql_int(run.stored_bytes),
+            sql_int(run.sources_repaired),
+            sql_int(run.sources_unlinked)
+        ],
+    )?;
+    let id = conn.last_insert_rowid();
+    let mut insert =
+        conn.prepare_cached("INSERT INTO mail_import_outcome(run, outcome, label, count, bytes) VALUES (?1, ?2, ?3, ?4, ?5)")?;
+    for t in tallies {
+        insert.execute(params![id, t.outcome, t.label, sql_int(t.count), sql_int(t.bytes)])?;
+    }
+    Ok(id)
+}
 
 /// One attachment of a message as the store keeps it: its content lives in a file the shell wrote, named by `hash`
 /// (lower-case hex SHA-256 of the bytes); the store never touches the file.
@@ -765,7 +1093,9 @@ mod tests {
     #[test]
     fn the_attachment_migration_applies_over_a_database_at_the_previous_version_with_rows_in_it() {
         let conn = Connection::open_in_memory().unwrap();
-        let (last, before) = MIGRATIONS.split_last().unwrap();
+        // The attachment migration is the fifth; later ones have their own tests.
+        let (before, from) = MIGRATIONS.split_at(4);
+        let last = &from[0];
         for batch in before {
             conn.execute_batch(batch).unwrap();
         }
@@ -781,6 +1111,159 @@ mod tests {
         assert_eq!(index, 1, "the archive_row lookup has its index");
         assert_eq!(attachment_totals(&conn).unwrap(), AttachmentTotals::default());
         assert_eq!(put_attachments(&conn, "old@x", &[file("late.pdf", "aa", 5)]).unwrap(), 1, "a message kept before gets its attachments");
+    }
+
+    fn source(hash: &str, outcome: &str, label: Option<&str>, id: Option<&str>, bytes: u64) -> SourceRow {
+        SourceRow {
+            hash: hash.into(),
+            bytes,
+            stored_bytes: bytes / 2,
+            separator_at: Some(10),
+            outcome: outcome.into(),
+            label: label.map(Into::into),
+            message_id: id.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn the_source_migration_applies_over_a_database_at_the_previous_version_with_rows_in_it() {
+        let conn = Connection::open_in_memory().unwrap();
+        assert_eq!(MIGRATIONS.len(), 7, "the source migrations are the sixth and the seventh: user_version 7");
+        let (before, last) = MIGRATIONS.split_at(5);
+        for batch in before {
+            conn.execute_batch(batch).unwrap();
+        }
+        put(&conn, &[message("old@x", 10, "a@example.com", "kept before", "text")]).unwrap();
+        put_attachments(&conn, "old@x", &[file("a.pdf", "aa11", 5)]).unwrap();
+        conn.execute_batch(last[0]).unwrap();
+        assert_eq!(counts(&conn).unwrap(), (1, Some((10, 10))));
+        assert_eq!(attachment_totals(&conn).unwrap().rows, 1);
+        assert_eq!(source_totals(&conn).unwrap(), SourceTotals::default());
+        assert!(source_of(&conn, "old@x").unwrap().is_empty(), "a message kept before has no source yet");
+    }
+
+    #[test]
+    fn the_link_migration_keeps_the_links_and_lets_a_message_row_link_to_several_sources() {
+        let conn = Connection::open_in_memory().unwrap();
+        for batch in &MIGRATIONS[..6] {
+            conn.execute_batch(batch).unwrap();
+        }
+        put(&conn, &[message("a@x", 10, "a@example.com", "one", "")]).unwrap();
+        put_sources(&conn, &[source("aaaaaa11", "kept", None, Some("a@x"), 5)]).unwrap();
+        conn.execute("INSERT INTO message_source_link(message_row, hash) VALUES (1, 'aaaaaa11')", []).unwrap();
+        conn.execute_batch(MIGRATIONS[6]).unwrap();
+        let n = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(n("SELECT count(*) FROM message_source_link"), 1, "the link written before the migration stays");
+        put_sources(&conn, &[source("aaaaaa22", "kept", None, Some("a@x"), 6)]).unwrap();
+        let pairs = vec![("a@x".to_owned(), "aaaaaa11".to_owned()), ("a@x".to_owned(), "aaaaaa22".to_owned())];
+        assert_eq!(link_sources(&conn, &pairs).unwrap(), 2);
+        assert_eq!(n("SELECT count(*) FROM message_source_link WHERE message_row = 1"), 2, "two sources, one message row");
+        assert_eq!(source_of(&conn, "a@x").unwrap().len(), 2);
+        let run = RunRow {
+            at: 1,
+            file: "f".into(),
+            file_bytes: 1,
+            read_bytes: 1,
+            messages: 1,
+            bytes: 1,
+            sources_new: 1,
+            sources_present: 0,
+            stored_bytes: 1,
+            sources_repaired: 2,
+            sources_unlinked: 3,
+        };
+        put_run(&conn, &run, &[]).unwrap();
+        assert_eq!((n("SELECT sources_repaired FROM mail_import_run"), n("SELECT sources_unlinked FROM mail_import_run")), (2, 3));
+    }
+
+    #[test]
+    fn a_source_is_recorded_without_its_message_and_linked_only_when_the_message_row_exists() {
+        let conn = store();
+        // No message row at all: the source is recorded, the link is not made.
+        let rows = vec![source("aaaaaa11", "kept", None, Some("lost@x"), 7)];
+        assert_eq!(put_sources(&conn, &rows).unwrap(), 1);
+        assert_eq!(link_sources(&conn, &[("lost@x".into(), "aaaaaa11".into())]).unwrap(), 0);
+        assert_eq!(source_totals(&conn).unwrap().linked, 0);
+        assert_eq!(source_of(&conn, "lost@x").unwrap()[0].row, None, "found by its own id, unlinked");
+        // The message arrives later: the same link now holds.
+        put(&conn, &[message("lost@x", 10, "a@example.com", "late", "")]).unwrap();
+        assert_eq!(link_sources(&conn, &[("lost@x".into(), "aaaaaa11".into())]).unwrap(), 1);
+        assert_eq!(source_of(&conn, "lost@x").unwrap()[0].row, Some(1));
+        // The check pages walk every source once, in hash order.
+        put_sources(&conn, &[source("bbbbbb22", "outside", None, None, 3), source("cccccc33", "outside", None, None, 4)]).unwrap();
+        let first = sources_after(&conn, "", 2).unwrap();
+        assert_eq!(first.iter().map(|s| s.hash.as_str()).collect::<Vec<_>>(), ["aaaaaa11", "bbbbbb22"]);
+        let rest = sources_after(&conn, &first[1].hash, 2).unwrap();
+        assert_eq!(rest, [SourceCheck { hash: "cccccc33".into(), bytes: 4 }]);
+        assert!(sources_after(&conn, "cccccc33", 2).unwrap().is_empty());
+        // The hashes of one folder: its two hex digits only.
+        put_sources(&conn, &[source("aaffff00", "outside", None, None, 1), source("abffff00", "outside", None, None, 1)]).unwrap();
+        assert_eq!(hashes_with_prefix(&conn, "aa").unwrap(), ["aaaaaa11", "aaffff00"]);
+        assert_eq!(hashes_with_prefix(&conn, "ab").unwrap(), ["abffff00"]);
+        assert!(hashes_with_prefix(&conn, "ee").unwrap().is_empty());
+        for bad in ["", "a", "aaa", "AA", "zz", "a%"] {
+            assert!(hashes_with_prefix(&conn, bad).unwrap().is_empty(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_source_is_written_once_a_kept_one_is_linked_and_putting_again_changes_nothing() {
+        let conn = store();
+        put(&conn, &[message("k@x", 10, "a@example.com", "kept", "")]).unwrap();
+        let rows = vec![
+            source("aaaaaa11", "kept", None, Some("k@x"), 100),
+            source("bbbbbb22", "skipped", Some("Chat"), Some("c@x"), 40),
+            source("cccccc33", "unreadable", None, None, 10),
+            source("dddddd44", "outside", None, Some("o@x"), 20),
+        ];
+        assert_eq!(put_sources(&conn, &rows).unwrap(), 4);
+        assert_eq!(put_sources(&conn, &rows).unwrap(), 0, "a second import adds no row");
+        let pair = |id: &str, hash: &str| (id.to_owned(), hash.to_owned());
+        let pairs = [pair("k@x", "aaaaaa11"), pair("c@x", "bbbbbb22")];
+        assert_eq!(link_sources(&conn, &pairs).unwrap(), 1, "only the message the store holds is linked");
+        assert_eq!(link_sources(&conn, &pairs).unwrap(), 1, "linking again changes nothing");
+        let t = source_totals(&conn).unwrap();
+        assert_eq!((t.sources, t.bytes, t.stored_bytes, t.linked), (4, 170, 85, 1));
+        let by: Vec<(&str, &str, u64, u64)> =
+            t.by_outcome.iter().map(|o| (o.outcome.as_str(), o.label.as_str(), o.count, o.bytes)).collect();
+        assert_eq!(by, [("kept", "", 1, 100), ("outside", "", 1, 20), ("skipped", "Chat", 1, 40), ("unreadable", "", 1, 10)]);
+        // By the message's id (brackets allowed), by its row, by its source's own id, by the start of the hash.
+        let by_id = source_of(&conn, "<k@x>").unwrap();
+        assert_eq!((by_id.len(), by_id[0].hash.as_str(), by_id[0].bytes, by_id[0].stored_bytes), (1, "aaaaaa11", 100, 50));
+        let row = by_id[0].row.unwrap();
+        assert_eq!(source_of(&conn, &row.to_string()).unwrap(), by_id);
+        assert_eq!(source_of(&conn, "c@x").unwrap()[0].label.as_deref(), Some("Chat"));
+        assert_eq!(source_of(&conn, "CCCCCC").unwrap()[0].outcome, "unreadable");
+        // Nothing found says so; a start two hashes share is not a choice.
+        assert!(source_of(&conn, "999999").unwrap().is_empty());
+        assert!(source_of(&conn, "ffffff").unwrap().is_empty());
+        assert!(source_of(&conn, "").unwrap().is_empty());
+        put_sources(&conn, &[source("aaaaaa99", "outside", None, None, 1)]).unwrap();
+        assert_eq!(source_of(&conn, "aaaaaa").unwrap().len(), 2);
+    }
+
+    #[test]
+    fn an_import_s_account_is_kept_with_its_tallies() {
+        let conn = store();
+        let run = RunRow {
+            at: 5,
+            file: "all.mbox".into(),
+            file_bytes: 9,
+            read_bytes: 9,
+            messages: 2,
+            bytes: 8,
+            sources_new: 2,
+            sources_present: 0,
+            stored_bytes: 4,
+            sources_repaired: 0,
+            sources_unlinked: 0,
+        };
+        let tally = |o: &str, l: &str, c: u64, b: u64| OutcomeTally { outcome: o.into(), label: l.into(), count: c, bytes: b };
+        let id = put_run(&conn, &run, &[tally("kept", "", 1, 5), tally("skipped", "Chat", 1, 3)]).unwrap();
+        let n = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!((n("SELECT count(*) FROM mail_import_run"), n("SELECT count(*) FROM mail_import_outcome WHERE run = 1")), (1, 2));
+        assert_eq!(id, 1);
+        assert_eq!(n("SELECT sum(bytes) FROM mail_import_outcome"), 8);
     }
 
     #[test]

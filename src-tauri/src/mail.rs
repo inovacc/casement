@@ -14,11 +14,21 @@
 //! Every attachment of a kept message is written once per distinct content under the data root, in `mail/attachments/<two hex>/<sha-256>`,
 //! and listed in the mail store (`attachment`, `message_attachment`); `/mail attachments [message id or row]` answers it.
 //!
+//! The source of EVERY message an import meets, whatever its label, date or readability (Chat, Spam, Trash, outside the
+//! window, unreadable included), is kept once per distinct content, gzip-compressed, in
+//! `mail/sources/<two hex>/<sha-256 of the bytes>.eml.gz`, and listed in the mail store (`message_source`; a kept message's
+//! row is linked to it by `message_source_link`, as a separate step that may leave a source unlinked). What is stored is
+//! the message as the mbox reader gives it: without the `From ` separator line (its date is kept in `separator_at`) and
+//! with the mbox `>From ` quoting undone; it is not the file's bytes one for one. The import's reply ends with an account
+//! of the file, stored in `mail_import_run` and `mail_import_outcome`; `/mail source [message id, row or hash start]`
+//! answers the file and `/mail source verify` checks every file against its hash.
+//!
 //! `/mail` gives the counts by class and the state of an import; `/mail jobs [n]` lists the newest kept messages but the
 //! job alerts; `/mail <class> [n]` lists one class.
 
+use std::cell::Cell;
 use std::fs::File;
-use std::io::BufReader;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -82,11 +92,127 @@ pub(crate) struct Imported {
     pub files_written: u64,
     /// Bytes of those files.
     pub bytes_written: u64,
+    /// The account of the file an import read (empty for a sync, which keeps no source).
+    pub account: Account,
+}
+
+/// Messages and bytes of source of one outcome.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Tally {
+    pub count: u64,
+    pub bytes: u64,
+}
+
+/// The error of a total that does not fit in 64 bits: input-derived sums are checked.
+fn overflow() -> String {
+    "a total of the import's account does not fit in 64 bits".to_owned()
+}
+
+fn checked(a: u64, b: u64) -> Result<u64, String> {
+    a.checked_add(b).ok_or_else(overflow)
+}
+
+impl Tally {
+    fn add(&mut self, bytes: u64) -> Result<(), String> {
+        self.count = checked(self.count, 1)?;
+        self.bytes = checked(self.bytes, bytes)?;
+        Ok(())
+    }
+}
+
+/// What an import found in the file, by outcome, and what became of the sources. The per-outcome bytes are the bytes
+/// of source the reader handed over: they must add up to `counts.bytes`.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Account {
+    /// The file's size on disk when the import started.
+    pub file_bytes: u64,
+    /// Bytes of the file the read consumed.
+    pub read_bytes: u64,
+    pub kept: Tally,
+    pub outside: Tally,
+    pub unreadable: Tally,
+    /// Skipped, one tally per label of `mailbox::SKIPPED_LABELS`, in its order.
+    pub skipped: [Tally; mailbox::SKIPPED_LABELS.len()],
+    /// Source files this import wrote.
+    pub sources_new: u64,
+    /// Sources whose file was already there.
+    pub sources_present: u64,
+    /// Bytes of the files this import wrote.
+    pub stored_bytes: u64,
+    /// Sources whose file existed with the wrong content and was written again (counted in `stored_bytes`, not in
+    /// `sources_new`).
+    pub sources_repaired: u64,
+    /// Sources whose row is recorded in the store.
+    pub sources_recorded: u64,
+    /// Kept messages whose source is recorded but not linked to a message row.
+    pub sources_unlinked: u64,
+}
+
+impl Account {
+    fn note(&mut self, outcome: mailbox::Outcome, bytes: u64) -> Result<(), String> {
+        match outcome {
+            mailbox::Outcome::Kept => self.kept.add(bytes),
+            mailbox::Outcome::Outside => self.outside.add(bytes),
+            mailbox::Outcome::Unreadable => self.unreadable.add(bytes),
+            mailbox::Outcome::Skipped(label) => {
+                let at = mailbox::SKIPPED_LABELS
+                    .iter()
+                    .position(|known| *known == label)
+                    .ok_or_else(|| format!("the label {label} is not one the reader skips"))?;
+                self.skipped[at].add(bytes)
+            }
+        }
+    }
+
+    fn tallies(&self) -> Vec<(&'static str, &'static str, Tally)> {
+        let mut out = vec![("kept", "", self.kept)];
+        for (label, tally) in mailbox::SKIPPED_LABELS.iter().zip(&self.skipped) {
+            out.push(("skipped", *label, *tally));
+        }
+        out.push(("outside", "", self.outside));
+        out.push(("unreadable", "", self.unreadable));
+        out
+    }
+
+    /// Messages and bytes of every outcome added up.
+    pub(crate) fn total(&self) -> Result<Tally, String> {
+        let mut total = Tally::default();
+        for (_, _, t) in self.tallies() {
+            total.count = checked(total.count, t.count)?;
+            total.bytes = checked(total.bytes, t.bytes)?;
+        }
+        Ok(total)
+    }
+}
+
+/// Counts the bytes the reader takes from the file.
+struct Counted<R> {
+    inner: R,
+    read: std::rc::Rc<Cell<u64>>,
+}
+
+impl<R: Read> Read for Counted<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        let total = self.read.get().checked_add(n as u64).ok_or_else(|| std::io::Error::other(overflow()))?;
+        self.read.set(total);
+        Ok(n)
+    }
 }
 
 /// The folder of the attachment files: `<data root>\mail\attachments`.
 pub(crate) fn attachments_root() -> PathBuf {
     crate::paths::data(&["mail", "attachments"])
+}
+
+/// The folder of the message source files: `<data root>\mail\sources`.
+pub(crate) fn sources_root() -> PathBuf {
+    crate::paths::data(&["mail", "sources"])
+}
+
+/// The path of the file that holds the source with this `hash`: `<root>\<first two characters>\<hash>.eml.gz`.
+pub(crate) fn source_path(root: &Path, hash: &str) -> PathBuf {
+    root.join(hash.get(..2).unwrap_or("00")).join(format!("{hash}.eml.gz"))
 }
 
 /// Lower-case hex SHA-256 of `bytes`.
@@ -124,6 +250,91 @@ fn keep_file(root: &Path, hash: &str, bytes: &[u8]) -> Result<bool, String> {
     }
     std::fs::rename(&part, &path).map_err(|e| refused("the rename", e))?;
     Ok(true)
+}
+
+/// What [`keep_source`] did with the file of a source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Keep {
+    /// There was none: it was written.
+    Written,
+    /// One was there and decompresses to the bytes of the hash: left as it is.
+    Present,
+    /// One was there with other content (cut, corrupted, another message's): it was written again.
+    Repaired,
+}
+
+/// Whether the file at `path` is one complete gzip member and nothing else, decompressing to exactly `bytes` bytes whose
+/// SHA-256 is `hash`. Streamed in pieces of 64 KiB and decoded to the end of the stream; stopped as soon as more than
+/// `bytes` bytes appear, so a file that expands without end is cut short. A file that cannot be opened, is truncated or
+/// corrupt, is followed by any byte (trailing data, a second member) or decodes to something else does not match.
+fn file_matches(path: &Path, hash: &str, bytes: u64) -> bool {
+    use sha2::{Digest, Sha256};
+    let Ok(file) = File::open(path) else { return false };
+    // One gzip member (not the multi-member decoder), decoded to its end: a truncated or corrupt stream is an error.
+    let mut decoder = flate2::bufread::GzDecoder::new(BufReader::new(file));
+    let mut sha = Sha256::new();
+    let mut piece = vec![0u8; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        match decoder.read(&mut piece) {
+            Ok(0) => break,
+            Ok(n) => {
+                total = total.saturating_add(n as u64);
+                // More than the recorded bytes: stop at once, whatever else the stream holds.
+                if total > bytes {
+                    return false;
+                }
+                sha.update(&piece[..n]);
+            }
+            Err(_) => return false,
+        }
+    }
+    // The decoder takes from the file only what its one member uses: a byte left is trailing data or a second member.
+    let mut rest = decoder.into_inner();
+    match rest.fill_buf() {
+        Ok([]) => {}
+        _ => return false,
+    }
+    total == bytes && sha.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>() == hash
+}
+
+/// Keeps `raw` as the gzip file of `hash` under `root`. A file of that hash already there is trusted only when
+/// [`file_matches`] says it decompresses to `raw`'s hash; otherwise it is written again ([`Keep::Repaired`]). A new file is
+/// compressed to a temporary name in the same folder, finished, flushed to the disk (`sync_all`) and then renamed. The size
+/// of the file and what was done.
+///
+/// # Errors
+/// A sentence naming the folder: the disk refused, so the source must not be dropped silently.
+fn keep_source(root: &Path, hash: &str, raw: &[u8]) -> Result<(u64, Keep), String> {
+    let path = source_path(root, hash);
+    let existed = std::fs::metadata(&path).is_ok_and(|m| m.is_file());
+    if existed && file_matches(&path, hash, raw.len() as u64) {
+        let len = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        return Ok((len, Keep::Present));
+    }
+    let dir = path.parent().unwrap_or(root);
+    let refused = |what: &str, e: std::io::Error| format!("a message source could not be written in {} ({what}: {e})", dir.display());
+    std::fs::create_dir_all(dir).map_err(|e| refused("the folder", e))?;
+    let part = dir.join(format!("{hash}.part"));
+    let written = (|| -> std::io::Result<u64> {
+        let file = std::fs::File::create(&part)?;
+        let mut gz = flate2::write::GzEncoder::new(std::io::BufWriter::new(file), flate2::Compression::default());
+        gz.write_all(raw)?;
+        let mut out = gz.finish()?;
+        out.flush()?;
+        out.get_ref().sync_all()?;
+        Ok(out.get_ref().metadata()?.len())
+    })();
+    let stored = written.map_err(|e| {
+        let _ = std::fs::remove_file(&part);
+        refused("the file", e)
+    })?;
+    // A file in the way (cut, corrupted) goes before the rename, which Windows will not do over a file.
+    if existed {
+        std::fs::remove_file(&path).map_err(|e| refused("a wrong file in the way", e))?;
+    }
+    std::fs::rename(&part, &path).map_err(|e| refused("the rename", e))?;
+    Ok((stored, if existed { Keep::Repaired } else { Keep::Written }))
 }
 
 fn verdict(v: mailbox::Verdict) -> jobsignals::AuthVerdict {
@@ -230,6 +441,14 @@ struct Batches<'a> {
     files: PathBuf,
     /// The attachments of the waiting messages: only what the store keeps, never the bytes.
     attached: Vec<(String, Vec<mail_store::AttachmentRow>)>,
+    /// The folder the message source files go to; empty for a sync, which hands over no source.
+    sources_root: PathBuf,
+    /// The sources waiting to be recorded: only what the store keeps, never the bytes. Written on their own, whatever
+    /// happens to their messages.
+    sources: Vec<mail_store::SourceRow>,
+    /// `(message id, hash)` of the kept messages' sources, waiting for the message row: linked after it is written, as a
+    /// separate step that may fail to link without losing the source.
+    links: Vec<(String, String)>,
     done: Imported,
 }
 
@@ -246,8 +465,124 @@ impl<'a> Batches<'a> {
             jobs: Vec::new(),
             files: files.to_path_buf(),
             attached: Vec::new(),
+            sources_root: PathBuf::new(),
+            sources: Vec::new(),
+            links: Vec::new(),
             done: Imported::default(),
         }
+    }
+
+    /// Keeps the source of one message the reader met, whatever became of it: its file is written (or checked) first, and
+    /// its row waits for a batch of its own. It does not wait for its message: a kept message's link is queued apart
+    /// ([`Batches::flush_links`]) and made once the message row is written, or not made at all.
+    fn add_source(&mut self, src: &mailbox::Source<'_>) -> Result<(), String> {
+        let bytes = src.raw.len() as u64;
+        self.done.account.note(src.outcome, bytes)?;
+        let hash = hash_of(src.raw);
+        let (stored, how) = keep_source(&self.sources_root, &hash, src.raw)?;
+        let a = &mut self.done.account;
+        match how {
+            Keep::Written => {
+                a.sources_new = checked(a.sources_new, 1)?;
+                a.stored_bytes = checked(a.stored_bytes, stored)?;
+            }
+            Keep::Repaired => {
+                a.sources_repaired = checked(a.sources_repaired, 1)?;
+                a.stored_bytes = checked(a.stored_bytes, stored)?;
+            }
+            Keep::Present => a.sources_present = checked(a.sources_present, 1)?,
+        }
+        if src.outcome == mailbox::Outcome::Kept {
+            if let Some(id) = &src.message_id {
+                self.links.push((id.clone(), hash.clone()));
+            }
+        }
+        self.sources.push(mail_store::SourceRow {
+            hash,
+            bytes,
+            stored_bytes: stored,
+            separator_at: (src.separator_at > 0).then_some(src.separator_at),
+            outcome: src.outcome.word().to_owned(),
+            label: src.outcome.label().map(str::to_owned),
+            message_id: src.message_id.clone(),
+        });
+        if self.sources.len() >= BATCH {
+            self.flush_sources()?;
+        }
+        Ok(())
+    }
+
+    /// Records the waiting sources in a write of their own. What was not recorded stays queued.
+    fn flush_sources(&mut self) -> Result<(), String> {
+        if self.sources.is_empty() {
+            return Ok(());
+        }
+        self.broker.shell_write(MAIL, self.corr, self.operation, |conn| {
+            let n = mail_store::put_sources(conn, &self.sources).map_err(|e| e.to_string())?;
+            Ok(((), n))
+        })?;
+        let queued = self.sources.len() as u64;
+        self.done.account.sources_recorded = checked(self.done.account.sources_recorded, queued)?;
+        self.sources.clear();
+        Ok(())
+    }
+
+    /// Links the waiting kept sources to their message rows, in a write of their own, after the messages were written and
+    /// the sources recorded. A source whose message row is not there stays recorded and is counted as unlinked.
+    fn flush_links(&mut self) -> Result<(), String> {
+        if self.links.is_empty() {
+            return Ok(());
+        }
+        let linked = self.broker.shell_write(MAIL, self.corr, self.operation, |conn| {
+            let n = mail_store::link_sources(conn, &self.links).map_err(|e| e.to_string())?;
+            Ok((n, n))
+        })?;
+        let unlinked = (self.links.len() as u64).saturating_sub(linked);
+        self.done.account.sources_unlinked = checked(self.done.account.sources_unlinked, unlinked)?;
+        self.links.clear();
+        Ok(())
+    }
+
+    /// After a stop: the sources still queued are recorded if the store allows, and the links that never found their
+    /// message row are counted as unlinked. Best effort: the error that stopped the import is the one reported.
+    fn settle_after_stop(&mut self) {
+        let _ = self.flush_sources();
+        let waiting = self.links.len() as u64;
+        self.done.account.sources_unlinked = self.done.account.sources_unlinked.saturating_add(waiting);
+        self.links.clear();
+    }
+
+    /// Records the account of the file just read, with the bytes it was told.
+    fn store_run(&self, file: &str, at: i64) -> Result<(), String> {
+        let a = &self.done.account;
+        let total = a.total()?;
+        let run = mail_store::RunRow {
+            at,
+            file: file.to_owned(),
+            file_bytes: a.file_bytes,
+            read_bytes: a.read_bytes,
+            messages: total.count,
+            bytes: total.bytes,
+            sources_new: a.sources_new,
+            sources_present: a.sources_present,
+            stored_bytes: a.stored_bytes,
+            sources_repaired: a.sources_repaired,
+            sources_unlinked: a.sources_unlinked,
+        };
+        let tallies: Vec<mail_store::OutcomeTally> = a
+            .tallies()
+            .into_iter()
+            .map(|(outcome, label, t)| mail_store::OutcomeTally {
+                outcome: outcome.to_owned(),
+                label: label.to_owned(),
+                count: t.count,
+                bytes: t.bytes,
+            })
+            .collect();
+        self.broker.shell_write(MAIL, self.corr, self.operation, |conn| {
+            mail_store::put_run(conn, &run, &tallies).map_err(|e| e.to_string())?;
+            Ok(((), 1))
+        })
     }
 
     /// Keeps `mail`, writing when a batch is full. Each attachment is written to its file first (once per distinct
@@ -299,6 +634,8 @@ impl<'a> Batches<'a> {
 
     /// Writes what is waiting.
     fn flush(&mut self) -> Result<(), String> {
+        // The sources first, in a write of their own: a message that cannot be stored must not take its source with it.
+        self.flush_sources()?;
         if !self.kept.is_empty() || !self.gmail_links.is_empty() || !self.attached.is_empty() {
             let n = self.broker.shell_write(MAIL, self.corr, self.operation, |conn| {
                 let n = if self.kept.is_empty() { 0 } else { mail_store::put(conn, &self.kept).map_err(|e| e.to_string())? };
@@ -318,6 +655,8 @@ impl<'a> Batches<'a> {
             self.done.archived += n;
             self.kept.clear();
         }
+        // The links last: the message rows are written, the sources recorded.
+        self.flush_links()?;
         if !self.jobs.is_empty() {
             let n = self.broker.shell_write(DOMAIN, self.corr, self.operation, |conn| {
                 let n = jobs_store::put_job_mail(conn, &self.jobs).map_err(|e| e.to_string())?;
@@ -331,15 +670,22 @@ impl<'a> Batches<'a> {
 }
 
 fn refused_after(why: String, done: &Imported) -> String {
-    format!("a store refused a write after {} messages were kept: {why}", done.archived)
+    format!(
+        "a store refused a write after {} messages were kept and {} sources were recorded: {why}",
+        done.archived, done.account.sources_recorded
+    )
 }
 
 /// Reads `file`: every message up to `now`, however old, goes to the mail store, the employment mail of the last
-/// [`DAYS`] days to the jobs store too; `progress` hears every [`EVERY`] messages.
+/// [`DAYS`] days to the jobs store too; `progress` hears every [`EVERY`] messages. The source of EVERY message the file
+/// holds, kept or not, is written under `sources` and listed in the mail store; the account of the file is stored and
+/// is in the result.
 ///
 /// # Errors
-/// The file could not be opened or read to its end, or a store refused a write. What was read before the stop is
-/// written first (a refused write excepted), so a run again keeps nothing twice and loses nothing read.
+/// The file could not be opened or read to its end, or a store refused a write, or a total of the account passed 64
+/// bits. What was read before the stop is written first (a refused write excepted), so a run again keeps nothing twice
+/// and loses nothing read.
+#[allow(clippy::too_many_arguments)] // one read of a file: its store, clock, scope, two folders and a listener
 pub(crate) fn import(
     broker: &Broker,
     file: &Path,
@@ -347,20 +693,30 @@ pub(crate) fn import(
     corr: &str,
     include_spam_trash: bool,
     files: &Path,
+    sources: &Path,
     mut progress: impl FnMut(&Imported),
 ) -> Result<Imported, String> {
     let source = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let reader = BufReader::with_capacity(4 << 20, File::open(file).map_err(|e| format!("the file could not be opened ({e})"))?);
+    let opened = File::open(file).map_err(|e| format!("the file could not be opened ({e})"))?;
+    let file_bytes = opened.metadata().map_err(|e| format!("the size of the file could not be read ({e})"))?.len();
+    let taken = std::rc::Rc::new(Cell::new(0u64));
+    let reader = BufReader::with_capacity(4 << 20, Counted { inner: opened, read: std::rc::Rc::clone(&taken) });
     let mut batches = Batches::new(broker, corr, OPERATION, now, files);
+    batches.sources_root = sources.to_path_buf();
+    batches.done.account.file_bytes = file_bytes;
     let mut refused: Option<String> = None;
     // The progress closure reads the counts the batch closure keeps.
-    let seen = std::cell::Cell::new(Imported::default());
-    let read = mailbox::read_scoped(
+    let seen = Cell::new(Imported::default());
+    let read = mailbox::read_events(
         reader,
         mailbox::Window::until(now),
         include_spam_trash,
-        |mail| {
-            if let Err(why) = batches.add(mail, &source, None) {
+        |event| {
+            let step = match event {
+                mailbox::Event::Source(src) => batches.add_source(&src),
+                mailbox::Event::Mail(mail) => batches.add(*mail, &source, None),
+            };
+            if let Err(why) = step {
                 refused = Some(why);
                 return ControlFlow::Break(());
             }
@@ -370,14 +726,28 @@ pub(crate) fn import(
         EVERY,
         |counts| progress(&Imported { counts: *counts, ..seen.get() }),
     );
+    batches.done.account.read_bytes = taken.get();
     if let Some(why) = refused {
+        // The sources already read are recorded before the error is returned, and so is what the account knows.
+        batches.settle_after_stop();
+        let _ = batches.store_run(&source, now);
         return Err(refused_after(why, &batches.done));
     }
-    // What was read before a failed read is still written.
-    batches.flush().map_err(|why| refused_after(why, &batches.done))?;
+    // What was read before a failed read is still written, and so is its account.
+    if let Err(why) = batches.flush() {
+        batches.settle_after_stop();
+        let _ = batches.store_run(&source, now);
+        return Err(refused_after(why, &batches.done));
+    }
+    batches.settle_after_stop();
+    batches.store_run(&source, now).map_err(|why| refused_after(why, &batches.done))?;
     let mut done = batches.done;
-    done.counts =
-        read.map_err(|e| format!("the file could not be read to its end ({e}); {} messages kept from what was read", done.archived))?;
+    done.counts = read.map_err(|e| {
+        format!(
+            "the file could not be read to its end ({e}); {} messages kept and {} sources recorded from what was read",
+            done.archived, done.account.sources_recorded
+        )
+    })?;
     Ok(done)
 }
 
@@ -512,6 +882,47 @@ fn progress_line(d: &Imported) -> String {
     line
 }
 
+/// The account of the file an import read, as the end of its reply: what the file holds by outcome, in messages and bytes of
+/// source, what became of the sources, and whether the outcomes add up to what the reader handed over.
+fn account_line(d: &Imported) -> String {
+    let a = &d.account;
+    let exact = |n: u64| format!("{n} bytes ({})", size_of(n));
+    let tally = |t: Tally| format!("{} messages, {}", t.count, exact(t.bytes));
+    let skipped: Vec<String> = mailbox::SKIPPED_LABELS.iter().zip(&a.skipped).map(|(label, t)| format!("{label} {}", tally(*t))).collect();
+    let closes = match a.total() {
+        Ok(t) if t.bytes == d.counts.bytes && t.count == d.counts.read => {
+            "the outcomes add up to the messages and bytes the reader handed over".to_owned()
+        }
+        Ok(t) => format!(
+            "the outcomes add up to {} messages and {} bytes but the reader handed over {} and {}: the account does not close",
+            t.count, t.bytes, d.counts.read, d.counts.bytes
+        ),
+        Err(why) => format!("the account could not be added up ({why})"),
+    };
+    let size = if a.file_bytes == a.read_bytes {
+        String::new()
+    } else {
+        format!(" The file is {} bytes, the reader consumed {}.", a.file_bytes, a.read_bytes)
+    };
+    format!(
+        "Account of the file: {} read of its {}; {} messages, {} of source. Kept: {}. Skipped by label: {}. Outside the window: {}. Unreadable: {}. Sources: {} files written now ({} stored), {} repaired, {} already there and checked; {} sources recorded in the store, {} kept messages' sources not linked to a message row; {closes}.{size}",
+        exact(a.read_bytes),
+        exact(a.file_bytes),
+        d.counts.read,
+        exact(d.counts.bytes),
+        tally(a.kept),
+        skipped.join("; "),
+        tally(a.outside),
+        tally(a.unreadable),
+        a.sources_new,
+        exact(a.stored_bytes),
+        a.sources_repaired,
+        a.sources_present,
+        a.sources_recorded,
+        a.sources_unlinked
+    )
+}
+
 fn day(at: i64) -> String {
     DateTime::<Utc>::from_timestamp(at, 0).map(|d| d.format("%Y-%m-%d").to_string()).unwrap_or_default()
 }
@@ -553,12 +964,12 @@ fn start(app: &AppHandle, file: PathBuf, include_spam_trash: bool) -> String {
             say(text.clone());
             let _ = app.emit_to("lumi", "mail-import", json!({ "text": text, "done": done }));
         };
-        let result = import(&broker, &file, now.timestamp(), &corr, include_spam_trash, &attachments_root(), |d| notify(format!("Reading your mail: {}", progress_line(d)), false));
+        let result = import(&broker, &file, now.timestamp(), &corr, include_spam_trash, &attachments_root(), &sources_root(), |d| notify(format!("Reading your mail: {}", progress_line(d)), false));
         let took = (Utc::now() - now).num_seconds();
         match result {
             Ok(d) => notify(
                 format!(
-                    "Mail read in {} min: {} Kept in {}: {} messages new or reclassified; about employment: {} new or reclassified ({} as they were). Excluded by the import scope: {}; unreadable: {}. /mail jobs lists them; /mail search <words> searches all.",
+                    "Mail read in {} min: {} Kept in {}: {} messages new or reclassified; about employment: {} new or reclassified ({} as they were). Excluded by the import scope: {}; unreadable: {}. /mail jobs lists them; /mail search <words> searches all. {}",
                     took / 60,
                     progress_line(&d),
                     crate::stores::mail_file().display(),
@@ -566,7 +977,8 @@ fn start(app: &AppHandle, file: PathBuf, include_spam_trash: bool) -> String {
                     d.written,
                     d.job - d.written,
                     d.counts.skipped,
-                    d.counts.unreadable
+                    d.counts.unreadable,
+                    account_line(&d)
                 ),
                 true,
             ),
@@ -1065,6 +1477,192 @@ fn attachments(broker: &Broker, root: &Path, key: &str) -> String {
     }
 }
 
+/// `/mail source [message id, row or hash start]`: with no word, the totals of the message sources kept; with one, the path
+/// of the file that holds that message's source (gzip: it decompresses to the message as the mbox reader gave it), its
+/// original and stored sizes, and whether the file exists under `root`.
+fn source(broker: &Broker, root: &Path, key: &str) -> String {
+    if key.is_empty() {
+        return match broker.shell_read(MAIL, |conn| mail_store::source_totals(conn).map_err(|e| e.to_string())) {
+            Err(why) => format!("The message sources could not be read ({why})."),
+            Ok(t) if t.sources == 0 => {
+                "No message source is kept yet; /mail import <file.mbox> keeps the source of every message the file holds.".to_owned()
+            }
+            Ok(t) => {
+                let exact = |n: u64| format!("{n} bytes ({})", size_of(n));
+                let by: Vec<String> = t
+                    .by_outcome
+                    .iter()
+                    .map(|o| {
+                        let what = if o.label.is_empty() { o.outcome.clone() } else { format!("{} {}", o.outcome, o.label) };
+                        format!("{what} {} ({})", o.count, exact(o.bytes))
+                    })
+                    .collect();
+                format!(
+                    "{} sources are kept in {}: {} of source, {} stored compressed. By outcome: {}. {} kept messages are linked to their source. /mail source <message id, row or hash start> gives one's file.",
+                    t.sources,
+                    root.display(),
+                    exact(t.bytes),
+                    exact(t.stored_bytes),
+                    by.join("; "),
+                    t.linked
+                )
+            }
+        };
+    }
+    match broker.shell_read(MAIL, |conn| mail_store::source_of(conn, key).map_err(|e| e.to_string())) {
+        Err(why) => format!("The message source could not be read ({why})."),
+        Ok(found) if found.is_empty() => format!("No kept source has the message id, row or hash start `{key}`."),
+        Ok(found) if found.len() > 1 => {
+            let lines: Vec<String> = found
+                .iter()
+                .map(|s| format!("{} ({}, {} bytes): {}", s.hash, s.outcome, s.bytes, source_path(root, &s.hash).display()))
+                .collect();
+            format!("`{key}` names {} sources; /mail source <hash start> gives one:\n{}", found.len(), lines.join("\n"))
+        }
+        Ok(found) => {
+            let s = &found[0];
+            let path = source_path(root, &s.hash);
+            let file = match std::fs::metadata(&path) {
+                Ok(m) if m.is_file() && m.len() == s.stored_bytes => "The file exists.".to_owned(),
+                Ok(m) if m.is_file() => format!("The file exists but takes {} bytes, not the {} recorded.", m.len(), s.stored_bytes),
+                _ => "The file does not exist; /mail import of the same export file writes it again.".to_owned(),
+            };
+            let what = match &s.label {
+                Some(label) => format!("{} {label}", s.outcome),
+                None => s.outcome.clone(),
+            };
+            let of = match (&s.message_id, s.row) {
+                (Some(id), Some(row)) => format!("{id} (row {row})"),
+                (Some(id), None) => id.clone(),
+                (None, _) => format!("the message with hash {}", s.hash),
+            };
+            format!("The source of {of} ({what}): {}\n{} bytes original, {} bytes stored. {file}", path.display(), s.bytes, s.stored_bytes)
+        }
+    }
+}
+
+/// The answer of `/mail source verify` while a mail operation runs.
+const VERIFY_BUSY: &str = "An import is running; /mail source verify waits until it ends, so that it checks a store that is not changing.";
+/// Sources read from the store per page by `/mail source verify`.
+const VERIFY_PAGE: u32 = 500;
+/// Hash prefixes `/mail source verify` names per kind.
+const VERIFY_LISTED: usize = 10;
+
+#[derive(Debug, Default)]
+struct Verified {
+    right: u64,
+    missing: u64,
+    wrong: u64,
+    first_missing: Vec<String>,
+    first_wrong: Vec<String>,
+    /// Files `<64 hex>.eml.gz` on disk that no row names.
+    orphans: u64,
+    first_orphans: Vec<String>,
+    /// Leftover `.part` files of writes that did not finish.
+    parts: u64,
+    /// Hash folders or folder entries the walk could not read: what they hold was not counted.
+    unread: u64,
+}
+
+/// Whether `name` is `<64 lower-case hex>.eml.gz`; the hash if so.
+fn source_file_hash(name: &str) -> Option<&str> {
+    let hash = name.strip_suffix(".eml.gz")?;
+    (hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))).then_some(hash)
+}
+
+/// The 256 hash folders under `root`, one at a time: the files in a folder that no recorded source names are orphans (written,
+/// never recorded), and `.part` files are writes that did not finish. Only that folder's hashes are held in memory.
+fn verify_folders(broker: &Broker, root: &Path, out: &mut Verified) -> Result<(), String> {
+    for n in 0..=255u8 {
+        let prefix = format!("{n:02x}");
+        let folder = root.join(&prefix);
+        let entries = match std::fs::read_dir(&folder) {
+            Ok(entries) => entries,
+            // A folder that does not exist holds nothing; any other failure is a folder that was not looked at.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => {
+                out.unread = checked(out.unread, 1)?;
+                continue;
+            }
+        };
+        let named: std::collections::HashSet<String> =
+            broker.shell_read(MAIL, |conn| mail_store::hashes_with_prefix(conn, &prefix).map_err(|e| e.to_string()))?.into_iter().collect();
+        for entry in entries {
+            let Ok(entry) = entry else {
+                out.unread = checked(out.unread, 1)?;
+                continue;
+            };
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".part") {
+                out.parts = checked(out.parts, 1)?;
+            } else if let Some(hash) = source_file_hash(&name) {
+                if !named.contains(hash) {
+                    out.orphans = checked(out.orphans, 1)?;
+                    if out.first_orphans.len() < VERIFY_LISTED {
+                        out.first_orphans.push(hash.chars().take(12).collect());
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Walks every recorded source in pages of [`VERIFY_PAGE`], in hash order, into `out`.
+fn verify_walk(broker: &Broker, root: &Path, out: &mut Verified) -> Result<(), String> {
+    let mut after = String::new();
+    loop {
+        let page = broker.shell_read(MAIL, |conn| mail_store::sources_after(conn, &after, VERIFY_PAGE).map_err(|e| e.to_string()))?;
+        let Some(last) = page.last() else { return Ok(()) };
+        after = last.hash.clone();
+        for s in &page {
+            let path = source_path(root, &s.hash);
+            let prefix: String = s.hash.chars().take(12).collect();
+            if std::fs::metadata(&path).is_err() {
+                out.missing = checked(out.missing, 1)?;
+                if out.first_missing.len() < VERIFY_LISTED {
+                    out.first_missing.push(prefix);
+                }
+            } else if file_matches(&path, &s.hash, s.bytes) {
+                out.right = checked(out.right, 1)?;
+            } else {
+                out.wrong = checked(out.wrong, 1)?;
+                if out.first_wrong.len() < VERIFY_LISTED {
+                    out.first_wrong.push(prefix);
+                }
+            }
+        }
+    }
+}
+
+/// `/mail source verify`: reads every recorded source's file under `root`, decompresses it, hashes it and compares the hash
+/// with the recorded one. Read-only: it changes no file and no row. How many are right, how many files are missing, how many
+/// do not match (the first [`VERIFY_LISTED`] hash prefixes of each kind), and how long it took.
+fn verify(broker: &Broker, root: &Path) -> String {
+    let started = std::time::Instant::now();
+    let mut v = Verified::default();
+    let stopped = verify_walk(broker, root, &mut v).and_then(|()| verify_folders(broker, root, &mut v)).err();
+    let listed = |list: &[String]| if list.is_empty() { String::new() } else { format!(" (first: {})", list.join(", ")) };
+    let total = v.right.saturating_add(v.missing).saturating_add(v.wrong);
+    let head = match stopped {
+        Some(why) => format!("The check stopped ({why}) after {total} sources"),
+        None => format!("Checked {total} sources"),
+    };
+    format!(
+        "{head} in {:.1} s: {} right, {} files missing{}, {} do not match{}; {} files on disk have no row{}, {} unfinished .part files, {} folders or entries could not be read (what they hold is not counted). Nothing was changed. This checks that each kept source is whole; it does not compare the store with the export file (the import's account does).",
+        started.elapsed().as_secs_f64(),
+        v.right,
+        v.missing,
+        listed(&v.first_missing),
+        v.wrong,
+        listed(&v.first_wrong),
+        v.orphans,
+        listed(&v.first_orphans),
+        v.parts,
+        v.unread
+    )
+}
+
 fn list(broker: &Broker, classes: &[&str], limit: u32) -> String {
     let read = broker.shell_read(DOMAIN, |conn| jobs_store::job_mail_latest(conn, classes, limit).map_err(|e| e.to_string()));
     match read {
@@ -1134,10 +1732,28 @@ pub(crate) async fn mail_run(args: String, app: AppHandle) -> String {
         .await;
         return result.unwrap_or_else(|why| format!("Gmail status task stopped: {why}"));
     }
+    if matches!(verb.to_ascii_lowercase().as_str(), "source" | "sources" | "fuente" | "fuentes") && rest.eq_ignore_ascii_case("verify") {
+        // Not while a mail operation runs, so the store is not changing; the same flag refuses an import started meanwhile.
+        if RUNNING.swap(true, Ordering::SeqCst) {
+            return VERIFY_BUSY.to_owned();
+        }
+        // Reads and decompresses every source file: off the window's thread, like the status check above.
+        let broker = Arc::clone(&broker);
+        let result = tauri::async_runtime::spawn_blocking(move || {
+            let _running = Running;
+            say("Checking the message sources.".to_owned());
+            let report = verify(&broker, &sources_root());
+            say(report.clone());
+            report
+        })
+        .await;
+        return result.unwrap_or_else(|why| format!("The source check stopped: {why}"));
+    }
     let limit = rest.parse::<u32>().unwrap_or(30).clamp(1, 500);
     match verb.to_ascii_lowercase().as_str() {
         "" => format!("{}\n{}", archive(&broker), counts(&broker)),
         "attachments" | "adjuntos" => attachments(&broker, &attachments_root(), rest),
+        "source" | "sources" | "fuente" | "fuentes" => source(&broker, &sources_root(), rest),
         "search" | "buscar" => {
             let meaning = if rest.trim().is_empty() { None } else { crate::meaning::query(rest).ok().flatten() };
             search(&broker, rest, 30, meaning)
@@ -1148,7 +1764,7 @@ pub(crate) async fn mail_run(args: String, app: AppHandle) -> String {
         class if CLASSES.contains(&class) => list(&broker, &[class], limit),
         other => {
             format!(
-                "/mail knows import, sync, status, search, attachments, meaning, recruiters, jobs and the classes {}; not `{other}`.",
+                "/mail knows import, sync, status, search, attachments, source, meaning, recruiters, jobs and the classes {}; not `{other}`.",
                 CLASSES.join(", ")
             )
         }
@@ -1216,9 +1832,9 @@ mod tests {
         mbox.extend_from_slice(b"From 1795168900000000002@xxx Fri Nov 20 10:01:40 +0000 2026\r\nFrom: mom@gmail.com\r\nSubject: Dinner\r\nMessage-ID: <d1@gmail.com>\r\nDate: Fri, 20 Nov 2026 10:01:40 +0000\r\n\r\nAre you coming for dinner on Sunday?\r\n");
         std::fs::write(&file, mbox).unwrap();
         let now = 1_795_168_800 + 3_600;
-        let first = import(&broker, &file, now, "t-1", false, &folder.0.join("files"), |_| {}).unwrap();
+        let first = import(&broker, &file, now, "t-1", false, &folder.0.join("files"), &folder.0.join("sources"), |_| {}).unwrap();
         assert_eq!((first.counts.read, first.counts.kept, first.job, first.written), (2, 2, 1, 1));
-        let again = import(&broker, &file, now, "t-2", false, &folder.0.join("files"), |_| {}).unwrap();
+        let again = import(&broker, &file, now, "t-2", false, &folder.0.join("files"), &folder.0.join("sources"), |_| {}).unwrap();
         assert_eq!((again.job, again.written), (1, 0), "a second import keeps nothing twice");
         let listed = list(&broker, &[], 10);
         assert!(listed.starts_with("2026-11-20 · ") && listed.contains("Senior Rust Engineer") && !listed.contains("Dinner"), "{listed}");
@@ -1386,7 +2002,7 @@ mod tests {
         let mut bare = mbox_message("m1", &sep(1), &[]);
         bare.extend(mbox_message("m2", &sep(2), &[]));
         std::fs::write(&before, bare).unwrap();
-        let first = import(&broker, &before, now, "t-1", false, &root, |_| {}).unwrap();
+        let first = import(&broker, &before, now, "t-1", false, &root, &folder.0.join("sources"), |_| {}).unwrap();
         assert_eq!((first.archived, first.attachments), (2, 0));
         assert_eq!(totals(&broker), mail_store::AttachmentTotals::default());
         // The same messages again, now with their attachments (m1 and m2 share one content).
@@ -1394,14 +2010,14 @@ mod tests {
         let mut full = mbox_message("m1", &sep(1), &[("cv.pdf", PDF_B64), ("note.txt", TXT_B64)]);
         full.extend(mbox_message("m2", &sep(2), &[("cv-again.pdf", PDF_B64)]));
         std::fs::write(&file, &full).unwrap();
-        let second = import(&broker, &file, now, "t-2", false, &root, |_| {}).unwrap();
+        let second = import(&broker, &file, now, "t-2", false, &root, &folder.0.join("sources"), |_| {}).unwrap();
         assert_eq!(second.archived, 0, "both messages were kept already");
         assert_eq!((second.with_attachments, second.attachments, second.files_written, second.bytes_written), (2, 3, 2, 20));
         let t = totals(&broker);
         assert_eq!((t.messages, t.rows, t.distinct, t.bytes), (2, 3, 2, 20));
         assert_eq!(files_under(&root), 2);
         // A third read of the same bytes adds nothing: no file, no row.
-        let third = import(&broker, &file, now, "t-3", false, &root, |_| {}).unwrap();
+        let third = import(&broker, &file, now, "t-3", false, &root, &folder.0.join("sources"), |_| {}).unwrap();
         assert_eq!((third.attachments, third.files_written, third.bytes_written), (3, 0, 0));
         assert_eq!(totals(&broker), t);
         assert_eq!(files_under(&root), 2);
@@ -1415,6 +2031,324 @@ mod tests {
         assert!(totals_reply.ends_with("lists one message's files."), "{totals_reply}");
         assert!(attachments(&broker, &root, "nobody@x").contains("No kept message"));
         assert!(progress_line(&third).contains("2 messages carry attachments: 3 attachments seen, 0 new files written (0.00 GiB)"));
+    }
+
+    /// An mbox with one message of each outcome (kept, Chat, Spam, outside the window, unreadable), and each message's bytes
+    /// as they are in the file between its separator line and the next one. Made-up addresses only.
+    fn five_sources() -> (Vec<u8>, Vec<Vec<u8>>) {
+        let bodies: Vec<Vec<u8>> = vec![
+            b"X-Gmail-Labels: Inbox,Opened\r\nFrom: a@example.com\r\nSubject: kept\r\nMessage-ID: <k1@example.com>\r\nDate: Fri, 20 Nov 2026 10:00:00 +0000\r\n\r\nkept body\r\n\r\n".to_vec(),
+            b"X-Gmail-Labels: Chat\r\nFrom: b@example.com\r\nSubject: chat\r\nMessage-ID: <c1@example.com>\r\nDate: Fri, 20 Nov 2026 10:00:01 +0000\r\n\r\nchat body\r\n\r\n".to_vec(),
+            b"X-Gmail-Labels: Spam\r\nFrom: c@example.com\r\nSubject: spam\r\nMessage-ID: <s1@example.com>\r\nDate: Fri, 20 Nov 2026 10:00:02 +0000\r\n\r\nspam body\r\n\r\n".to_vec(),
+            b"From: d@example.com\r\nSubject: future\r\nMessage-ID: <o1@example.com>\r\nDate: Sat, 21 Nov 2026 10:00:00 +0000\r\n\r\nfuture body\r\n\r\n".to_vec(),
+            b"From: e@example.com\r\nSubject: undated\r\n\r\nno date at all\r\n".to_vec(),
+        ];
+        let separators: [&[u8]; 5] = [
+            b"From 1@xxx Fri Nov 20 10:00:00 +0000 2026\r\n",
+            b"From 2@xxx Fri Nov 20 10:00:01 +0000 2026\r\n",
+            b"From 3@xxx Fri Nov 20 10:00:02 +0000 2026\r\n",
+            b"From 4@xxx Sat Nov 21 10:00:00 +0000 2026\r\n",
+            b"From nobody@example.com\r\n",
+        ];
+        let mut file = Vec::new();
+        for (separator, body) in separators.iter().zip(&bodies) {
+            file.extend_from_slice(separator);
+            file.extend_from_slice(body);
+        }
+        (file, bodies)
+    }
+
+    #[test]
+    fn every_message_of_the_file_has_its_source_kept_once_and_the_account_closes() {
+        let folder = TestFolder::new("mail-sources");
+        let broker = broker_in(folder.0.join("data"));
+        std::fs::create_dir_all(&folder.0).unwrap();
+        let (mbox, bodies) = five_sources();
+        let file = folder.0.join("all.mbox");
+        std::fs::write(&file, &mbox).unwrap();
+        let (files, sources) = (folder.0.join("files"), folder.0.join("sources"));
+        let now = 1_795_168_800 + 3_600;
+        let first = import(&broker, &file, now, "t-1", false, &files, &sources, |_| {}).unwrap();
+        let len = |i: usize| bodies[i].len() as u64;
+        let a = first.account;
+        // SKIPPED_LABELS is Spam, Trash, Chat.
+        assert_eq!(mailbox::SKIPPED_LABELS, ["Spam", "Trash", "Chat"]);
+        assert_eq!(a.kept, Tally { count: 1, bytes: len(0) });
+        assert_eq!(a.skipped, [Tally { count: 1, bytes: len(2) }, Tally::default(), Tally { count: 1, bytes: len(1) }]);
+        assert_eq!(a.outside, Tally { count: 1, bytes: len(3) });
+        assert_eq!(a.unreadable, Tally { count: 1, bytes: len(4) });
+        let all: u64 = bodies.iter().map(|b| b.len() as u64).sum();
+        assert_eq!(a.total().unwrap(), Tally { count: 5, bytes: all }, "the outcomes add up to every byte of every message");
+        assert_eq!((first.counts.read, first.counts.bytes), (5, all), "and to what the reader counted");
+        assert_eq!((a.file_bytes, a.read_bytes), (mbox.len() as u64, mbox.len() as u64));
+        assert_eq!((a.sources_new, a.sources_present), (5, 0));
+        assert_eq!((a.sources_repaired, a.sources_recorded, a.sources_unlinked), (0, 5, 0));
+        assert_eq!(first.archived, 1, "only the kept message becomes a row, as before");
+        assert_eq!(files_under(&sources), 5);
+        for body in &bodies {
+            let mut out = Vec::new();
+            flate2::read::GzDecoder::new(File::open(source_path(&sources, &hash_of(body))).unwrap()).read_to_end(&mut out).unwrap();
+            assert_eq!(&out, body, "the file decompresses to the message as the reader gave it");
+        }
+        let n =
+            |sql: &str| broker.shell_read(MAIL, |conn| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).map_err(|e| e.to_string())).unwrap();
+        assert_eq!(
+            (n("SELECT count(*) FROM message_source"), n("SELECT count(*) FROM message_source_link"), n("SELECT count(*) FROM message")),
+            (5, 1, 1)
+        );
+        assert_eq!(n("SELECT sum(bytes) FROM mail_import_outcome WHERE run = 1"), all as i64);
+        assert!(
+            account_line(&first).contains("the outcomes add up to the messages and bytes the reader handed over"),
+            "{}",
+            account_line(&first)
+        );
+        assert!(
+            account_line(&first).contains("Chat 1 messages") && account_line(&first).contains("5 messages"),
+            "{}",
+            account_line(&first)
+        );
+
+        // A second import of the same file adds no file and no source row; its account is another row.
+        let second = import(&broker, &file, now, "t-2", false, &files, &sources, |_| {}).unwrap();
+        assert_eq!((second.account.sources_new, second.account.sources_present, second.account.stored_bytes), (0, 5, 0));
+        assert_eq!(second.account.total().unwrap(), a.total().unwrap());
+        assert_eq!(
+            (files_under(&sources), n("SELECT count(*) FROM message_source"), n("SELECT count(*) FROM message_source_link")),
+            (5, 5, 1)
+        );
+        assert_eq!(n("SELECT count(*) FROM mail_import_run"), 2);
+        let line = account_line(&second);
+        assert!(line.contains("0 files written now") && line.contains("5 already there"), "{line}");
+
+        // `/mail source`: by message id, by row, by hash start; and what finds nothing says so.
+        let path = source_path(&sources, &hash_of(&bodies[0]));
+        let by_id = source(&broker, &sources, "k1@example.com");
+        assert!(by_id.contains(&path.display().to_string()) && by_id.contains("The file exists."), "{by_id}");
+        assert!(by_id.contains(&format!("{} bytes original", bodies[0].len())), "{by_id}");
+        assert_eq!(source(&broker, &sources, "1"), by_id, "row 1 is that message");
+        let chat = source(&broker, &sources, &hash_of(&bodies[1])[..10]);
+        assert!(chat.contains("skipped Chat") && chat.contains(&hash_of(&bodies[1])), "{chat}");
+        assert!(source(&broker, &sources, "999999").starts_with("No kept source has"));
+        assert!(source(&broker, &sources, "0000000000").starts_with("No kept source has"));
+        let totals = source(&broker, &sources, "");
+        assert!(totals.starts_with("5 sources are kept in") && totals.contains("1 kept messages are linked"), "{totals}");
+        assert!(totals.contains("skipped Chat 1") && totals.contains("unreadable 1") && totals.contains("outside 1"), "{totals}");
+
+        // A file that went missing is said so, and the same import writes it again.
+        std::fs::remove_file(&path).unwrap();
+        assert!(source(&broker, &sources, "k1@example.com").contains("The file does not exist"));
+        let third = import(&broker, &file, now, "t-3", false, &files, &sources, |_| {}).unwrap();
+        assert_eq!((third.account.sources_new, third.account.sources_present), (1, 4));
+        assert!(source(&broker, &sources, "k1@example.com").contains("The file exists."));
+    }
+
+    fn run_sql(broker: &Broker, sql: &'static str) {
+        broker
+            .shell_write(MAIL, "t-sql", "test", |conn| {
+                conn.execute_batch(sql).map_err(|e| e.to_string())?;
+                Ok(((), 0))
+            })
+            .unwrap();
+    }
+
+    fn count_of(broker: &Broker, sql: &str) -> i64 {
+        broker.shell_read(MAIL, |conn| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).map_err(|e| e.to_string())).unwrap()
+    }
+
+    /// Five messages as in [`five_sources`], written to `all.mbox` in `folder`, imported once; the pieces a test needs.
+    fn imported_five(name: &str) -> (TestFolder, Broker, PathBuf, PathBuf, Vec<Vec<u8>>, Imported) {
+        let folder = TestFolder::new(name);
+        let broker = broker_in(folder.0.join("data"));
+        std::fs::create_dir_all(&folder.0).unwrap();
+        let (mbox, bodies) = five_sources();
+        let file = folder.0.join("all.mbox");
+        std::fs::write(&file, &mbox).unwrap();
+        let sources = folder.0.join("sources");
+        let first = import(&broker, &file, 1_795_168_800 + 3_600, "t-1", false, &folder.0.join("files"), &sources, |_| {}).unwrap();
+        (folder, broker, file, sources, bodies, first)
+    }
+
+    #[test]
+    fn two_messages_with_one_message_id_keep_two_sources_both_linked_to_the_one_row() {
+        let folder = TestFolder::new("mail-sources-dup");
+        let broker = broker_in(folder.0.join("data"));
+        std::fs::create_dir_all(&folder.0).unwrap();
+        let one = |n: u32, body: &str| {
+            format!("From {n}@xxx Fri Nov 20 10:00:0{n} +0000 2026\r\nFrom: a@example.com\r\nSubject: same id\r\nMessage-ID: <dup@example.com>\r\nDate: Fri, 20 Nov 2026 10:00:00 +0000\r\n\r\n{body}\r\n\r\n")
+        };
+        let file = folder.0.join("dup.mbox");
+        std::fs::write(&file, format!("{}{}", one(1, "first body"), one(2, "second body, not the same"))).unwrap();
+        let sources = folder.0.join("sources");
+        let d = import(&broker, &file, 1_795_172_400, "t-1", false, &folder.0.join("files"), &sources, |_| {}).unwrap();
+        assert_eq!((d.counts.read, d.counts.kept, d.archived), (2, 2, 1), "one message row for the repeated id");
+        assert_eq!((count_of(&broker, "SELECT count(*) FROM message"), count_of(&broker, "SELECT count(*) FROM message_source")), (1, 2));
+        assert_eq!(count_of(&broker, "SELECT count(*) FROM message_source_link WHERE message_row = 1"), 2);
+        assert_eq!((d.account.sources_recorded, d.account.sources_unlinked), (2, 0));
+        let said = source(&broker, &sources, "dup@example.com");
+        assert!(said.starts_with("`dup@example.com` names 2 sources"), "{said}");
+    }
+
+    #[test]
+    fn a_message_the_store_cannot_write_keeps_its_source_and_the_error_says_how_many_were_recorded() {
+        let folder = TestFolder::new("mail-sources-put-fails");
+        let broker = broker_in(folder.0.join("data"));
+        std::fs::create_dir_all(&folder.0).unwrap();
+        let (mbox, bodies) = five_sources();
+        let file = folder.0.join("all.mbox");
+        std::fs::write(&file, &mbox).unwrap();
+        // The text index the message table writes into is gone: `put` fails, as a damaged store can fail.
+        run_sql(&broker, "DROP TABLE message_text");
+        let sources = folder.0.join("sources");
+        let why = import(&broker, &file, 1_795_172_400, "t-1", false, &folder.0.join("files"), &sources, |_| {}).unwrap_err();
+        assert!(why.contains("a store refused a write after 0 messages were kept and 5 sources were recorded"), "{why}");
+        assert_eq!(count_of(&broker, "SELECT count(*) FROM message"), 0);
+        assert_eq!(count_of(&broker, "SELECT count(*) FROM message_source"), 5, "every source has its row though no message does");
+        assert_eq!(count_of(&broker, "SELECT count(*) FROM message_source_link"), 0);
+        assert_eq!(files_under(&sources), 5);
+        for body in &bodies {
+            assert!(file_matches(&source_path(&sources, &hash_of(body)), &hash_of(body), body.len() as u64));
+        }
+        assert_eq!(count_of(&broker, "SELECT sources_unlinked FROM mail_import_run"), 1, "the account of the stopped import is kept");
+    }
+
+    #[test]
+    fn an_existing_file_with_wrong_content_is_detected_rewritten_and_counted_as_repaired() {
+        let (_folder, broker, file, sources, bodies, first) = imported_five("mail-sources-repair");
+        assert_eq!(first.account.sources_repaired, 0);
+        // A non-empty file that is not gzip, and a good gzip of another content, under two hashes.
+        let (a, b) = (source_path(&sources, &hash_of(&bodies[0])), source_path(&sources, &hash_of(&bodies[1])));
+        std::fs::write(&a, b"this is not gzip at all").unwrap();
+        let mut other = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        other.write_all(b"another message entirely").unwrap();
+        std::fs::write(&b, other.finish().unwrap()).unwrap();
+        assert!(!file_matches(&a, &hash_of(&bodies[0]), bodies[0].len() as u64));
+        assert!(!file_matches(&b, &hash_of(&bodies[1]), bodies[1].len() as u64));
+        let again =
+            import(&broker, &file, 1_795_172_400, "t-2", false, &sources.parent().unwrap().join("files"), &sources, |_| {}).unwrap();
+        let acc = again.account;
+        assert_eq!((acc.sources_new, acc.sources_repaired, acc.sources_present), (0, 2, 3));
+        assert!(acc.stored_bytes > 0, "the rewritten files are counted");
+        for body in &bodies {
+            let p = source_path(&sources, &hash_of(body));
+            assert!(file_matches(&p, &hash_of(body), body.len() as u64), "{}", p.display());
+        }
+        assert!(account_line(&again).contains("2 repaired"), "{}", account_line(&again));
+        assert_eq!(count_of(&broker, "SELECT sources_repaired FROM mail_import_run WHERE run = 2"), 2);
+        assert_eq!(count_of(&broker, "SELECT count(*) FROM message_source"), 5);
+    }
+
+    #[test]
+    fn verify_counts_the_right_the_missing_and_the_wrong_and_changes_nothing() {
+        let (_folder, broker, _file, sources, bodies, _first) = imported_five("mail-sources-verify");
+        let good = verify(&broker, &sources);
+        assert!(good.starts_with("Checked 5 sources in "), "{good}");
+        assert!(
+            good.contains(
+                "5 right, 0 files missing, 0 do not match; 0 files on disk have no row, 0 unfinished .part files, 0 folders or entries could not be read (what they hold is not counted). Nothing was changed."
+            ),
+            "{good}"
+        );
+        assert!(good.ends_with("it does not compare the store with the export file (the import's account does)."), "{good}");
+        let (gone, bad, ok) = (hash_of(&bodies[1]), hash_of(&bodies[2]), source_path(&sources, &hash_of(&bodies[0])));
+        std::fs::remove_file(source_path(&sources, &gone)).unwrap();
+        std::fs::write(source_path(&sources, &bad), b"garbage that is not gzip").unwrap();
+        let before = std::fs::read(&ok).unwrap();
+        let said = verify(&broker, &sources);
+        assert!(said.contains("3 right, 1 files missing (first: ") && said.contains("1 do not match (first: "), "{said}");
+        assert!(said.contains(&format!("(first: {})", &gone[..12])) && said.contains(&format!("(first: {})", &bad[..12])), "{said}");
+        assert!(!source_path(&sources, &gone).exists(), "verify does not write the missing file back");
+        assert_eq!(std::fs::read(source_path(&sources, &bad)).unwrap(), b"garbage that is not gzip", "nor mend the wrong one");
+        assert_eq!(std::fs::read(&ok).unwrap(), before);
+    }
+
+    fn gzip_of(bytes: &[u8]) -> Vec<u8> {
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gz.write_all(bytes).unwrap();
+        gz.finish().unwrap()
+    }
+
+    #[test]
+    fn a_file_matches_only_as_one_complete_gzip_member_and_nothing_else() {
+        let folder = TestFolder::new("mail-sources-member");
+        std::fs::create_dir_all(&folder.0).unwrap();
+        let raw = b"Subject: whole\r\n\r\na body long enough to compress a little, a little, a little\r\n".to_vec();
+        let (hash, len) = (hash_of(&raw), raw.len() as u64);
+        let good = gzip_of(&raw);
+        let check = |name: &str, content: &[u8]| {
+            let path = folder.0.join(name);
+            std::fs::write(&path, content).unwrap();
+            file_matches(&path, &hash, len)
+        };
+        assert!(check("good.gz", &good), "a good file");
+        assert!(!check("cut.gz", &good[..good.len() - 1]), "truncated by one byte");
+        let mut trailing = good.clone();
+        trailing.extend_from_slice(b"12345");
+        assert!(!check("trailing.gz", &trailing), "five trailing bytes");
+        let mut two = good.clone();
+        two.extend_from_slice(&gzip_of(&raw));
+        assert!(!check("two.gz", &two), "two members concatenated");
+        assert!(!check("empty.gz", b""), "an empty file");
+        assert!(!file_matches(&folder.0.join("good.gz"), &hash, len - 1), "more bytes than recorded");
+        assert!(!file_matches(&folder.0.join("missing.gz"), &hash, len), "no file");
+    }
+
+    #[test]
+    fn verify_names_a_file_no_row_names_and_an_unfinished_part_and_changes_nothing() {
+        let (_folder, broker, _file, sources, bodies, _first) = imported_five("mail-sources-orphan");
+        let stray = hash_of(b"written but never recorded");
+        let dir = sources.join(&stray[..2]);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (orphan, part) = (source_path(&sources, &stray), dir.join(format!("{}.part", hash_of(&bodies[0]))));
+        std::fs::write(&orphan, gzip_of(b"written but never recorded")).unwrap();
+        std::fs::write(&part, b"half a write").unwrap();
+        let said = verify(&broker, &sources);
+        assert!(said.contains("5 right, 0 files missing, 0 do not match; 1 files on disk have no row (first: "), "{said}");
+        assert!(
+            said.contains(&format!("(first: {})", &stray[..12]))
+                && said.contains(", 1 unfinished .part files, 0 folders or entries could not be read"),
+            "{said}"
+        );
+        assert!(orphan.exists() && part.exists(), "verify removes nothing");
+        assert_eq!(std::fs::read(&part).unwrap(), b"half a write");
+        assert_eq!(count_of(&broker, "SELECT count(*) FROM message_source"), 5, "and records nothing");
+    }
+
+    #[test]
+    fn a_file_size_that_differs_from_the_bytes_consumed_is_said_plainly() {
+        let differs = Imported { account: Account { file_bytes: 10, read_bytes: 7, ..Account::default() }, ..Imported::default() };
+        assert!(account_line(&differs).ends_with("The file is 10 bytes, the reader consumed 7."), "{}", account_line(&differs));
+        let same = Imported { account: Account { file_bytes: 7, read_bytes: 7, ..Account::default() }, ..Imported::default() };
+        assert!(!account_line(&same).contains("The file is"));
+        let (_folder, _broker, _file, _sources, _bodies, first) = imported_five("mail-sources-size");
+        assert_eq!(first.account.file_bytes, first.account.read_bytes, "a whole read consumes the whole file");
+        assert!(!account_line(&first).contains("the reader consumed"));
+    }
+
+    #[test]
+    fn a_reimport_after_an_import_without_sources_gives_the_old_rows_their_sources_and_links() {
+        let (folder, broker, file, sources, bodies, _first) = imported_five("mail-sources-old-rows");
+        // The state an earlier version left: the message rows, no source, no link, no file.
+        run_sql(&broker, "DELETE FROM message_source_link; DELETE FROM message_source;");
+        std::fs::remove_dir_all(&sources).unwrap();
+        assert_eq!(count_of(&broker, "SELECT count(*) FROM message"), 1);
+        let again = import(&broker, &file, 1_795_172_400, "t-2", false, &folder.0.join("files"), &sources, |_| {}).unwrap();
+        assert_eq!(again.archived, 0, "the message row was there already: nothing new in `message`");
+        assert_eq!((again.account.sources_new, again.account.sources_recorded, again.account.sources_unlinked), (5, 5, 0));
+        assert_eq!(
+            (count_of(&broker, "SELECT count(*) FROM message_source"), count_of(&broker, "SELECT count(*) FROM message_source_link")),
+            (5, 1)
+        );
+        assert!(source(&broker, &sources, "k1@example.com").contains(&source_path(&sources, &hash_of(&bodies[0])).display().to_string()));
+    }
+
+    #[test]
+    fn the_account_refuses_a_total_that_does_not_fit_in_64_bits() {
+        let mut a = Account::default();
+        a.kept.add(u64::MAX).unwrap();
+        assert!(a.note(mailbox::Outcome::Kept, 1).unwrap_err().contains("64 bits"));
+        a.outside.add(1).unwrap();
+        assert!(a.total().unwrap_err().contains("64 bits"));
+        assert!(Account::default().note(mailbox::Outcome::Skipped("Nope"), 1).is_err());
     }
 
     #[test]
