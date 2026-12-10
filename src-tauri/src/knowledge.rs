@@ -1163,7 +1163,7 @@ mod tests {
 
     #[test]
     fn the_ninth_batch_keeps_the_index_in_step_with_the_table() {
-        assert_eq!(crate::app_state::MIGRATIONS.len(), 9);
+        assert!(crate::app_state::MIGRATIONS.len() >= 9, "the ninth batch is the knowledge tables");
         let conn = memory();
         put_item(&conn, &item("https://a.example/1", "a.example", "One", "zebra", 100)).unwrap();
         conn.execute("DELETE FROM kb_item", []).unwrap();

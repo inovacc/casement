@@ -88,6 +88,10 @@ const host: PanelHost = {
     const offConsult = subscribe<{ text: string }>("consult", (read) => {
       listener({ kind: "show", note: { id: "consult", text: read.text, mark: "your question and Lumi's objections were sent to a ChatGPT temporary chat; the exchange is kept on this computer" } });
     });
+    // A refine run in a ChatGPT project (`src-tauri/src/refine.rs`): sent, answered or why it stopped.
+    const offRefine = subscribe<{ text: string }>("refine", (read) => {
+      listener({ kind: "show", note: { id: "refine", text: read.text, mark: "your seed was sent as one message to a chat of a ChatGPT project; the answer is kept on this computer" } });
+    });
     // Another Lumi asking to pair (`src-tauri/src/peers_host.rs`): its logo, its name, what it can do, accept or refuse.
     const offPair = subscribe<{ done?: boolean; text?: string; name?: string; image?: string | null }>("peer-pair", (ask) => {
       if (ask.done) listener({ kind: "remove", id: "peer-pair" });
@@ -119,6 +123,7 @@ const host: PanelHost = {
       offMail();
       offChatgpt();
       offConsult();
+      offRefine();
       offPair();
       offCompanionQr();
       offCompanionNote();
@@ -434,6 +439,17 @@ Use /app <name> [words], or /app close <name>.`;
       kind: "action",
       run: async (args) => {
         try { return await invoke<string>("consult_run", { args }); }
+        catch (error) { return String(error).replace(/^Error:\s*/, ""); }
+      },
+    },
+    {
+      name: "refine",
+      aliases: ["refinar"],
+      line: "Refining a design: your seed (text or a file) goes with the saved prompt as one first message to a new chat of a ChatGPT project, and the answer is kept.",
+      usage: "/refine [project=<name>] <text> | /refine [project=<name>] file <path> | /refine status",
+      kind: "action",
+      run: async (args) => {
+        try { return await invoke<string>("refine_run", { args }); }
         catch (error) { return String(error).replace(/^Error:\s*/, ""); }
       },
     },

@@ -79,6 +79,7 @@ mod preferences;
 mod progress;
 mod protocol;
 mod recruiters;
+mod refine;
 mod registry;
 mod release_manifest;
 mod schedule;
@@ -463,7 +464,7 @@ pub fn run() {
         // without making a window. The first shows its main window, hidden to the tray or not, takes it out of the taskbar
         // and gives it the focus; while it is still starting, its own start shows the window and nothing is done here. A
         // second start that itself asks for no window (the start with Windows, while one already runs) shows nothing.
-        .plugin(tauri_plugin_single_instance::init(|app, args, _folder| {
+        .plugin(tauri_plugin_single_instance::init(|app, args, folder| {
             if !app.state::<Ready>().0.load(Ordering::SeqCst) || shell::starts_hidden(args.iter().skip(1)) {
                 return;
             }
@@ -472,6 +473,10 @@ pub fn run() {
                 if let Err(e) = agent_lumi::deliver(app, &line, reply.as_deref()) {
                     eprintln!("casement --lumi: {e}");
                 }
+                return;
+            }
+            // `casement refine <file or text>` (`refine.rs`): the second start's working folder resolves a relative file; the window is not raised.
+            if refine::command_line(app, args.iter().skip(1), std::path::Path::new(&folder)) {
                 return;
             }
             shell::open_window(app);
@@ -618,6 +623,7 @@ pub fn run() {
             dossier::dossier_run,
             chatgpt_export::chatgpt_run,
             chatgpt_consult::consult_run,
+            refine::refine_run,
             devtools::pagelog_run,
             diagnose::diagnose_run,
             diagnose::diagnose_begin,
@@ -833,6 +839,10 @@ pub fn run() {
             // The scheduler runs the jobs the `schedule` table holds: the rows marked at start once, the interval rows when due.
             // Instagram's collect, when set up here, is the row the table starts with (`schedule.rs`).
             schedule::start(app.handle());
+            // `casement refine <file or text>` on this first start: the same run a second start hands in (`refine.rs`).
+            if let Ok(cwd) = std::env::current_dir() {
+                refine::command_line(app.handle(), std::env::args().skip(1), &cwd);
+            }
             // `--open <app id>` on this first start opens that application once the shell is ready, as a second start does.
             if let Some(id) = shell::opens(std::env::args().skip(1)) {
                 let handle = app.handle().clone();

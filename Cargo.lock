@@ -888,6 +888,7 @@ dependencies = [
  "fastembed",
  "flate2",
  "google",
+ "intake",
  "ipc",
  "jobs-contract",
  "jobs-store",
@@ -3394,6 +3395,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "intake"
+version = "0.1.0"
+dependencies = [
+ "encoding_rs",
+ "oem_cp",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "intrusive-collections"
 version = "0.9.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4484,6 +4494,15 @@ dependencies = [
  "objc2-app-kit",
  "objc2-core-foundation",
  "objc2-foundation",
+]
+
+[[package]]
+name = "oem_cp"
+version = "2.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8c7959d3349f484aec36462f98226983578bf7d33f9b034c32967489c7000e1f"
+dependencies = [
+ "phf 0.11.3",
 ]
 
 [[package]]

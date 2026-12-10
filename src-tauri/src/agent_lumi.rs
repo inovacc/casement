@@ -39,6 +39,20 @@ pub(crate) fn valid_name(name: &str) -> bool {
         && name.as_bytes()[0] != b'-'
 }
 
+/// Why a line of `len` bytes is refused: empty or over [`LINE_MAX`].
+pub(crate) fn size_refusal(len: usize) -> String {
+    format!("the line must hold 1 to {LINE_MAX} bytes (it held {len})")
+}
+
+/// Writes `text` whole to the reply file `name`, through a temporary file so a reader never sees half of it.
+pub(crate) fn write_reply(name: &str, text: &str) -> Result<(), String> {
+    let folder = folder();
+    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    let part = folder.join(format!("{name}.part"));
+    std::fs::write(&part, text).map_err(|e| e.to_string())?;
+    std::fs::rename(&part, folder.join(format!("{name}.txt"))).map_err(|e| e.to_string())
+}
+
 /// The line and the reply name the arguments carry, when they carry a line.
 pub(crate) fn asked<I, S>(args: I) -> Option<(String, Option<String>)>
 where
@@ -50,10 +64,26 @@ where
     Some((line, crate::shell::valued(args.iter(), REPLY_ARG)))
 }
 
+/// The refusal of a line that arrived with characters already lost (U+FFFD): the sender's shell wrote it in another
+/// encoding, and Lumi would act on a text its author did not write (BUGS B-text-reaches-a-page-with-its-accents-replaced).
+pub(crate) fn broken_refusal(line: &str) -> Option<String> {
+    let lost = intake::check(line, intake::Language::Unknown).replacement_chars;
+    (lost > 0).then(|| {
+        format!("the line holds {lost} broken characters (U+FFFD): it was not written in UTF-8 by its sender, and it was not delivered")
+    })
+}
+
 /// Hands `line` to Lumi's panel; with `reply`, the answer is written to that name when the panel gives it.
 pub(crate) fn deliver(app: &AppHandle, line: &str, reply: Option<&str>) -> Result<(), String> {
-    if line.trim().is_empty() || line.len() > LINE_MAX {
-        return Err(format!("the line must hold 1 to {LINE_MAX} bytes"));
+    let refused = if line.trim().is_empty() || line.len() > LINE_MAX { Some(size_refusal(line.len())) } else { broken_refusal(line) };
+    if let Some(refusal) = refused {
+        // A caller waiting for an answer file is told why there is none (BUGS B-agent-channel-drops-a-long-line-without-an-answer).
+        if let Some(name) = reply.filter(|name| valid_name(name)) {
+            if let Err(e) = write_reply(name, &format!("{refusal}.")) {
+                eprintln!("casement --lumi: the refusal could not be written: {e}");
+            }
+        }
+        return Err(refusal);
     }
     if reply.is_some_and(|name| !valid_name(name)) {
         return Err("the reply name takes a-z, 0-9 and -, 40 at most".into());
@@ -76,11 +106,7 @@ pub(crate) fn agent_reply(webview: Webview, id: u64, text: String, pending: Stat
     }
     let mut replies = pending.replies.lock().map_err(|_| "the reply table is unavailable".to_owned())?;
     let Some(name) = replies.get(&id).cloned() else { return Ok(()) };
-    let folder = folder();
-    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
-    let part = folder.join(format!("{name}.part"));
-    std::fs::write(&part, &text).map_err(|e| e.to_string())?;
-    std::fs::rename(&part, folder.join(format!("{name}.txt"))).map_err(|e| e.to_string())?;
+    write_reply(&name, &text)?;
     replies.remove(&id);
     Ok(())
 }
@@ -102,6 +128,19 @@ mod tests {
         assert!(!valid_name(r"..\a"));
         assert!(!valid_name("a/b"));
         assert!(!valid_name("c:a"));
+    }
+
+    #[test]
+    fn a_refused_line_says_its_size_and_the_limit() {
+        assert_eq!(size_refusal(5000), "the line must hold 1 to 4096 bytes (it held 5000)");
+        assert!(size_refusal(0).contains("(it held 0)"));
+    }
+
+    #[test]
+    fn a_line_that_lost_characters_is_refused_with_their_count() {
+        assert!(broken_refusal("mensajer\u{FFFD}a de p\u{FFFD}gina").unwrap().contains("2 broken characters"));
+        assert_eq!(broken_refusal("/kb about día"), None);
+        assert_eq!(broken_refusal("/tab run https://a.test/?a=b"), None);
     }
 
     #[test]
