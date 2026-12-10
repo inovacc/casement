@@ -672,8 +672,17 @@ fn page_builder(app: &AppHandle, id: u32, profile: &str, url: Url) -> Result<Web
         // `location.href` to that link reached accounts.google.com/v3/signin/identifier); any other opens in a Browser tab.
         .on_new_window({
             let opener = app.clone();
-            move |url: Url, _features| {
+            move |url: Url, features| {
                 eprintln!("tabs: page {id} asked for a new window on {}", url.host_str().unwrap_or("no host"));
+                // A sign-in popup is a real window of the tab: the page that opened it waits for its answer and closes it
+                // (2026-12-10, Reddit's Google button, built with `ux_mode=popup`: moved into the tab, the sign-in had no
+                // window to answer to; `docs/BUGS.md` B-google-sign-in-popup-is-moved-into-the-tab). Only a window the page
+                // gave a size to (a popup, not a `target="_blank"` link) on one of the application's sign-in hosts; the
+                // engine opens it in the tab's own profile.
+                if sign_in_popup(scripts_app, &url, features.size().is_some()) {
+                    eprintln!("tabs: page {id}: a sign-in popup, opened as a window");
+                    return tauri::webview::NewWindowResponse::Allow;
+                }
                 let opener = opener.clone();
                 std::thread::spawn(move || new_window(&opener, id, url));
                 tauri::webview::NewWindowResponse::Deny
@@ -1017,6 +1026,36 @@ fn new_window(app: &AppHandle, id: u32, url: Url) {
 fn of_app(def: &apps::App, url: &Url) -> bool {
     def.start.into_iter().chain(apps::also(def.id).iter().copied()).any(|home| same_site(home, url))
         || (matches!(url.scheme(), "http" | "https") && url.host_str().is_some_and(|host| apps::knows(def, host)))
+}
+
+/// Whether a page's request for a new window is a sign-in popup of its application `of`: an https address on one of the
+/// application's sign-in hosts (`apps::sign_in_hosts`), asked for with a size. A link that opens a new tab has none.
+fn sign_in_popup(of: Option<&str>, url: &Url, sized: bool) -> bool {
+    sized
+        && url.scheme() == "https"
+        && of.zip(url.host_str()).is_some_and(|(app, host)| apps::sign_in_hosts(app).iter().any(|domain| apps::under_host(host, domain)))
+}
+
+#[cfg(test)]
+mod sign_in_popup_tests {
+    use super::*;
+
+    fn url(s: &str) -> Url {
+        Url::parse(s).unwrap()
+    }
+
+    #[test]
+    fn only_a_sized_https_window_on_the_applications_sign_in_host_is_a_popup() {
+        let google = url("https://accounts.google.com/gsi/select");
+        assert!(sign_in_popup(Some("reddit"), &google, true));
+        assert!(!sign_in_popup(Some("reddit"), &google, false), "a link to a new tab has no size");
+        assert!(!sign_in_popup(None, &google, true), "a tab of no application");
+        assert!(!sign_in_popup(Some("whatsapp"), &google, true), "an application with no Google sign-in");
+        assert!(!sign_in_popup(Some("reddit"), &url("http://accounts.google.com/"), true), "not https");
+        assert!(!sign_in_popup(Some("reddit"), &url("https://accounts.google.com.evil.example/"), true));
+        assert!(!sign_in_popup(Some("reddit"), &url("https://www.reddit.com/login"), true), "its own host is not a sign-in host");
+        assert!(sign_in_popup(Some("teams"), &url("https://login.microsoftonline.com/common/oauth2"), true));
+    }
 }
 
 fn same_site(start: &str, url: &Url) -> bool {
