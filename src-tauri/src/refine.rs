@@ -55,7 +55,7 @@ const CHATGPT_URL: &str = "https://chatgpt.com/";
 const WRITTEN: &str = "refine_run.written";
 
 const USAGE: &str =
-    "Use /refine <text>, /refine file <path>, /refine status or /refine deliver [<tag>]; put project=<name> first to choose the ChatGPT project (default Casement).";
+    "Use /refine <text>, /refine file <path>, /refine status [<tag>] or /refine deliver [<tag>] [again]; put project=<name> first to choose the ChatGPT project (default Casement).";
 /// The text sent to a run's chat to make ChatGPT deliver the file (the saved prompt's own trigger).
 const DELIVER_TEXT: &str = "ok, generar archivo";
 /// The most characters of a run's tag given to `deliver`.
@@ -107,10 +107,14 @@ pub(crate) enum Seed {
 /// What `/refine` was asked.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Parsed {
-    Status,
-    /// `deliver [<tag>]`: the file of a run's chat; no tag is the latest run.
+    /// `status [<tag>]`: the run tagged, or the latest.
+    Status {
+        tag: Option<String>,
+    },
+    /// `deliver [<tag>] [again]`: the file of a run's chat; no tag is the latest run; `again` asks for the file once more.
     Deliver {
         tag: Option<String>,
+        again: bool,
     },
     Run {
         project: String,
@@ -182,6 +186,16 @@ pub(crate) fn read_seed(path: &Path) -> Result<String, String> {
     check_seed(&intake::from_bytes(&bytes, SEED_LANGUAGE).text)
 }
 
+/// A run's tag as typed: letters and digits, one to [`TAG_MAX`] characters.
+fn is_tag(text: &str) -> bool {
+    !text.is_empty() && text.chars().count() <= TAG_MAX && text.chars().all(|c| c.is_ascii_alphanumeric())
+}
+
+/// The word that asks for the file once more after it was asked for.
+fn is_again(word: &str) -> bool {
+    word.eq_ignore_ascii_case("again") || word.eq_ignore_ascii_case("otra")
+}
+
 /// `/refine`'s words: `[project=<name>] <text>`, `[project=<name>] file <path>` or `status`.
 pub(crate) fn parse_args(args: &str) -> Result<Parsed, String> {
     let mut rest = args.trim();
@@ -197,19 +211,32 @@ pub(crate) fn parse_args(args: &str) -> Result<Parsed, String> {
     if rest.is_empty() {
         return Err(USAGE.into());
     }
-    if rest.eq_ignore_ascii_case("status") {
-        return Ok(Parsed::Status);
-    }
     let (word, tail) = split_word(rest);
+    if word.eq_ignore_ascii_case("status") {
+        let named = tail.trim();
+        if named.is_empty() {
+            return Ok(Parsed::Status { tag: None });
+        }
+        // `status <tag>`; any other words after it are a seed that starts with the word "status".
+        if is_tag(named) {
+            return Ok(Parsed::Status { tag: Some(named.to_owned()) });
+        }
+    }
     if ["deliver", "entregar", "archivo"].iter().any(|w| word.eq_ignore_ascii_case(w)) {
-        let tag = tail.trim();
-        if tag.is_empty() {
-            return Ok(Parsed::Deliver { tag: None });
-        }
-        if tag.chars().count() <= TAG_MAX && tag.chars().all(|c| c.is_ascii_alphanumeric()) {
-            return Ok(Parsed::Deliver { tag: Some(tag.to_owned()) });
-        }
-        return Err(format!("A run's tag is letters and digits, at most {TAG_MAX}. {USAGE}"));
+        let bad_tag = || Err(format!("A run's tag is letters and digits, at most {TAG_MAX}; `again` may follow it. {USAGE}"));
+        let words: Vec<&str> = tail.split_whitespace().collect();
+        let (tag, again) = match words.as_slice() {
+            [] => (None, false),
+            [one] if is_again(one) => (None, true),
+            [one] => (Some(*one), false),
+            [tag, again] if is_again(again) => (Some(*tag), true),
+            _ => return bad_tag(),
+        };
+        return match tag {
+            None => Ok(Parsed::Deliver { tag: None, again }),
+            Some(t) if is_tag(t) => Ok(Parsed::Deliver { tag: Some(t.to_owned()), again }),
+            Some(_) => bad_tag(),
+        };
     }
     if word.eq_ignore_ascii_case("file") {
         let path = tail.trim().trim_matches('"').trim();
@@ -477,6 +504,29 @@ fn download_changed_sentence() -> &'static str {
     "The page's download button changed before it was pressed; nothing was downloaded."
 }
 
+fn stale_hook_sentence() -> &'static str {
+    "This ChatGPT tab still carries an earlier capture script; reload the tab (or restart Casement) and run /refine deliver again; nothing was sent."
+}
+
+fn already_asked_sentence(tag: &str, at: &str) -> String {
+    format!(
+        "Refine {tag}: the file was already asked for in this run's chat at {at} and the last answer offers none; nothing was sent. `/refine deliver {tag} again` asks once more."
+    )
+}
+
+fn other_chat_sentence() -> &'static str {
+    "The message was sent but the ChatGPT tab is on another chat; nothing was downloaded."
+}
+
+fn left_chat_sentence() -> &'static str {
+    "The ChatGPT tab left the run's chat; nothing was sent or downloaded from it."
+}
+
+/// Whether a chat's last answer offers a file: exactly one `Download file` button and a file name.
+fn offers_file(downloads: u64, name: &str) -> bool {
+    downloads == 1 && !name.trim().is_empty()
+}
+
 fn skipped_sentence(tag: &str, name: &str, mime: &str, bytes: u64, why: &str) -> String {
     format!("Refine {tag}: ChatGPT delivered {name} ({mime}, {bytes} bytes); it was not brought back ({why}); nothing was kept.")
 }
@@ -555,6 +605,8 @@ pub(crate) struct Row {
     /// The file `deliver` brought in: its path (empty when none) and its size.
     pub(crate) file_path: String,
     pub(crate) file_bytes: i64,
+    /// When the phrase asking for the file was sent (empty when it was not).
+    pub(crate) file_asked_at: String,
 }
 
 fn to_i64(n: usize) -> Result<i64, String> {
@@ -623,30 +675,55 @@ pub(crate) fn failed(conn: &Connection, tag: &str, note: &str, at: i64) -> Resul
     moved(n, tag, "started or sent")
 }
 
+const ROW_SELECT: &str = "SELECT tag, project, seed_chars, prompt_chars, state, chat_path, answer_chars, started_at, ended_at, note, COALESCE(file_path, ''), COALESCE(file_bytes, 0), COALESCE(file_asked_at, '') FROM refine_run";
+
+fn row_from(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
+    Ok(Row {
+        tag: r.get(0)?,
+        project: r.get(1)?,
+        seed_chars: r.get(2)?,
+        prompt_chars: r.get(3)?,
+        state: r.get(4)?,
+        chat_path: r.get(5)?,
+        answer_chars: r.get(6)?,
+        started_at: r.get(7)?,
+        ended_at: r.get(8)?,
+        note: r.get(9)?,
+        file_path: r.get(10)?,
+        file_bytes: r.get(11)?,
+        file_asked_at: r.get(12)?,
+    })
+}
+
 /// The newest run.
 pub(crate) fn last(conn: &Connection) -> Result<Option<Row>, String> {
-    conn.query_row(
-        "SELECT tag, project, seed_chars, prompt_chars, state, chat_path, answer_chars, started_at, ended_at, note, COALESCE(file_path, ''), COALESCE(file_bytes, 0) FROM refine_run ORDER BY id DESC LIMIT 1",
-        [],
-        |r| {
-            Ok(Row {
-                file_path: r.get(10)?,
-                file_bytes: r.get(11)?,
-                tag: r.get(0)?,
-                project: r.get(1)?,
-                seed_chars: r.get(2)?,
-                prompt_chars: r.get(3)?,
-                state: r.get(4)?,
-                chat_path: r.get(5)?,
-                answer_chars: r.get(6)?,
-                started_at: r.get(7)?,
-                ended_at: r.get(8)?,
-                note: r.get(9)?,
-            })
-        },
-    )
-    .optional()
-    .map_err(|e| e.to_string())
+    conn.query_row(&format!("{ROW_SELECT} ORDER BY id DESC LIMIT 1"), [], row_from).optional().map_err(|e| e.to_string())
+}
+
+/// The run tagged `tag`.
+pub(crate) fn row_of(conn: &Connection, tag: &str) -> Result<Option<Row>, String> {
+    conn.query_row(&format!("{ROW_SELECT} WHERE tag = ?1"), params![tag], row_from).optional().map_err(|e| e.to_string())
+}
+
+/// Records that the phrase asking for the file was sent in run `tag`'s chat, at `at`: the time as `status` shows it.
+pub(crate) fn asked(conn: &Connection, tag: &str, at: i64) -> Result<(), String> {
+    let n = conn
+        .execute("UPDATE refine_run SET file_asked_at = ?2 WHERE tag = ?1", params![tag, when(at)])
+        .map_err(|e| e.to_string())?;
+    if n == 1 {
+        Ok(())
+    } else {
+        Err(format!("refine run {tag} was not found"))
+    }
+}
+
+/// When the file was asked for in run `tag`'s chat; empty when it was not.
+pub(crate) fn file_asked(conn: &Connection, tag: &str) -> Result<String, String> {
+    let at: Option<String> = conn
+        .query_row("SELECT COALESCE(file_asked_at, '') FROM refine_run WHERE tag = ?1", params![tag], |r| r.get(0))
+        .optional()
+        .map_err(|e| e.to_string())?;
+    Ok(at.unwrap_or_default())
 }
 
 /// The run `deliver` is for: the one tagged `tag`, or the newest; its tag, project and chat path (empty when it never reached
@@ -691,6 +768,9 @@ pub(crate) fn status_text(row: Option<&Row>) -> String {
     }
     if r.state == "answered" {
         parts.push(format!("answer {} characters, kept in {}", r.answer_chars, r.tag));
+    }
+    if !r.file_asked_at.is_empty() {
+        parts.push(format!("file asked {}", r.file_asked_at));
     }
     if !r.file_path.is_empty() {
         parts.push(format!("file {} ({} bytes)", r.file_path, r.file_bytes));
@@ -1028,12 +1108,34 @@ fn run(app: &AppHandle, tag: &str, project: &str, message: &str) -> Result<Strin
 struct Card {
     bodies: u64,
     downloads: u64,
+    name: String,
+}
+
+impl Card {
+    /// Whether the last answer offers a file ([`offers_file`]).
+    fn offers(&self) -> bool {
+        offers_file(self.downloads, &self.name)
+    }
 }
 
 fn read_card(page: &Webview, after: &str) -> Result<Card, Fail> {
     let v = eval(page, CARD_JS).map_err(|e| fail("card-read", format!("ChatGPT's page could not be read ({e}){after}.")))?;
     let count = |key: &str| crate::page_download::number_of(&v[key]).unwrap_or(0);
-    Ok(Card { bodies: count("bodies"), downloads: count("downloads") })
+    Ok(Card { bodies: count("bodies"), downloads: count("downloads"), name: clean_text(v["name"].as_str().unwrap_or_default(), 200) })
+}
+
+/// The tab's path now.
+fn current_path(page: &Webview) -> Option<String> {
+    eval(page, "({p:location.pathname})").ok().and_then(|v| v["p"].as_str().map(str::to_owned))
+}
+
+/// Fails unless the tab is on the run's chat now.
+fn on_chat(page: &Webview, chat: &str) -> Result<(), Fail> {
+    if current_path(page).as_deref() == Some(chat) {
+        Ok(())
+    } else {
+        Err(fail("left-chat", left_chat_sentence()))
+    }
 }
 
 /// Goes to the run's chat when the tab is not on it, and waits for the message box and the path (at most [`READY`]).
@@ -1075,20 +1177,33 @@ fn wait_card(page: &Webview) -> Result<Card, Fail> {
     }
 }
 
-/// Presses the file's download button in the page with the capture hook installed, takes the text it captured and keeps it as
-/// `<consults>\<tag>\file\<safe name>`.
-fn keep_file(app: &AppHandle, page: &Webview, tag: &str) -> Result<String, Fail> {
+/// Installs and arms the capture hook, presses the file's download button and waits for what the hook captured. The caller
+/// disarms the hook afterwards.
+fn capture(page: &Webview, chat: &str) -> Result<crate::page_download::Captured, Fail> {
     crate::page_download::install(page).map_err(|e| fail("hook", format!("{e}; nothing was downloaded.")))?;
+    on_chat(page, chat)?;
+    crate::page_download::arm(page).map_err(|e| fail("hook", format!("{e}; nothing was downloaded.")))?;
     let v = eval(page, DOWNLOAD_JS)
         .map_err(|e| fail("download", format!("The page could not be asked for the file ({e}); nothing was downloaded.")))?;
     if v["r"] != "clicked" {
         return Err(fail("download-changed", download_changed_sentence()));
     }
-    let got = crate::page_download::take(page, DOWNLOAD_WAIT).map_err(|e| fail("download", format!("{e}; nothing was kept.")))?;
-    match got {
+    crate::page_download::take(page, DOWNLOAD_WAIT).map_err(|e| fail("download", format!("{e}; nothing was kept.")))
+}
+
+/// Captures the file's download in the page with the capture hook armed, takes the text it captured and keeps it as
+/// `<consults>\<tag>\file\<safe name>`.
+fn keep_file(app: &AppHandle, page: &Webview, tag: &str, chat: &str) -> Result<String, Fail> {
+    let captured = capture(page, chat);
+    // Whatever the capture ended in, the hook stops watching: a download the person starts is never touched.
+    if let Err(e) = crate::page_download::disarm(page) {
+        eprintln!("refine: {e}");
+    }
+    match captured? {
         crate::page_download::Captured::Nothing => Err(fail("no-capture", nothing_captured_sentence())),
         crate::page_download::Captured::Skipped { name, mime, bytes, why } => {
-            Err(fail("file-skipped", skipped_sentence(tag, &name, &mime, bytes, &why)))
+            let shown = crate::page_download::safe_name(&name);
+            Err(fail("file-skipped", skipped_sentence(tag, &shown, &mime, bytes, &why)))
         }
         crate::page_download::Captured::Text { name, bytes, text, .. } => {
             let len = u64::try_from(text.len()).unwrap_or(u64::MAX);
@@ -1115,11 +1230,21 @@ fn keep_file(app: &AppHandle, page: &Webview, tag: &str) -> Result<String, Fail>
 
 /// Brings the file of run `tag`'s chat `chat`: when the last answer already holds exactly one file, it is downloaded; else
 /// "ok, generar archivo" is sent once (the box must be empty) and the answer is waited for.
-fn deliver(app: &AppHandle, tag: &str, chat: &str) -> Result<String, Fail> {
+///
+/// The phrase is sent at most once per run unless `again`: `asked_at` (empty when never) is the time it was last sent. An
+/// earlier, unarmed capture script in the tab is refused before anything is sent or pressed.
+fn deliver(app: &AppHandle, tag: &str, chat: &str, asked_at: &str, again: bool) -> Result<String, Fail> {
     let page = chatgpt_page(app)?;
     open_chat(&page, chat)?;
+    if crate::page_download::stale(&page).map_err(|e| fail("hook", format!("{e}; nothing was sent.")))? {
+        return Err(fail("stale-hook", stale_hook_sentence()));
+    }
     let card = wait_card(&page)?;
-    if card.downloads != 1 {
+    if !card.offers() {
+        if !asked_at.is_empty() && !again {
+            return Err(fail("already-asked", already_asked_sentence(tag, asked_at)));
+        }
+        on_chat(&page, chat)?;
         let held = read_box(&page)?;
         if held.n != 0 {
             return Err(fail("box-not-empty", box_held_sentence(held.n)));
@@ -1130,19 +1255,26 @@ fn deliver(app: &AppHandle, tag: &str, chat: &str) -> Result<String, Fail> {
             return Err(fail("fill-mismatch", mismatch_sentence(in_box, expected)));
         }
         press_send(&page)?;
-        confirm_sent(&page)?;
+        let now_on = confirm_sent(&page)?;
+        // The phrase is sent: it is recorded before anything else can fail, so a second command does not send it again.
+        if let Err(e) = write_db(app, |conn| asked(conn, tag, now_secs())) {
+            eprintln!("refine: {e}");
+        }
+        if now_on != chat {
+            return Err(fail("other-chat", other_chat_sentence()));
+        }
         let reply = answer(&page, card.bodies)
             .map_err(|e| fail("no-answer", format!("No answer was kept ({e}); the chat is in the ChatGPT tab.")))?;
         let after = read_card(&page, "")?;
-        if after.downloads != 1 {
+        if !after.offers() {
             return Err(fail("no-file", no_file_sentence(reply.chars().count())));
         }
     }
-    keep_file(app, &page, tag)
+    keep_file(app, &page, tag, chat)
 }
 
 /// Starts a delivery on a thread of its own: checks the grants, finds the run and takes the one slot.
-fn start_deliver(app: &AppHandle, tag: Option<&str>) -> Result<String, String> {
+fn start_deliver(app: &AppHandle, tag: Option<&str>, again: bool) -> Result<String, String> {
     let grants = app
         .try_state::<crate::theme::Store>()
         .and_then(|s| s.0.lock().ok().map(|p| (p.site_capability("chatgpt", "page_read"), p.site_capability("chatgpt", "page_actions"))));
@@ -1155,12 +1287,15 @@ fn start_deliver(app: &AppHandle, tag: Option<&str>) -> Result<String, String> {
         .map_err(|_| "The refine runs could not be read; nothing was sent.".to_owned())?;
     let Some((run_tag, _project, stored)) = found else { return Err(no_run_sentence(tag)) };
     let chat = chat_path(&stored).ok_or_else(|| no_chat_sentence(&run_tag))?;
+    let asked_at = broker
+        .shell_read(crate::app_state::DOMAIN, |conn| file_asked(conn, &run_tag))
+        .map_err(|_| "The refine runs could not be read; nothing was sent.".to_owned())?;
     let held = Held::take().ok_or_else(|| BUSY.to_owned())?;
     let sentence = deliver_started_sentence(&run_tag);
     let app = app.clone();
     std::thread::spawn(move || {
         let _held = held;
-        let text = match deliver(&app, &run_tag, &chat) {
+        let text = match deliver(&app, &run_tag, &chat, &asked_at, again) {
             Ok(text) => text,
             Err(f) => f.sentence,
         };
@@ -1216,10 +1351,22 @@ fn start_run(app: &AppHandle, project: &str, seed: Seed, reply: Option<String>) 
     Ok(sentence)
 }
 
-fn status(app: &AppHandle) -> String {
+/// What `/refine status [<tag>]` answers for the run read (None when there is none).
+pub(crate) fn status_answer(tag: Option<&str>, row: Option<&Row>) -> String {
+    match (tag, row) {
+        (Some(tag), None) => format!("No refine run is tagged {tag}."),
+        _ => status_text(row),
+    }
+}
+
+fn status(app: &AppHandle, tag: Option<&str>) -> String {
     let Some(broker) = app.try_state::<Arc<Broker>>() else { return NO_DATABASE.replace("; nothing was sent", "") };
-    match broker.shell_read(crate::app_state::DOMAIN, last) {
-        Ok(row) => status_text(row.as_ref()),
+    let read = broker.shell_read(crate::app_state::DOMAIN, |conn| match tag {
+        Some(tag) => row_of(conn, tag),
+        None => last(conn),
+    });
+    match read {
+        Ok(row) => status_answer(tag, row.as_ref()),
         Err(_) => "The refine runs could not be read.".into(),
     }
 }
@@ -1228,8 +1375,8 @@ fn status(app: &AppHandle) -> String {
 pub(crate) fn start(app: &AppHandle, args: &str) -> String {
     match parse_args(args) {
         Err(e) => e,
-        Ok(Parsed::Status) => status(app),
-        Ok(Parsed::Deliver { tag }) => start_deliver(app, tag.as_deref()).unwrap_or_else(|e| e),
+        Ok(Parsed::Status { tag }) => status(app, tag.as_deref()),
+        Ok(Parsed::Deliver { tag, again }) => start_deliver(app, tag.as_deref(), again).unwrap_or_else(|e| e),
         Ok(Parsed::Run { project, seed }) => start_run(app, &project, seed, None).unwrap_or_else(|e| e),
     }
 }
@@ -1346,8 +1493,12 @@ mod tests {
             parse_args("file \"seed.md\"").unwrap(),
             Parsed::Run { project: "Casement".into(), seed: Seed::File(PathBuf::from("seed.md")) }
         );
-        assert_eq!(parse_args("status").unwrap(), Parsed::Status);
-        assert_eq!(parse_args("project=X status").unwrap(), Parsed::Status);
+        assert_eq!(parse_args("status").unwrap(), Parsed::Status { tag: None });
+        assert_eq!(parse_args("project=X status").unwrap(), Parsed::Status { tag: None });
+        assert_eq!(parse_args("status 01ABC").unwrap(), Parsed::Status { tag: Some("01ABC".into()) });
+        assert_eq!(parse_args("STATUS  T1 ").unwrap(), Parsed::Status { tag: Some("T1".into()) });
+        assert!(matches!(parse_args("status of it").unwrap(), Parsed::Run { .. }), "words that are not one tag are a seed");
+        assert!(matches!(parse_args("status a-b").unwrap(), Parsed::Run { .. }));
         assert!(matches!(parse_args("status of the app").unwrap(), Parsed::Run { .. }));
         assert!(matches!(parse_args("files are many").unwrap(), Parsed::Run { seed: Seed::Text(_), .. }));
     }
@@ -1628,15 +1779,22 @@ mod tests {
 
     #[test]
     fn deliver_takes_an_optional_tag_of_letters_and_digits_and_file_keeps_its_meaning() {
-        let deliver = |t: Option<&str>| Parsed::Deliver { tag: t.map(str::to_owned) };
-        assert_eq!(parse_args("deliver").unwrap(), deliver(None));
-        assert_eq!(parse_args("  ENTREGAR ").unwrap(), deliver(None));
-        assert_eq!(parse_args("archivo 01ABCxyz9").unwrap(), deliver(Some("01ABCxyz9")));
-        assert_eq!(parse_args("project=X deliver T1").unwrap(), deliver(Some("T1")));
+        let deliver = |t: Option<&str>, again: bool| Parsed::Deliver { tag: t.map(str::to_owned), again };
+        assert_eq!(parse_args("deliver").unwrap(), deliver(None, false));
+        assert_eq!(parse_args("  ENTREGAR ").unwrap(), deliver(None, false));
+        assert_eq!(parse_args("archivo 01ABCxyz9").unwrap(), deliver(Some("01ABCxyz9"), false));
+        assert_eq!(parse_args("project=X deliver T1").unwrap(), deliver(Some("T1"), false));
+        assert_eq!(parse_args("deliver again").unwrap(), deliver(None, true));
+        assert_eq!(parse_args("deliver OTRA").unwrap(), deliver(None, true));
+        assert_eq!(parse_args("deliver T1 again").unwrap(), deliver(Some("T1"), true));
+        assert_eq!(parse_args("entregar T1 otra").unwrap(), deliver(Some("T1"), true));
         assert!(parse_args(&format!("deliver {}", "A".repeat(TAG_MAX))).is_ok());
         for bad in [
             format!("deliver {}", "A".repeat(TAG_MAX + 1)),
             "deliver a b".into(),
+            "deliver T1 again now".into(),
+            "deliver again T1".into(),
+            "deliver a-b again".into(),
             "deliver a-b".into(),
             "deliver ../x".into(),
             "deliver é".into(),
@@ -1645,7 +1803,51 @@ mod tests {
         }
         assert!(matches!(parse_args("file deliver.md").unwrap(), Parsed::Run { seed: Seed::File(_), .. }));
         assert!(matches!(parse_args("delivery of it").unwrap(), Parsed::Run { seed: Seed::Text(_), .. }));
-        assert!(USAGE.contains("/refine deliver [<tag>]"));
+        assert!(USAGE.contains("/refine deliver [<tag>] [again]") && USAGE.contains("/refine status [<tag>]"));
+    }
+
+    #[test]
+    fn the_file_is_asked_for_once_and_the_time_is_recorded_and_shown() {
+        let conn = migrated();
+        begin(&conn, "T1", "Casement", 1, 1, 1).unwrap();
+        assert_eq!(file_asked(&conn, "T1").unwrap(), "");
+        assert_eq!(file_asked(&conn, "missing").unwrap(), "");
+        assert!(asked(&conn, "missing", 5).is_err());
+        asked(&conn, "T1", 1_765_400_000).unwrap();
+        let at = file_asked(&conn, "T1").unwrap();
+        assert_eq!(at, "2025-12-10 20:53 UTC");
+        let row = row_of(&conn, "T1").unwrap().unwrap();
+        assert_eq!(row.file_asked_at, at);
+        assert!(status_text(Some(&row)).contains("file asked 2025-12-10 20:53 UTC"));
+        assert_eq!(row_of(&conn, "nope").unwrap(), None);
+        assert_eq!(last(&conn).unwrap().unwrap().tag, "T1");
+        assert_eq!(status_answer(Some("nope"), None), "No refine run is tagged nope.");
+        assert_eq!(status_answer(None, None), status_text(None));
+        assert!(status_answer(Some("T1"), Some(&row)).starts_with("Refine T1:"));
+    }
+
+    #[test]
+    fn a_card_offers_a_file_only_with_exactly_one_button_and_a_name() {
+        assert!(offers_file(1, "casement.md"));
+        assert!(!offers_file(1, ""));
+        assert!(!offers_file(1, "  "));
+        assert!(!offers_file(0, "casement.md"));
+        assert!(!offers_file(2, "casement.md"));
+    }
+
+    #[test]
+    fn the_refusals_of_a_second_ask_a_stale_tab_and_a_wrong_chat_say_what_happened() {
+        assert_eq!(
+            already_asked_sentence("T1", "2026-12-10 21:33 UTC"),
+            "Refine T1: the file was already asked for in this run's chat at 2026-12-10 21:33 UTC and the last answer offers none; nothing was sent. `/refine deliver T1 again` asks once more."
+        );
+        assert!(stale_hook_sentence().contains("reload the tab") && stale_hook_sentence().ends_with("nothing was sent."));
+        assert!(other_chat_sentence().starts_with("The message was sent") && other_chat_sentence().contains("another chat"));
+        assert!(left_chat_sentence().contains("left the run's chat"));
+        assert_eq!(
+            skipped_sentence("T1", &crate::page_download::safe_name("../x\\y.bin"), "application/zip", 9, "not text"),
+            "Refine T1: ChatGPT delivered _x_y.bin (application/zip, 9 bytes); it was not brought back (not text); nothing was kept."
+        );
     }
 
     #[test]

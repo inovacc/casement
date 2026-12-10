@@ -31,7 +31,20 @@ const POLL: Duration = Duration::from_millis(500);
 /// Installs the hook once per document (a window flag guards it). A Blob over 2 MiB (`2097152`), or one whose type does not
 /// start with `text/` and whose name does not end in `.md`, `.txt`, `.json`, `.csv`, `.yaml` or `.yml`, is prevented and recorded
 /// with `skipped` and without its content.
-pub(crate) const HOOK_JS: &str = r#"(()=>{if(window.__casementHook)return {already:true};window.__casementHook=true;window.__casementDownloads=window.__casementDownloads||[];const blobs=new Map();const orig=URL.createObjectURL.bind(URL);URL.createObjectURL=function(o){const u=orig(o);if(o instanceof Blob)blobs.set(u,o);return u};const MAX=2097152;const ok=/\.(md|txt|json|csv|yaml|yml)$/i;document.addEventListener('click',e=>{const a=e.target&&e.target.closest?e.target.closest('a[download]'):null;if(!a)return;const blob=blobs.get(a.href);if(!blob)return;e.preventDefault();e.stopImmediatePropagation();const name=a.getAttribute('download')||'';const rec={name:name,type:blob.type,size:blob.size};window.__casementDownloads.push(rec);if(blob.size>MAX){rec.skipped='too large';return}if(!(blob.type.startsWith('text/')||ok.test(name))){rec.skipped='not text';return}blob.text().then(t=>{rec.text=t},()=>{rec.skipped='unreadable'})},true);return {hooked:true}})()"#;
+///
+/// The hook is ARMED: it remembers a Blob and captures a click only while `window.__casementArmed === true`, so a download the
+/// person starts is never touched. One capture per arming: a capture disarms and forgets the remembered Blobs. The guard flag is
+/// `__casementHook2`; an earlier, unarmed build left `__casementHook` (see [`STALE_JS`]).
+pub(crate) const HOOK_JS: &str = r#"(()=>{if(window.__casementHook2)return {already:true};window.__casementHook2=true;window.__casementArmed=false;window.__casementDownloads=window.__casementDownloads||[];const blobs=new Map();const orig=URL.createObjectURL.bind(URL);URL.createObjectURL=function(o){const u=orig(o);if(window.__casementArmed===true&&o instanceof Blob)blobs.set(u,o);return u};const MAX=2097152;const ok=/\.(md|txt|json|csv|yaml|yml)$/i;document.addEventListener('click',e=>{if(window.__casementArmed!==true)return;const a=e.target&&e.target.closest?e.target.closest('a[download]'):null;if(!a)return;const blob=blobs.get(a.href);if(!blob)return;e.preventDefault();e.stopImmediatePropagation();window.__casementArmed=false;blobs.clear();const name=a.getAttribute('download')||'';const rec={name:name,type:blob.type,size:blob.size};window.__casementDownloads.push(rec);if(blob.size>MAX){rec.skipped='too large';return}if(!(blob.type.startsWith('text/')||ok.test(name))){rec.skipped='not text';return}blob.text().then(t=>{rec.text=t},()=>{rec.skipped='unreadable'})},true);return {hooked:true}})()"#;
+
+/// Arms the hook for one capture; the list of records is emptied, so a stale record is never taken.
+pub(crate) const ARM_JS: &str = "(()=>{window.__casementDownloads=[];window.__casementArmed=true;return {armed:true}})()";
+/// Disarms the hook and empties the list.
+pub(crate) const DISARM_JS: &str = "(()=>{window.__casementArmed=false;window.__casementDownloads=[];return {armed:false}})()";
+/// Whether the document carries the earlier, unarmed hook (which would capture first): `__casementHook` without `__casementHook2`.
+pub(crate) const STALE_JS: &str = "({stale:window.__casementHook===true&&window.__casementHook2!==true})";
+/// The most bytes of a captured text kept (the hook's own 2 MiB limit, checked again here).
+const TEXT_MAX: usize = 2 * 1024 * 1024;
 
 /// Returns and removes the first finished record (one with `text` or `skipped` set), or `{pending: <records not finished>}`.
 pub(crate) const TAKE_JS: &str = r#"(()=>{const l=window.__casementDownloads||[];const i=l.findIndex(r=>('text' in r)||('skipped' in r));if(i<0)return {pending:l.length};return l.splice(i,1)[0]})()"#;
@@ -78,8 +91,32 @@ pub(crate) fn parse_record(value: &Value) -> Result<Option<Captured>, String> {
     if let Some(why) = object.get("skipped").and_then(Value::as_str) {
         return Ok(Some(Captured::Skipped { name, mime, bytes, why: clean(why, 40) }));
     }
-    let text = object.get("text").and_then(Value::as_str).ok_or_else(bad)?.to_owned();
-    Ok(Some(Captured::Text { name, mime, bytes, text }))
+    let text = object.get("text").and_then(Value::as_str).ok_or_else(bad)?;
+    if text.len() > TEXT_MAX {
+        return Ok(Some(Captured::Skipped { name, mime, bytes, why: "too large".into() }));
+    }
+    Ok(Some(Captured::Text { name, mime, bytes, text: text.to_owned() }))
+}
+
+/// Whether the document still carries the earlier, unarmed capture script.
+pub(crate) fn stale(page: &Webview) -> Result<bool, String> {
+    let v = eval(page, STALE_JS).map_err(|e| format!("the page could not be checked for an earlier capture script ({e})"))?;
+    Ok(v["stale"] == Value::Bool(true))
+}
+
+/// Arms the hook for one capture (installed first with [`install`]).
+pub(crate) fn arm(page: &Webview) -> Result<(), String> {
+    let v = eval(page, ARM_JS).map_err(|e| format!("the page could not arm the download hook ({e})"))?;
+    if v["armed"] == Value::Bool(true) {
+        Ok(())
+    } else {
+        Err("the page did not confirm the armed download hook".into())
+    }
+}
+
+/// Disarms the hook; always called after a capture, whatever it ended in.
+pub(crate) fn disarm(page: &Webview) -> Result<(), String> {
+    eval(page, DISARM_JS).map(|_| ()).map_err(|e| format!("the page could not disarm the download hook ({e})"))
 }
 
 /// Puts the hook in the page's current document.
@@ -107,17 +144,28 @@ pub(crate) fn take(page: &Webview, wait: Duration) -> Result<Captured, String> {
     }
 }
 
-/// A file name that is safe to create inside a folder of ours: letters, digits, `-`, `_`, `.` and space kept, anything else
-/// `_`; leading dots and spaces removed, trailing dots and spaces too; at most 120 characters; never empty.
+/// The device names Windows reserves (a file called so, with any extension, is the device).
+fn reserved(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or_default().trim_end_matches(' ');
+    let upper = stem.to_ascii_uppercase();
+    matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ["COM", "LPT"].iter().any(|p| upper.strip_prefix(p).is_some_and(|n| matches!(n, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9")))
+}
+
+/// A file name that is safe to create inside a folder of ours. In order: letters, digits, `-`, `_`, `.` and space kept, anything
+/// else (separators included) `_`; leading dots and spaces removed; cut to 120 characters; trailing dots and spaces removed; the
+/// fallback when nothing is left; a Windows device name (`CON`, `PRN`, `AUX`, `NUL`, `COM1`..`COM9`, `LPT1`..`LPT9`, before the
+/// first dot, any case) prefixed with `_`. Never empty, never ends in `.` or space.
 pub(crate) fn safe_name(name: &str) -> String {
     let mapped: String = name.chars().map(|c| if c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ' ') { c } else { '_' }).collect();
     let cut: String = mapped.trim_start_matches(['.', ' ']).chars().take(SAFE_NAME_MAX).collect();
     // A name ending in a dot or a space is not a file name on Windows.
     let cut = cut.trim_end_matches(['.', ' ']);
-    if cut.is_empty() {
-        FALLBACK_NAME.to_owned()
+    let name = if cut.is_empty() { FALLBACK_NAME.to_owned() } else { cut.to_owned() };
+    if reserved(&name) {
+        format!("_{name}")
     } else {
-        cut.to_owned()
+        name
     }
 }
 
@@ -195,8 +243,61 @@ mod tests {
     #[test]
     fn the_page_expressions_name_what_the_hook_stands_on() {
         assert!(HOOK_JS.contains("createObjectURL") && HOOK_JS.contains("a[download]") && HOOK_JS.contains("2097152"));
-        assert!(HOOK_JS.contains("stopImmediatePropagation") && HOOK_JS.contains("window.__casementHook"));
+        assert!(HOOK_JS.contains("stopImmediatePropagation") && HOOK_JS.contains("window.__casementHook2"));
         assert!(TAKE_JS.contains("__casementDownloads") && TAKE_JS.contains("pending"));
+    }
+
+    #[test]
+    fn the_hook_acts_only_while_armed_in_the_wrapper_and_in_the_listener() {
+        let wrapper = HOOK_JS.split("document.addEventListener").next().unwrap();
+        let listener = HOOK_JS.split("document.addEventListener").nth(1).unwrap();
+        assert!(wrapper.contains("window.__casementArmed===true&&o instanceof Blob"), "the wrapper remembers only while armed");
+        assert!(listener.starts_with("('click',e=>{if(window.__casementArmed!==true)return;"), "the listener does nothing unless armed");
+        assert!(listener.contains("window.__casementArmed=false;blobs.clear();"), "one capture per arming");
+        assert!(ARM_JS.contains("__casementArmed=true") && DISARM_JS.contains("__casementArmed=false"));
+        assert!(DISARM_JS.contains("__casementDownloads=[]") && ARM_JS.contains("__casementDownloads=[]"));
+        assert!(STALE_JS.contains("__casementHook===true") && STALE_JS.contains("__casementHook2!==true"));
+    }
+
+    #[test]
+    fn a_text_over_two_mebibytes_is_skipped_and_its_content_dropped() {
+        let record = |len: usize| json!({"name":"a.md","type":"text/markdown","size":len,"text":"a".repeat(len)});
+        assert!(matches!(parse_record(&record(TEXT_MAX)).unwrap(), Some(Captured::Text { .. })), "exactly the cap");
+        assert_eq!(
+            parse_record(&record(TEXT_MAX + 1)).unwrap(),
+            Some(Captured::Skipped { name: "a.md".into(), mime: "text/markdown".into(), bytes: (TEXT_MAX + 1) as u64, why: "too large".into() })
+        );
+    }
+
+    #[test]
+    fn windows_device_names_are_prefixed_and_other_names_are_left_alone() {
+        for (given, kept) in [
+            ("CON", "_CON"),
+            ("nul.md", "_nul.md"),
+            ("com1.txt", "_com1.txt"),
+            ("LPT9", "_LPT9"),
+            ("Aux.tar.gz", "_Aux.tar.gz"),
+            ("console.md", "console.md"),
+            ("com10.txt", "com10.txt"),
+            ("com0", "com0"),
+            ("lpt", "lpt"),
+        ] {
+            assert_eq!(safe_name(given), kept, "{given:?}");
+        }
+    }
+
+    #[test]
+    fn a_safe_name_never_ends_in_a_dot_or_a_space_and_is_never_empty() {
+        assert_eq!(safe_name("report. . ."), "report");
+        assert_eq!(safe_name("a  "), "a");
+        assert_eq!(safe_name(&format!("{}x", " ".repeat(120))), "x", "the leading spaces are stripped before the cut");
+        assert_eq!(safe_name(&" ".repeat(130)), FALLBACK_NAME);
+        let cut_in_dots = format!("{}{}", "a".repeat(119), ". . .");
+        assert_eq!(safe_name(&cut_in_dots), "a".repeat(119), "the cut may leave dots at the end: removed after it");
+        for input in ["", "...", " . ", "..\\..\\x", "/etc/passwd", "name.", &"a".repeat(121), "\u{7}", "a/b:c"] {
+            let out = safe_name(input);
+            assert!(!out.is_empty() && !out.ends_with('.') && !out.ends_with(' ') && out.chars().count() <= 121, "{input:?} -> {out:?}");
+        }
     }
 
     #[test]
