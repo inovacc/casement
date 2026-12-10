@@ -63,6 +63,7 @@ mod outbound;
 mod pack_host;
 mod page_clean;
 mod page_context;
+mod page_dom;
 mod page_host;
 mod page_look;
 mod page_notify;
@@ -549,6 +550,7 @@ pub fn run() {
             tabs::tabs_list,
             tabs::tab_url,
             tabs::tab_run,
+            page_dom::tab_dom,
             jira_import::jira_run,
             jira_rovo::jira_rovo,
             video_kb::kb_run,

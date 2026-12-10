@@ -354,7 +354,7 @@ Use /app <name> [words], or /app close <name>.`;
       name: "tab",
       aliases: [],
       line: "Says the address the active tab's page is on now, read from the page itself.",
-      usage: "/tab new | url | look | find <text> | run [@<app>] <javascript>",
+      usage: "/tab new | url | look | dom [@<app>] | find <text> | run [@<app>] <javascript>",
       kind: "action",
       run: async (args) => {
         const [first, ...rest] = args.trim().split(/\s+/);
@@ -367,9 +367,10 @@ Use /app <name> [words], or /app close <name>.`;
           try { await invoke("tab_new"); return "Opened a new tab."; }
           catch (error) { return String(error).replace(/^Error:s*/, ""); }
         }
-        if (!(verb === "url" || verb === "look" || ((verb === "find" || verb === "run") && text))) return "Use /tab url, /tab look (what the page measures over three seconds, with two screenshots), /tab find <text> (where the page keeps a control with that text), or /tab run [@<app>] <javascript> (runs the line in the active tab's page and says its value, or with @<app>, as in /tab run @instagram document.title, in that application's tab without selecting it; print counts and booleans, never a field's value or a token).";
+        if (!(verb === "url" || verb === "look" || verb === "dom" || ((verb === "find" || verb === "run") && text))) return "Use /tab url, /tab look (what the page measures over three seconds, with two screenshots), /tab find <text> (where the page keeps a control with that text), /tab dom [@<app>] (keeps the whole DOM of the page, without script text, field values, typed text in editable areas or values of attributes with secret-looking names, as a compressed file and says where it is), or /tab run [@<app>] <javascript> (runs the line in the active tab's page and says its value, or with @<app>, as in /tab run @instagram document.title, in that application's tab without selecting it; print counts and booleans, never a field's value or a token).";
         try {
           if (verb === "run") return await invoke<string>("tab_run", { expression: line });
+          if (verb === "dom") return await invoke<string>("tab_dom", { target: line });
           return await (verb === "url" ? invoke<string>("tab_url") : invoke<string>("tab_look", { findText: verb === "find" ? text : null }));
         } catch (error) {
           return String(error).replace(/^Error:\s*/, "");
