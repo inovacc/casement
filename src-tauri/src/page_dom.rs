@@ -1,7 +1,12 @@
 //! `/tab dom`: the whole DOM of the live page, encoded and kept as a file, so the page can be analysed later when nobody can look
 //! at it live (another machine, a page behind a company sign-in). The expression was proven twice by hand in the live page
 //! through `/tab run` on 2026-12-09 (raw 1753631 chars, 418206 bytes kept, 48 scripts emptied, 2 fields cleared, 47730 bytes
-//! gzip, 263 ms then 60 ms). Script text and field values are removed on purpose: they are where tokens and typed secrets live.
+//! gzip, 263 ms then 60 ms), and its clearing steps twice on 2026-12-10 in a real page of 808225 characters (20 and 21 ms: 1
+//! editable area emptied, 0 attributes, 0 meta tags, 0 editable text left; the live page was not changed).
+//! Removed on purpose, because they are where tokens and typed secrets live: script text, field values, the text of editable
+//! (`contenteditable`) areas, and the values of attributes and `<meta>` tags whose name looks like a secret (`token`, `secret`,
+//! `passw`, `auth`, `session`, `csrf`, `nonce`, `api-key`, `credential`). The page title is no longer returned.
+//! NOT removed: ordinary page text, and attribute values whose name does not look secret (a token in `data-x` survives).
 //! Not captured: pages inside iframes and shadow roots (the expression reads the top document only).
 
 use base64::Engine as _;
@@ -13,8 +18,13 @@ use tauri::AppHandle;
 /// The most bytes of compressed markup a capture may hold.
 const MAX_KEPT: usize = 64 * 1024 * 1024;
 
-/// The line run in the page, as proven by hand. Its value: counts, `host`, `title` and `data` (the gzip, in base64).
-const EXPRESSION: &str = r#"(async()=>{const t0=performance.now();const d=document.documentElement.cloneNode(true);let scripts=0,fields=0,hidden=0;d.querySelectorAll("script").forEach(s=>{if(s.textContent){scripts++;s.textContent="";}});d.querySelectorAll("input,textarea,select").forEach(f=>{fields++;if(f.type==="hidden")hidden++;f.removeAttribute("value");if(f.tagName==="TEXTAREA")f.textContent="";});const html="<!doctype html>"+d.outerHTML;const bytes=new TextEncoder().encode(html);const gz=new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer());let b="";for(let i=0;i<gz.length;i+=32768)b+=String.fromCharCode.apply(null,gz.subarray(i,i+32768));const b64=btoa(b);return {raw_chars:document.documentElement.outerHTML.length,clean_bytes:bytes.length,scripts_emptied:scripts,fields_cleared:fields,hidden_fields:hidden,gzip_bytes:gz.length,base64_chars:b64.length,ms:Math.round(performance.now()-t0),host:location.host,title:document.title,data:b64}})()"#;
+/// The most characters of markup the page may hold before it is cloned. The same number is written inside [`EXPRESSION`]
+/// (`134217728`); both must change together (a test checks it).
+const MAX_RAW_CHARS: u64 = 128 * 1024 * 1024;
+
+/// The line run in the page, as proven by hand. Its value: counts, `host` and `data` (the gzip, in base64), or
+/// `too_large` and `raw_chars` when the markup is over the limit (measured before anything is cloned).
+const EXPRESSION: &str = r#"(async()=>{const t0=performance.now();const raw=document.documentElement.outerHTML.length;if(raw>134217728)return {too_large:true,raw_chars:raw};const d=document.documentElement.cloneNode(true);let scripts=0,fields=0,hidden=0;d.querySelectorAll("script").forEach(s=>{if(s.textContent){scripts++;s.textContent="";}});d.querySelectorAll("input,textarea,select").forEach(f=>{fields++;if(f.type==="hidden")hidden++;f.removeAttribute("value");if(f.tagName==="TEXTAREA")f.textContent="";});const S=/token|secret|passw|auth|session|csrf|nonce|api[-_]?key|credential/i;let edits=0,attrs=0,metas=0;d.querySelectorAll("[contenteditable]:not([contenteditable=false])").forEach(e=>{edits++;e.textContent="";});d.querySelectorAll("*").forEach(e=>{for(const a of [...e.attributes]){if(S.test(a.name)&&a.value){attrs++;e.setAttribute(a.name,"");}}});d.querySelectorAll("meta").forEach(m=>{const n=(m.getAttribute("name")||"")+(m.getAttribute("property")||"");if(S.test(n)&&m.getAttribute("content")){metas++;m.setAttribute("content","");}});const html="<!doctype html>"+d.outerHTML;const bytes=new TextEncoder().encode(html);const gz=new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer());let b="";for(let i=0;i<gz.length;i+=32768)b+=String.fromCharCode.apply(null,gz.subarray(i,i+32768));const b64=btoa(b);return {raw_chars:raw,clean_bytes:bytes.length,scripts_emptied:scripts,fields_cleared:fields,hidden_fields:hidden,editable_cleared:edits,attributes_cleared:attrs+metas,gzip_bytes:gz.length,base64_chars:b64.length,ms:Math.round(performance.now()-t0),host:location.host,data:b64}})()"#;
 
 /// What the page counted, without the data.
 #[derive(Debug, PartialEq, Eq)]
@@ -23,7 +33,19 @@ struct Counts {
     clean_bytes: u64,
     scripts_emptied: u64,
     fields_cleared: u64,
+    editable_cleared: u64,
+    attributes_cleared: u64,
     gzip_bytes: u64,
+}
+
+/// Refuses the page's answer when it says the markup was over [`MAX_RAW_CHARS`] (so nothing was cloned or captured).
+fn refuse_if_too_large(value: &serde_json::Value) -> Result<(), String> {
+    if value.get("too_large").and_then(serde_json::Value::as_bool) == Some(true) {
+        let raw =
+            value.get("raw_chars").and_then(serde_json::Value::as_u64).map_or_else(|| "an unknown number of".to_owned(), |n| n.to_string());
+        return Err(format!("The page holds {raw} characters of markup, over the limit of {MAX_RAW_CHARS}; nothing was kept."));
+    }
+    Ok(())
 }
 
 /// The file name of a capture: the host reduced to `[a-z0-9.-]` (anything else `_`, empty gives `page`), a dash, the UTC time as
@@ -62,14 +84,16 @@ fn decode_checked(data: &str, declared: u64) -> Result<Vec<u8>, String> {
 }
 
 /// The answer: the file, then the counts and the digest.
-fn sentence(path: &Path, host: &str, title: &str, c: &Counts, sha256: &str) -> String {
+fn sentence(path: &Path, host: &str, c: &Counts, sha256: &str) -> String {
     format!(
-        "Kept the DOM of {host} ({title}) in {}. {} characters of markup in the page; {} bytes kept after emptying {} scripts and clearing {} fields; {} bytes compressed; SHA-256 {sha256}.",
+        "Kept the DOM of {host} in {}. {} characters of markup in the page; {} bytes kept after emptying {} scripts, clearing {} fields, {} editable areas and {} attributes with secret-looking names; {} bytes compressed; SHA-256 {sha256}.",
         path.display(),
         c.raw_chars,
         c.clean_bytes,
         c.scripts_emptied,
         c.fields_cleared,
+        c.editable_cleared,
+        c.attributes_cleared,
         c.gzip_bytes
     )
 }
@@ -103,20 +127,22 @@ pub(crate) async fn tab_dom(target: String, app: AppHandle) -> Result<String, St
             return Err("The page did not answer; nothing was kept.".to_owned());
         }
         let value = answer.get("value").ok_or("The page did not answer; nothing was kept.")?;
+        refuse_if_too_large(value)?;
         let counts = Counts {
             raw_chars: count(value, "raw_chars")?,
             clean_bytes: count(value, "clean_bytes")?,
             scripts_emptied: count(value, "scripts_emptied")?,
             fields_cleared: count(value, "fields_cleared")?,
+            editable_cleared: count(value, "editable_cleared")?,
+            attributes_cleared: count(value, "attributes_cleared")?,
             gzip_bytes: count(value, "gzip_bytes")?,
         };
         let data = value.get("data").and_then(serde_json::Value::as_str).ok_or("The page sent no capture; nothing was kept.")?;
         let bytes = decode_checked(data, counts.gzip_bytes)?;
         let host = value.get("host").and_then(serde_json::Value::as_str).unwrap_or("");
-        let title = value.get("title").and_then(serde_json::Value::as_str).unwrap_or("");
         let sha256: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
         let path = write_kept(&crate::paths::data(&["pages", "dom"]), &file_name(host, Utc::now()), &bytes)?;
-        Ok(sentence(&path, host, title, &counts, &sha256))
+        Ok(sentence(&path, host, &counts, &sha256))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -183,12 +209,51 @@ mod tests {
 
     #[test]
     fn says_the_counts_and_the_digest() {
-        let c = Counts { raw_chars: 1753631, clean_bytes: 418206, scripts_emptied: 48, fields_cleared: 2, gzip_bytes: 47730 };
-        let s = sentence(Path::new("C:\\d\\a.html.gz"), "www.instagram.com", "Instagram", &c, "ab12");
+        let c = Counts {
+            raw_chars: 1753631,
+            clean_bytes: 418206,
+            scripts_emptied: 48,
+            fields_cleared: 2,
+            editable_cleared: 1,
+            attributes_cleared: 3,
+            gzip_bytes: 47730,
+        };
+        let s = sentence(Path::new("C:\\d\\a.html.gz"), "www.instagram.com", &c, "ab12");
         assert_eq!(
             s,
-            "Kept the DOM of www.instagram.com (Instagram) in C:\\d\\a.html.gz. 1753631 characters of markup in the page; 418206 bytes kept after emptying 48 scripts and clearing 2 fields; 47730 bytes compressed; SHA-256 ab12."
+            "Kept the DOM of www.instagram.com in C:\\d\\a.html.gz. 1753631 characters of markup in the page; 418206 bytes kept after emptying 48 scripts, clearing 2 fields, 1 editable areas and 3 attributes with secret-looking names; 47730 bytes compressed; SHA-256 ab12."
         );
+    }
+
+    #[test]
+    fn the_sentence_holds_no_title_and_names_both_new_counts() {
+        let c = Counts {
+            raw_chars: 10,
+            clean_bytes: 9,
+            scripts_emptied: 1,
+            fields_cleared: 2,
+            editable_cleared: 7,
+            attributes_cleared: 5,
+            gzip_bytes: 4,
+        };
+        let s = sentence(Path::new("a.html.gz"), "example.com", &c, "ff");
+        assert!(!s.contains('(') && !s.contains("title"));
+        assert!(s.contains("7 editable areas") && s.contains("5 attributes with secret-looking names"));
+    }
+
+    #[test]
+    fn the_raw_limit_is_written_in_the_expression() {
+        assert!(EXPRESSION.contains(&MAX_RAW_CHARS.to_string()));
+    }
+
+    #[test]
+    fn refuses_a_page_over_the_raw_limit() {
+        let over = serde_json::json!({"too_large": true, "raw_chars": 200_000_000u64});
+        let message = refuse_if_too_large(&over).unwrap_err();
+        assert!(message.contains("200000000") && message.contains(&MAX_RAW_CHARS.to_string()) && message.contains("nothing was kept"));
+        assert!(refuse_if_too_large(&serde_json::json!({"raw_chars": 5})).is_ok());
+        assert!(refuse_if_too_large(&serde_json::json!({"too_large": false, "raw_chars": 5})).is_ok());
+        assert!(refuse_if_too_large(&serde_json::json!({"too_large": true})).unwrap_err().contains(&MAX_RAW_CHARS.to_string()));
     }
 
     #[test]
