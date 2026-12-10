@@ -672,16 +672,25 @@ fn page_builder(app: &AppHandle, id: u32, profile: &str, url: Url) -> Result<Web
         // `location.href` to that link reached accounts.google.com/v3/signin/identifier); any other opens in a Browser tab.
         .on_new_window({
             let opener = app.clone();
+            let routed = Mutex::new(None::<std::time::Instant>);
             move |url: Url, features| {
                 eprintln!("tabs: page {id} asked for a new window on {}", url.host_str().unwrap_or("no host"));
                 // A sign-in popup is a real window of the tab: the page that opened it waits for its answer and closes it
                 // (2026-12-10, Reddit's Google button, built with `ux_mode=popup`: moved into the tab, the sign-in had no
                 // window to answer to; `docs/BUGS.md` B-google-sign-in-popup-is-moved-into-the-tab). Only a window the page
                 // gave a size to (a popup, not a `target="_blank"` link) on one of the application's sign-in hosts; the
-                // engine opens it in the tab's own profile.
+                // window is built here, not left to the engine, so that it carries guards of its own (`sign_in_window`).
                 if sign_in_popup(scripts_app, &url, features.size().is_some()) {
-                    eprintln!("tabs: page {id}: a sign-in popup, opened as a window");
-                    return tauri::webview::NewWindowResponse::Allow;
+                    return match sign_in_window(&opener, id, features) {
+                        Ok(window) => {
+                            eprintln!("tabs: page {id}: a sign-in popup, opened as a window");
+                            tauri::webview::NewWindowResponse::Create { window }
+                        }
+                        Err(e) => {
+                            eprintln!("tabs: page {id}: the sign-in window could not be made ({e}); refused");
+                            tauri::webview::NewWindowResponse::Deny
+                        }
+                    };
                 }
                 // Any other popup stays refused, as the page watcher refused it before the host took this answer
                 // (`src/watchers-boot.ts`); a request with no size is a link to a new tab and is routed below.
@@ -689,6 +698,16 @@ fn page_builder(app: &AppHandle, id: u32, profile: &str, url: Url) -> Result<Web
                     eprintln!("tabs: page {id}: a popup that is not a sign-in, refused");
                     return tauri::webview::NewWindowResponse::Deny;
                 }
+                // A script can ask for a new tab without a person's act, and the page watcher no longer refuses it: one
+                // request is routed, and another inside `NEW_TAB_GAP` of it is dropped.
+                let now = std::time::Instant::now();
+                let mut last = routed.lock().unwrap_or_else(|e| e.into_inner());
+                if too_soon(*last, now) {
+                    eprintln!("tabs: page {id}: a second new tab too soon after the first, dropped");
+                    return tauri::webview::NewWindowResponse::Deny;
+                }
+                *last = Some(now);
+                drop(last);
                 let opener = opener.clone();
                 std::thread::spawn(move || new_window(&opener, id, url));
                 tauri::webview::NewWindowResponse::Deny
@@ -1042,9 +1061,48 @@ fn sign_in_popup(of: Option<&str>, url: &Url, sized: bool) -> bool {
         && of.zip(url.host_str()).is_some_and(|(app, host)| apps::sign_in_hosts(app).iter().any(|domain| apps::under_host(host, domain)))
 }
 
+/// The shortest time between two new tabs one page may ask for (the downloads watcher's two seconds, spec/26 section 27.4).
+const NEW_TAB_GAP: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Whether a request at `now` comes too soon after the one routed at `last`.
+fn too_soon(last: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    last.is_some_and(|last| now.saturating_duration_since(last) < NEW_TAB_GAP)
+}
+
+/// The window of a sign-in popup, tied to the page that asked for it (`window_features` gives it that page's engine
+/// environment, so its profile and cookies). Its guards: every permission request goes to the browser layer, which
+/// refuses it; it opens no window of its own; it follows only https addresses. It may leave the sign-in host: a sign-in
+/// passes through other hosts before it answers the page (not restricted here, and not proven safe to restrict).
+fn sign_in_window(app: &AppHandle, id: u32, features: tauri::webview::NewWindowFeatures) -> Result<tauri::WebviewWindow, String> {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let blank = Url::parse("about:blank").map_err(|e| e.to_string())?;
+    tauri::WebviewWindowBuilder::new(app, format!("signin-{id}-{n}"), WebviewUrl::External(blank))
+        .window_features(features)
+        .title("Sign in")
+        .on_permission_request(crate::watchers::browser_layer(app.clone()))
+        .on_navigation(|url: &Url| matches!(url.scheme(), "https" | "about"))
+        .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
+        .on_document_title_changed(|window, title| {
+            let _ = window.set_title(&title);
+        })
+        .build()
+        .map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod sign_in_popup_tests {
     use super::*;
+
+    #[test]
+    fn a_second_new_tab_is_too_soon_until_the_gap_has_passed() {
+        let first = std::time::Instant::now();
+        assert!(!too_soon(None, first));
+        assert!(too_soon(Some(first), first));
+        assert!(too_soon(Some(first), first + NEW_TAB_GAP - std::time::Duration::from_millis(1)));
+        assert!(!too_soon(Some(first), first + NEW_TAB_GAP));
+        assert!(!too_soon(Some(first + NEW_TAB_GAP), first));
+    }
 
     fn url(s: &str) -> Url {
         Url::parse(s).unwrap()
