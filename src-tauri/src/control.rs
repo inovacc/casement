@@ -95,9 +95,13 @@ fn cap(key: &'static str, name: &'static str, state: State, reason: impl Into<St
 
 fn google_capability(fact: &GoogleFact) -> Capability {
     let (state, reason) = match fact {
-        GoogleFact::VaultNotReady => (State::Unknown, "the vault is not ready (not set up or locked), so its entries cannot be read".to_owned()),
+        GoogleFact::VaultNotReady => {
+            (State::Unknown, "the vault is not ready (not set up or locked), so its entries cannot be read".to_owned())
+        }
         GoogleFact::Unreadable => (State::Unknown, "the vault could not be read".to_owned()),
-        GoogleFact::Sealed { client: true, token: true } => (State::Enabled, "an OAuth client is sealed in the vault and a consent is recorded".to_owned()),
+        GoogleFact::Sealed { client: true, token: true } => {
+            (State::Enabled, "an OAuth client is sealed in the vault and a consent is recorded".to_owned())
+        }
         GoogleFact::Sealed { client: true, token: false } => {
             (State::Disabled, "an OAuth client is sealed but no consent is recorded; run /google conectar".to_owned())
         }
@@ -168,15 +172,16 @@ fn backfill_capability(google: &Capability, takeout: &Capability, facts: &Facts)
 
 fn notify_capability(facts: &Facts) -> Capability {
     let apps = [("Gmail", &facts.gmail), ("Outlook", &facts.outlook)];
-    let (state, reason) = if let Some((name, at)) = apps.iter().find_map(|(n, u)| if let AppUse::SignedIn(at) = u { Some((*n, at)) } else { None }) {
-        (State::Enabled, format!("{name} may show notifications and was last seen signed in at {at}"))
-    } else if apps.iter().any(|(_, u)| **u == AppUse::Unreadable) {
-        (State::Unknown, "the application database could not be read".to_owned())
-    } else if apps.iter().any(|(_, u)| **u == AppUse::NeverSignedIn) {
-        (State::Disabled, "Gmail and Outlook can notify but neither was ever seen signed in".to_owned())
-    } else {
-        (State::Disabled, "no registered mail application shows page notifications".to_owned())
-    };
+    let (state, reason) =
+        if let Some((name, at)) = apps.iter().find_map(|(n, u)| if let AppUse::SignedIn(at) = u { Some((*n, at)) } else { None }) {
+            (State::Enabled, format!("{name} may show notifications and was last seen signed in at {at}"))
+        } else if apps.iter().any(|(_, u)| **u == AppUse::Unreadable) {
+            (State::Unknown, "the application database could not be read".to_owned())
+        } else if apps.iter().any(|(_, u)| **u == AppUse::NeverSignedIn) {
+            (State::Disabled, "Gmail and Outlook can notify but neither was ever seen signed in".to_owned())
+        } else {
+            (State::Disabled, "no registered mail application shows page notifications".to_owned())
+        };
     cap("mail_notify", "Mail notification", state, reason, &[])
 }
 
@@ -256,7 +261,8 @@ fn latest_import(broker: &Broker) -> Recorded<Option<ImportRun>> {
 /// When the newest Gmail inventory snapshot was checked: one row per account, the id lists are not touched.
 fn latest_inventory(broker: &Broker) -> Recorded<Option<String>> {
     let read = broker.shell_read(crate::stores::MAIL, |conn| {
-        let mut statement = conn.prepare("SELECT checked_at FROM gmail_inventory ORDER BY checked_at DESC LIMIT 1").map_err(|e| e.to_string())?;
+        let mut statement =
+            conn.prepare("SELECT checked_at FROM gmail_inventory ORDER BY checked_at DESC LIMIT 1").map_err(|e| e.to_string())?;
         let mut rows = statement.query_map([], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?;
         rows.next().transpose().map_err(|e| e.to_string())
     });
