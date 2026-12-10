@@ -1077,34 +1077,30 @@ fn too_soon(last: Option<std::time::Instant>, now: std::time::Instant) -> bool {
 }
 
 /// The most new tabs and sign-in windows one page gets inside `NEW_TAB_SPAN`.
-const NEW_TAB_MOST: u32 = 10;
-/// The span `NEW_TAB_MOST` is counted over.
+const NEW_TAB_MOST: usize = 10;
+/// The span `NEW_TAB_MOST` is counted over, ending at each request (a rolling span, not a fixed one).
 const NEW_TAB_SPAN: std::time::Duration = std::time::Duration::from_secs(600);
 
-/// What one tab was granted: when the last new tab or sign-in window was, and how many since the span began.
+/// What one tab was granted: the times of its last new tabs and sign-in windows, at most `NEW_TAB_MOST`, oldest first.
 #[derive(Default)]
 struct Pace {
-    last: Option<std::time::Instant>,
-    began: Option<std::time::Instant>,
-    count: u32,
+    granted: std::collections::VecDeque<std::time::Instant>,
 }
 
 impl Pace {
-    /// Whether a request at `now` is granted, and counted when it is: not inside `NEW_TAB_GAP` of the last one, and not
-    /// past `NEW_TAB_MOST` in the span that began with the first one counted.
+    /// Whether a request at `now` is granted, and kept when it is: not inside `NEW_TAB_GAP` of the last one, and not
+    /// when `NEW_TAB_MOST` were already granted in the `NEW_TAB_SPAN` that ends at `now`.
     fn admit(&mut self, now: std::time::Instant) -> bool {
-        if too_soon(self.last, now) {
+        if too_soon(self.granted.back().copied(), now) {
             return false;
         }
-        if self.began.is_none_or(|began| now.saturating_duration_since(began) >= NEW_TAB_SPAN) {
-            self.began = Some(now);
-            self.count = 0;
+        while self.granted.front().is_some_and(|first| now.saturating_duration_since(*first) >= NEW_TAB_SPAN) {
+            self.granted.pop_front();
         }
-        if self.count >= NEW_TAB_MOST {
+        if self.granted.len() >= NEW_TAB_MOST {
             return false;
         }
-        self.count += 1;
-        self.last = Some(now);
+        self.granted.push_back(now);
         true
     }
 }
@@ -1185,13 +1181,16 @@ mod sign_in_popup_tests {
         let mut pace = Pace::default();
         assert!(pace.admit(start));
         assert!(!pace.admit(start + std::time::Duration::from_millis(1)), "inside the gap");
-        for n in 1..NEW_TAB_MOST {
-            assert!(pace.admit(start + NEW_TAB_GAP * n), "request {n} is inside the count");
+        let most = u32::try_from(NEW_TAB_MOST).unwrap();
+        // The rest of the ten, bunched at the end of the span that began at `start`.
+        let late = start + NEW_TAB_SPAN - NEW_TAB_GAP * most;
+        for n in 1..most {
+            assert!(pace.admit(late + NEW_TAB_GAP * n), "request {n} is inside the count");
         }
-        let after = start + NEW_TAB_GAP * NEW_TAB_MOST;
-        assert!(!pace.admit(after), "one past the most is refused");
-        assert!(!pace.admit(start + NEW_TAB_SPAN - std::time::Duration::from_millis(1)), "still inside the span");
-        assert!(pace.admit(start + NEW_TAB_SPAN), "a new span begins");
+        assert!(!pace.admit(start + NEW_TAB_SPAN - std::time::Duration::from_millis(1)), "inside the gap of the last");
+        assert!(pace.admit(start + NEW_TAB_SPAN), "the first one left the span, so one more fits");
+        assert!(!pace.admit(start + NEW_TAB_SPAN + NEW_TAB_GAP), "ten are still inside the span that ends here");
+        assert!(pace.admit(late + NEW_TAB_GAP + NEW_TAB_SPAN), "the second one left the span");
     }
 
     fn url(s: &str) -> Url {
