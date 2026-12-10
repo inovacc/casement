@@ -109,7 +109,7 @@ fn count(value: &serde_json::Value, key: &str) -> Result<u64, String> {
 }
 
 /// Writes `bytes` to `dir/name` through a temporary name, then renames it.
-fn write_kept(dir: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+pub(crate) fn write_kept(dir: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
     let fail = |e: std::io::Error| format!("The file could not be written in {}: {e}", dir.display());
     std::fs::create_dir_all(dir).map_err(fail)?;
     let target = dir.join(name);

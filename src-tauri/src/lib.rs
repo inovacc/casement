@@ -65,6 +65,7 @@ mod page_clean;
 mod page_context;
 mod page_dom;
 mod page_host;
+mod page_images;
 mod page_look;
 mod page_notify;
 mod paths;
@@ -551,6 +552,8 @@ pub fn run() {
             tabs::tab_url,
             tabs::tab_run,
             page_dom::tab_dom,
+            page_images::tab_images,
+            page_images::images_run,
             jira_import::jira_run,
             jira_rovo::jira_rovo,
             video_kb::kb_run,
