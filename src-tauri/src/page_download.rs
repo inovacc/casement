@@ -155,7 +155,15 @@ mod tests {
     fn pending_records_are_not_finished_and_a_malformed_value_is_an_error() {
         assert_eq!(parse_record(&json!({"pending":0})).unwrap(), None);
         assert_eq!(parse_record(&json!({"pending":2})).unwrap(), None);
-        for bad in [json!(null), json!("x"), json!([1]), json!({}), json!({"name":"a"}), json!({"name":"a","size":1}), json!({"size":1,"text":"t"})] {
+        for bad in [
+            json!(null),
+            json!("x"),
+            json!([1]),
+            json!({}),
+            json!({"name":"a"}),
+            json!({"name":"a","size":1}),
+            json!({"size":1,"text":"t"}),
+        ] {
             assert!(parse_record(&bad).is_err(), "{bad}");
         }
         assert!(parse_record(&json!({"name":"a","size":"x","text":"t"})).is_err(), "a size that is no number");

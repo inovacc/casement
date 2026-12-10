@@ -109,8 +109,13 @@ pub(crate) enum Seed {
 pub(crate) enum Parsed {
     Status,
     /// `deliver [<tag>]`: the file of a run's chat; no tag is the latest run.
-    Deliver { tag: Option<String> },
-    Run { project: String, seed: Seed },
+    Deliver {
+        tag: Option<String>,
+    },
+    Run {
+        project: String,
+        seed: Seed,
+    },
 }
 
 /// A page-supplied or typed name: control characters removed, trimmed, at most [`NAME_MAX`] characters.
@@ -1074,7 +1079,8 @@ fn wait_card(page: &Webview) -> Result<Card, Fail> {
 /// `<consults>\<tag>\file\<safe name>`.
 fn keep_file(app: &AppHandle, page: &Webview, tag: &str) -> Result<String, Fail> {
     crate::page_download::install(page).map_err(|e| fail("hook", format!("{e}; nothing was downloaded.")))?;
-    let v = eval(page, DOWNLOAD_JS).map_err(|e| fail("download", format!("The page could not be asked for the file ({e}); nothing was downloaded.")))?;
+    let v = eval(page, DOWNLOAD_JS)
+        .map_err(|e| fail("download", format!("The page could not be asked for the file ({e}); nothing was downloaded.")))?;
     if v["r"] != "clicked" {
         return Err(fail("download-changed", download_changed_sentence()));
     }
@@ -1628,7 +1634,13 @@ mod tests {
         assert_eq!(parse_args("archivo 01ABCxyz9").unwrap(), deliver(Some("01ABCxyz9")));
         assert_eq!(parse_args("project=X deliver T1").unwrap(), deliver(Some("T1")));
         assert!(parse_args(&format!("deliver {}", "A".repeat(TAG_MAX))).is_ok());
-        for bad in [format!("deliver {}", "A".repeat(TAG_MAX + 1)), "deliver a b".into(), "deliver a-b".into(), "deliver ../x".into(), "deliver é".into()] {
+        for bad in [
+            format!("deliver {}", "A".repeat(TAG_MAX + 1)),
+            "deliver a b".into(),
+            "deliver a-b".into(),
+            "deliver ../x".into(),
+            "deliver é".into(),
+        ] {
             assert!(parse_args(&bad).unwrap_err().contains("letters and digits"), "{bad:?}");
         }
         assert!(matches!(parse_args("file deliver.md").unwrap(), Parsed::Run { seed: Seed::File(_), .. }));
@@ -1665,10 +1677,7 @@ mod tests {
         assert!(no_run_sentence(None).contains("nothing was sent"));
         assert!(no_chat_sentence("T1").contains("nothing was sent"));
         assert!(off_chat_sentence().contains("nothing was sent") && empty_chat_sentence().contains("nothing was sent"));
-        assert_eq!(
-            no_file_sentence(120),
-            "ChatGPT answered (120 characters) but delivered no file; nothing was downloaded."
-        );
+        assert_eq!(no_file_sentence(120), "ChatGPT answered (120 characters) but delivered no file; nothing was downloaded.");
         assert!(nothing_captured_sentence().contains("no file was captured in 60 seconds"));
         assert!(download_changed_sentence().contains("nothing was downloaded"));
         assert_eq!(
@@ -1679,10 +1688,7 @@ mod tests {
             size_mismatch_sentence("T1", 420, 432),
             "Refine T1: the captured text holds 420 bytes where the file is 432 bytes; nothing was kept."
         );
-        assert_eq!(
-            file_sentence("T1", "a.md", 432, Path::new("D:\\x\\a.md")),
-            "Refine T1: file a.md (432 bytes) kept in D:\\x\\a.md."
-        );
+        assert_eq!(file_sentence("T1", "a.md", 432, Path::new("D:\\x\\a.md")), "Refine T1: file a.md (432 bytes) kept in D:\\x\\a.md.");
         assert_eq!(damage_note(0, false), "");
         assert!(damage_note(2, false).contains("2 broken characters") && damage_note(0, true).contains("looks damaged"));
         assert!(deliver_started_sentence("T1").starts_with("Refine T1:"));
