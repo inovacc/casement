@@ -136,6 +136,22 @@ pub const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (run, outcome, label)
     );
 ",
+    // Migration 7 (user_version 7): a message row may link to several sources (two messages of a file can share a
+    // Message-ID and differ in their bytes), and an import's account says how many files it repaired and how many kept
+    // messages' sources it could not link.
+    "
+    CREATE TABLE message_source_link_new(
+        message_row INTEGER NOT NULL REFERENCES message(row),
+        hash        TEXT NOT NULL REFERENCES message_source(hash),
+        PRIMARY KEY (message_row, hash)
+    );
+    INSERT INTO message_source_link_new(message_row, hash) SELECT message_row, hash FROM message_source_link;
+    DROP TABLE message_source_link;
+    ALTER TABLE message_source_link_new RENAME TO message_source_link;
+    CREATE INDEX message_source_link_hash ON message_source_link(hash);
+    ALTER TABLE mail_import_run ADD COLUMN sources_repaired INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE mail_import_run ADD COLUMN sources_unlinked INTEGER NOT NULL DEFAULT 0;
+",
 ];
 
 fn sql_int(value: u64) -> i64 {
@@ -160,9 +176,10 @@ pub struct SourceRow {
     pub message_id: Option<String>,
 }
 
-/// Writes the sources not kept yet, inside the caller's write transaction, and links each `kept` one to its message row
-/// by `message_id`: call it after [`put`] has written the messages of the same batch. A hash already there is left as it
-/// is (`INSERT OR IGNORE`), so a second import of the same file adds nothing. The count is of the source rows written.
+/// Writes the sources not recorded yet, inside the caller's write transaction. A source never depends on a message row: it
+/// is recorded whatever became of its message, and linked to a row by [`link_sources`] as a separate, optional step. A
+/// hash already there is left as it is (`INSERT OR IGNORE`), so a second import of the same file adds nothing. The count is
+/// of the source rows written.
 ///
 /// # Errors
 /// The database refused.
@@ -171,20 +188,56 @@ pub fn put_sources(conn: &Connection, rows: &[SourceRow]) -> Result<u64, rusqlit
         "INSERT OR IGNORE INTO message_source(hash, bytes, stored_bytes, separator_at, outcome, label, message_id)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
     )?;
-    let mut link = conn
-        .prepare_cached("INSERT OR IGNORE INTO message_source_link(message_row, hash) SELECT row, ?2 FROM message WHERE message_id = ?1")?;
     let mut written = 0u64;
     for r in rows {
         written +=
             insert.execute(params![r.hash, sql_int(r.bytes), sql_int(r.stored_bytes), r.separator_at, r.outcome, r.label, r.message_id])?
                 as u64;
-        if r.outcome == "kept" {
-            if let Some(id) = &r.message_id {
-                link.execute(params![id, r.hash])?;
-            }
-        }
     }
     Ok(written)
+}
+
+/// Links each `(message_id, hash)` to the row of the message with that `Message-ID`, inside the caller's write
+/// transaction; one message row may link to several hashes. A pair whose message the store does not hold is left unlinked
+/// (its source keeps its row). The count is of the pairs that are linked afterwards, whether this call or an earlier one
+/// linked them, so `pairs.len()` minus it is what stayed unlinked.
+///
+/// # Errors
+/// The database refused.
+pub fn link_sources(conn: &Connection, pairs: &[(String, String)]) -> Result<u64, rusqlite::Error> {
+    let mut link = conn
+        .prepare_cached("INSERT OR IGNORE INTO message_source_link(message_row, hash) SELECT row, ?2 FROM message WHERE message_id = ?1")?;
+    let mut present = conn.prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM message m JOIN message_source_link l ON l.message_row = m.row
+                       WHERE m.message_id = ?1 AND l.hash = ?2)",
+    )?;
+    let mut linked = 0u64;
+    for (id, hash) in pairs {
+        link.execute(params![id, hash])?;
+        if present.query_row(params![id, hash], |r| r.get::<_, i64>(0))? != 0 {
+            linked += 1;
+        }
+    }
+    Ok(linked)
+}
+
+/// A recorded source as a check reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceCheck {
+    pub hash: String,
+    /// Bytes the file should decompress to.
+    pub bytes: u64,
+}
+
+/// The recorded sources whose hash is above `after` (`""` for the first page), in hash order, at most `limit`.
+///
+/// # Errors
+/// The database refused.
+pub fn sources_after(conn: &Connection, after: &str, limit: u32) -> Result<Vec<SourceCheck>, rusqlite::Error> {
+    let mut statement = conn.prepare_cached("SELECT hash, bytes FROM message_source WHERE hash > ?1 ORDER BY hash LIMIT ?2")?;
+    let rows = statement
+        .query_map(params![after, i64::from(limit)], |r| Ok(SourceCheck { hash: r.get(0)?, bytes: r.get::<_, i64>(1)?.max(0) as u64 }))?;
+    rows.collect()
 }
 
 /// One source a lookup found.
@@ -215,8 +268,9 @@ fn found_of(r: &rusqlite::Row<'_>) -> Result<SourceFound, rusqlite::Error> {
 }
 
 /// The source named by a kept message's `Message-ID` (brackets allowed), by a source's own `Message-ID` (a message that was
-/// not kept), by a kept message's row, or by the start of a hash (six or more hex digits), tried in that order. At most two
-/// are returned: two mean the start of the hash does not say which. Empty when nothing matches.
+/// not kept), by a kept message's row, or by the start of a hash (six or more hex digits), tried in that order. At most ten
+/// are returned (a message id shared by several sources, or the start of a hash several share, names more than one). Empty
+/// when nothing matches.
 ///
 /// # Errors
 /// The database refused.
@@ -233,15 +287,18 @@ pub fn source_of(conn: &Connection, key: &str) -> Result<Vec<SourceFound>, rusql
     use rusqlite::types::Value;
     let text = || Value::Text(key.to_owned());
     let mut attempts: Vec<(String, Value)> = vec![
-        (format!("{by_message} WHERE m.message_id = ?1 LIMIT 2"), text()),
-        (format!("{by_source} WHERE s.message_id = ?1 LIMIT 2"), text()),
+        (format!("{by_message} WHERE m.message_id = ?1 ORDER BY s.hash LIMIT 10"), text()),
+        (format!("{by_source} WHERE s.message_id = ?1 ORDER BY s.hash LIMIT 10"), text()),
     ];
     if let Ok(row) = key.parse::<i64>() {
         // The row is an integer: the text `'12'` would not equal it.
-        attempts.push((format!("{by_message} WHERE m.row = ?1 LIMIT 2"), Value::Integer(row)));
+        attempts.push((format!("{by_message} WHERE m.row = ?1 ORDER BY s.hash LIMIT 10"), Value::Integer(row)));
     }
     if key.len() >= 6 && key.chars().all(|c| c.is_ascii_hexdigit()) {
-        attempts.push((format!("{by_source} WHERE s.hash LIKE ?1 LIMIT 2"), Value::Text(format!("{}%", key.to_ascii_lowercase()))));
+        attempts.push((
+            format!("{by_source} WHERE s.hash LIKE ?1 ORDER BY s.hash LIMIT 10"),
+            Value::Text(format!("{}%", key.to_ascii_lowercase())),
+        ));
     }
     for (sql, value) in attempts {
         let mut statement = conn.prepare(&sql)?;
@@ -318,6 +375,10 @@ pub struct RunRow {
     pub sources_present: u64,
     /// Bytes of the files written by this import.
     pub stored_bytes: u64,
+    /// Files that existed with the wrong content and were written again.
+    pub sources_repaired: u64,
+    /// Kept messages whose source is recorded but not linked to a message row.
+    pub sources_unlinked: u64,
 }
 
 /// Records one import's account and its per-outcome tallies, inside the caller's write transaction. The run's number.
@@ -326,8 +387,9 @@ pub struct RunRow {
 /// The database refused.
 pub fn put_run(conn: &Connection, run: &RunRow, tallies: &[OutcomeTally]) -> Result<i64, rusqlite::Error> {
     conn.execute(
-        "INSERT INTO mail_import_run(at, file, file_bytes, read_bytes, messages, bytes, sources_new, sources_present, stored_bytes)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        "INSERT INTO mail_import_run(at, file, file_bytes, read_bytes, messages, bytes, sources_new, sources_present, stored_bytes,
+                                     sources_repaired, sources_unlinked)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![
             run.at,
             run.file,
@@ -337,7 +399,9 @@ pub fn put_run(conn: &Connection, run: &RunRow, tallies: &[OutcomeTally]) -> Res
             sql_int(run.bytes),
             sql_int(run.sources_new),
             sql_int(run.sources_present),
-            sql_int(run.stored_bytes)
+            sql_int(run.stored_bytes),
+            sql_int(run.sources_repaired),
+            sql_int(run.sources_unlinked)
         ],
     )?;
     let id = conn.last_insert_rowid();
@@ -1050,7 +1114,7 @@ mod tests {
     #[test]
     fn the_source_migration_applies_over_a_database_at_the_previous_version_with_rows_in_it() {
         let conn = Connection::open_in_memory().unwrap();
-        assert_eq!(MIGRATIONS.len(), 6, "the source migration is the sixth: user_version 6");
+        assert_eq!(MIGRATIONS.len(), 7, "the source migrations are the sixth and the seventh: user_version 7");
         let (before, last) = MIGRATIONS.split_at(5);
         for batch in before {
             conn.execute_batch(batch).unwrap();
@@ -1065,6 +1129,62 @@ mod tests {
     }
 
     #[test]
+    fn the_link_migration_keeps_the_links_and_lets_a_message_row_link_to_several_sources() {
+        let conn = Connection::open_in_memory().unwrap();
+        for batch in &MIGRATIONS[..6] {
+            conn.execute_batch(batch).unwrap();
+        }
+        put(&conn, &[message("a@x", 10, "a@example.com", "one", "")]).unwrap();
+        put_sources(&conn, &[source("aaaaaa11", "kept", None, Some("a@x"), 5)]).unwrap();
+        conn.execute("INSERT INTO message_source_link(message_row, hash) VALUES (1, 'aaaaaa11')", []).unwrap();
+        conn.execute_batch(MIGRATIONS[6]).unwrap();
+        let n = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(n("SELECT count(*) FROM message_source_link"), 1, "the link written before the migration stays");
+        put_sources(&conn, &[source("aaaaaa22", "kept", None, Some("a@x"), 6)]).unwrap();
+        let pairs = vec![("a@x".to_owned(), "aaaaaa11".to_owned()), ("a@x".to_owned(), "aaaaaa22".to_owned())];
+        assert_eq!(link_sources(&conn, &pairs).unwrap(), 2);
+        assert_eq!(n("SELECT count(*) FROM message_source_link WHERE message_row = 1"), 2, "two sources, one message row");
+        assert_eq!(source_of(&conn, "a@x").unwrap().len(), 2);
+        let run = RunRow {
+            at: 1,
+            file: "f".into(),
+            file_bytes: 1,
+            read_bytes: 1,
+            messages: 1,
+            bytes: 1,
+            sources_new: 1,
+            sources_present: 0,
+            stored_bytes: 1,
+            sources_repaired: 2,
+            sources_unlinked: 3,
+        };
+        put_run(&conn, &run, &[]).unwrap();
+        assert_eq!((n("SELECT sources_repaired FROM mail_import_run"), n("SELECT sources_unlinked FROM mail_import_run")), (2, 3));
+    }
+
+    #[test]
+    fn a_source_is_recorded_without_its_message_and_linked_only_when_the_message_row_exists() {
+        let conn = store();
+        // No message row at all: the source is recorded, the link is not made.
+        let rows = vec![source("aaaaaa11", "kept", None, Some("lost@x"), 7)];
+        assert_eq!(put_sources(&conn, &rows).unwrap(), 1);
+        assert_eq!(link_sources(&conn, &[("lost@x".into(), "aaaaaa11".into())]).unwrap(), 0);
+        assert_eq!(source_totals(&conn).unwrap().linked, 0);
+        assert_eq!(source_of(&conn, "lost@x").unwrap()[0].row, None, "found by its own id, unlinked");
+        // The message arrives later: the same link now holds.
+        put(&conn, &[message("lost@x", 10, "a@example.com", "late", "")]).unwrap();
+        assert_eq!(link_sources(&conn, &[("lost@x".into(), "aaaaaa11".into())]).unwrap(), 1);
+        assert_eq!(source_of(&conn, "lost@x").unwrap()[0].row, Some(1));
+        // The check pages walk every source once, in hash order.
+        put_sources(&conn, &[source("bbbbbb22", "outside", None, None, 3), source("cccccc33", "outside", None, None, 4)]).unwrap();
+        let first = sources_after(&conn, "", 2).unwrap();
+        assert_eq!(first.iter().map(|s| s.hash.as_str()).collect::<Vec<_>>(), ["aaaaaa11", "bbbbbb22"]);
+        let rest = sources_after(&conn, &first[1].hash, 2).unwrap();
+        assert_eq!(rest, [SourceCheck { hash: "cccccc33".into(), bytes: 4 }]);
+        assert!(sources_after(&conn, "cccccc33", 2).unwrap().is_empty());
+    }
+
+    #[test]
     fn a_source_is_written_once_a_kept_one_is_linked_and_putting_again_changes_nothing() {
         let conn = store();
         put(&conn, &[message("k@x", 10, "a@example.com", "kept", "")]).unwrap();
@@ -1076,6 +1196,10 @@ mod tests {
         ];
         assert_eq!(put_sources(&conn, &rows).unwrap(), 4);
         assert_eq!(put_sources(&conn, &rows).unwrap(), 0, "a second import adds no row");
+        let pair = |id: &str, hash: &str| (id.to_owned(), hash.to_owned());
+        let pairs = [pair("k@x", "aaaaaa11"), pair("c@x", "bbbbbb22")];
+        assert_eq!(link_sources(&conn, &pairs).unwrap(), 1, "only the message the store holds is linked");
+        assert_eq!(link_sources(&conn, &pairs).unwrap(), 1, "linking again changes nothing");
         let t = source_totals(&conn).unwrap();
         assert_eq!((t.sources, t.bytes, t.stored_bytes, t.linked), (4, 170, 85, 1));
         let by: Vec<(&str, &str, u64, u64)> =
@@ -1109,6 +1233,8 @@ mod tests {
             sources_new: 2,
             sources_present: 0,
             stored_bytes: 4,
+            sources_repaired: 0,
+            sources_unlinked: 0,
         };
         let tally = |o: &str, l: &str, c: u64, b: u64| OutcomeTally { outcome: o.into(), label: l.into(), count: c, bytes: b };
         let id = put_run(&conn, &run, &[tally("kept", "", 1, 5), tally("skipped", "Chat", 1, 3)]).unwrap();

@@ -181,6 +181,12 @@ fn event(raw: &[u8], separator_at: i64, outcome: Outcome, message_id: Option<Str
     Event::Source(Source { raw, separator_at, outcome, message_id })
 }
 
+/// `*count += by`, checked: a count taken from the file must not wrap (the function's own error type is `io::Error`).
+fn bump(count: &mut u64, by: u64) -> std::io::Result<()> {
+    *count = count.checked_add(by).ok_or_else(|| std::io::Error::other("a count of the read passed 64 bits"))?;
+    Ok(())
+}
+
 fn id_of(message: &Message<'_>) -> Option<String> {
     message.message_id().map(str::trim).filter(|id| !id.is_empty()).map(str::to_owned)
 }
@@ -245,15 +251,15 @@ pub fn read_events<R: BufRead>(
     let mut counts = Counts::default();
     for item in MessageIterator::new(reader) {
         let message = item?;
-        counts.read += 1;
-        counts.bytes += message.contents().len() as u64;
+        bump(&mut counts.read, 1)?;
+        bump(&mut counts.bytes, message.contents().len() as u64)?;
         if every > 0 && counts.read % every == 0 {
             progress(&counts);
         }
         let separator_at = i64::try_from(message.internal_date()).unwrap_or(0);
         let raw = message.contents();
         let Some(head) = parser.parse_headers(raw) else {
-            counts.unreadable += 1;
+            bump(&mut counts.unreadable, 1)?;
             if each(event(raw, separator_at, Outcome::Unreadable, None)).is_break() {
                 break;
             }
@@ -261,14 +267,14 @@ pub fn read_events<R: BufRead>(
         };
         let at = if separator_at > 0 { separator_at } else { head.date().map_or(0, |d| d.to_timestamp()) };
         if at <= 0 {
-            counts.unreadable += 1;
+            bump(&mut counts.unreadable, 1)?;
             if each(event(raw, separator_at, Outcome::Unreadable, id_of(&head))).is_break() {
                 break;
             }
             continue;
         }
         if !window.holds(at) {
-            counts.outside += 1;
+            bump(&mut counts.outside, 1)?;
             if each(event(raw, separator_at, Outcome::Outside, id_of(&head))).is_break() {
                 break;
             }
@@ -283,14 +289,14 @@ pub fn read_events<R: BufRead>(
                 .copied()
         });
         if let Some(skip) = skipped_for {
-            counts.skipped += 1;
+            bump(&mut counts.skipped, 1)?;
             if each(event(raw, separator_at, Outcome::Skipped(skip), id_of(&head))).is_break() {
                 break;
             }
             continue;
         }
         let Some(whole) = parser.parse(raw) else {
-            counts.unreadable += 1;
+            bump(&mut counts.unreadable, 1)?;
             if each(event(raw, separator_at, Outcome::Unreadable, id_of(&head))).is_break() {
                 break;
             }
@@ -300,7 +306,7 @@ pub fn read_events<R: BufRead>(
         if each(event(raw, separator_at, Outcome::Kept, Some(mail.id.clone()))).is_break() {
             break;
         }
-        counts.kept += 1;
+        bump(&mut counts.kept, 1)?;
         if each(Event::Mail(Box::new(mail))).is_break() {
             break;
         }
@@ -755,7 +761,11 @@ mod tests {
         let outcomes: Vec<Outcome> = sources.iter().map(|s| s.0).collect();
         assert_eq!(outcomes, [Outcome::Kept, Outcome::Skipped("Chat"), Outcome::Skipped("Spam"), Outcome::Outside, Outcome::Unreadable]);
         for (got, want) in sources.iter().zip(&bodies) {
-            assert_eq!(&got.1, want, "{:?}: the bytes of the message in the file, one for one", got.0);
+            assert_eq!(
+                &got.1, want,
+                "{:?}: the message as the reader gives it (these have no `>From` line, so it is also what the file holds)",
+                got.0
+            );
         }
         let ids: Vec<Option<&str>> = sources.iter().map(|s| s.2.as_deref()).collect();
         assert_eq!(ids, [Some("k1@example.com"), Some("c1@example.com"), Some("s1@example.com"), Some("o1@example.com"), None]);
