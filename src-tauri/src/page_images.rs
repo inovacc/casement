@@ -831,9 +831,15 @@ fn collect(app: &AppHandle, view: &tauri::Webview, app_word: &str, typed: &[Stri
         let mut tried_in_pass: HashSet<String> = HashSet::new();
         let (mut pass_malformed, mut pass_pending) = (0usize, 0usize);
         let (mut y, mut steps) = (0u64, 0u32);
+        // A pass cut at its own step limit did not reach the end of the page: its note says so, and the sentence about
+        // a last pass that ran to its end is not added on top of it.
+        let mut pass_cut = false;
         'walk: loop {
             if steps >= MAX_STEPS {
-                notes.push(format!("A pass stopped at its limit of {MAX_STEPS} steps."));
+                notes.push(format!(
+                    "A pass stopped at its limit of {MAX_STEPS} steps before the end of the page, so the collection may be incomplete."
+                ));
+                pass_cut = true;
                 break;
             }
             if total_steps >= MAX_TOTAL_STEPS {
@@ -895,7 +901,7 @@ fn collect(app: &AppHandle, view: &tauri::Webview, app_word: &str, typed: &[Stri
         if stop || !new_in_pass {
             break;
         }
-        incomplete = may_be_incomplete(pass, stop, new_in_pass);
+        incomplete = may_be_incomplete(pass, stop || pass_cut, new_in_pass);
     }
     notes.dedup();
     let mut reasons: BTreeMap<Why, usize> = BTreeMap::new();
