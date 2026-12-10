@@ -144,11 +144,8 @@ pub(crate) fn read_file(path: &Path) -> Result<FileRead, String> {
     std::fs::File::open(path).map_err(|_| unreadable())?.take(READ_LIMIT).read_to_end(&mut bytes).map_err(|_| unreadable())?;
     check_size(u64::try_from(bytes.len()).unwrap_or(u64::MAX))?;
     let decoded = intake::from_bytes(&bytes, crate::refine::SEED_LANGUAGE);
-    let modified = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .and_then(|d| i64::try_from(d.as_secs()).ok());
+    let modified =
+        meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).and_then(|d| i64::try_from(d.as_secs()).ok());
     Ok(FileRead { format, text: normalise_newlines(&decoded.text), replacement_chars: decoded.report.replacement_chars, modified })
 }
 
@@ -266,7 +263,8 @@ impl Builder {
         if self.prev.as_ref() == Some(&key) {
             return;
         }
-        let merge = self.paras.last().is_some_and(|p| p.speaker == speaker && (speaker.is_some() || start.saturating_sub(p.end) <= PAUSE_MS));
+        let merge =
+            self.paras.last().is_some_and(|p| p.speaker == speaker && (speaker.is_some() || start.saturating_sub(p.end) <= PAUSE_MS));
         if merge {
             if let Some(p) = self.paras.last_mut() {
                 p.text.push(' ');
@@ -404,8 +402,13 @@ fn clean_line(line: &str) -> (Option<String>, String) {
         }
     }
     out.push_str(rest);
-    let decoded =
-        out.replace("&nbsp;", " ").replace("&lrm;", "").replace("&rlm;", "").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
+    let decoded = out
+        .replace("&nbsp;", " ")
+        .replace("&lrm;", "")
+        .replace("&rlm;", "")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&");
     (speaker, collapse(&decoded))
 }
 
@@ -437,7 +440,7 @@ pub(crate) fn title_of(path: &Path, text: &str, max: usize) -> String {
         }
     }
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    collapse(&stem.replace(|c: char| c == '_' || c == '-', " ")).chars().take(max).collect()
+    collapse(&stem.replace(['_', '-'], " ")).chars().take(max).collect()
 }
 
 fn digits(bytes: &[u8]) -> bool {
@@ -488,7 +491,8 @@ pub(crate) fn date_of(stem: &str) -> Option<NaiveDate> {
             && ends_here(rest, 10))
         .then(|| real_day(&rest[6..10], &rest[3..5], &rest[..2]))
         .flatten();
-        let compact = (rest.len() >= 8 && digits(&rest[..8]) && ends_here(rest, 8)).then(|| real_day(&rest[..4], &rest[4..6], &rest[6..8])).flatten();
+        let compact =
+            (rest.len() >= 8 && digits(&rest[..8]) && ends_here(rest, 8)).then(|| real_day(&rest[..4], &rest[4..6], &rest[6..8])).flatten();
         if let Some(day) = dashed_year_first.or(dashed_year_last).or(compact) {
             return Some(day);
         }
@@ -795,7 +799,9 @@ mod tests {
         assert_eq!(date_of("reunion 10-12-2026 final"), ymd(2026, 12, 10));
         assert_eq!(date_of("2026-02-29"), None);
         assert_eq!(date_of("2024-02-29"), ymd(2024, 2, 29));
-        for none in ["2026-13-40", "31-02-2026", "no date", "", "v12345678", "120261210", "2026121", "1999-01-01", "2101-01-01", "2026-12-100"] {
+        for none in
+            ["2026-13-40", "31-02-2026", "no date", "", "v12345678", "120261210", "2026121", "1999-01-01", "2101-01-01", "2026-12-100"]
+        {
             assert_eq!(date_of(none), None, "{none}");
         }
         assert_eq!(date_of("2026-13-40 then 2026-01-02"), ymd(2026, 1, 2));

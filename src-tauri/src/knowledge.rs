@@ -481,7 +481,13 @@ fn list_text(rows: &[Listed], offset: FixedOffset) -> String {
         let title = display(&r.title, LINE_MAX);
         let title = if title.is_empty() { "(untitled)".to_owned() } else { title };
         lines.push(display(
-            &format!("{} {} {} {}", day(r.at, offset), display(&r.source, LINE_MAX), title, display(&shown_reference(&r.source, &r.url), LINE_MAX)),
+            &format!(
+                "{} {} {} {}",
+                day(r.at, offset),
+                display(&r.source, LINE_MAX),
+                title,
+                display(&shown_reference(&r.source, &r.url), LINE_MAX)
+            ),
             LINE_MAX,
         ));
     }
