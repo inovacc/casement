@@ -982,9 +982,15 @@ fn clear_leftover(page: &Webview, read: &BoxRead) -> Result<(), Fail> {
     }
 }
 
-/// Removes the text this command just typed and did not send; true when the box could not be emptied.
+/// Removes the phrase this command just typed and did not send; true when text is left in the box. Only a box that holds
+/// exactly the phrase (its mark) is emptied, and the page re-checks that mark in the expression that clears: a text
+/// someone put there meanwhile is left alone.
 fn clear_typed(page: &Webview) -> bool {
-    read_box(page).and_then(|read| if read.n == 0 { Ok(()) } else { clear_leftover(page, &read) }).is_err()
+    match read_box(page) {
+        Ok(read) if read.n == 0 => false,
+        Ok(read) if read.mark() == mark_of(DELIVER_TEXT) => clear_leftover(page, &read).is_err(),
+        _ => true,
+    }
 }
 
 /// The marks the runs of `project` left in the database; none when it cannot be read.
