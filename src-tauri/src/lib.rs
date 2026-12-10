@@ -51,6 +51,7 @@ mod jira_import;
 mod jira_record;
 mod jira_rovo;
 mod job_sources;
+mod kb_files;
 mod knowledge;
 mod linkedin_inbox;
 mod linkedin_people;
