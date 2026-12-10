@@ -240,6 +240,20 @@ pub fn sources_after(conn: &Connection, after: &str, limit: u32) -> Result<Vec<S
     rows.collect()
 }
 
+/// The hashes of the recorded sources that start with `prefix`, two lower-case hex digits (the folder a source file is in).
+/// Empty for anything else. A range on the primary key, not a scan: the hex digits sort below `g`.
+///
+/// # Errors
+/// The database refused.
+pub fn hashes_with_prefix(conn: &Connection, prefix: &str) -> Result<Vec<String>, rusqlite::Error> {
+    if prefix.len() != 2 || !prefix.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        return Ok(Vec::new());
+    }
+    let mut statement = conn.prepare_cached("SELECT hash FROM message_source WHERE hash >= ?1 AND hash < ?2 ORDER BY hash")?;
+    let rows = statement.query_map(params![prefix, format!("{prefix}g")], |r| r.get::<_, String>(0))?;
+    rows.collect()
+}
+
 /// One source a lookup found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceFound {
@@ -1182,6 +1196,14 @@ mod tests {
         let rest = sources_after(&conn, &first[1].hash, 2).unwrap();
         assert_eq!(rest, [SourceCheck { hash: "cccccc33".into(), bytes: 4 }]);
         assert!(sources_after(&conn, "cccccc33", 2).unwrap().is_empty());
+        // The hashes of one folder: its two hex digits only.
+        put_sources(&conn, &[source("aaffff00", "outside", None, None, 1), source("abffff00", "outside", None, None, 1)]).unwrap();
+        assert_eq!(hashes_with_prefix(&conn, "aa").unwrap(), ["aaaaaa11", "aaffff00"]);
+        assert_eq!(hashes_with_prefix(&conn, "ab").unwrap(), ["abffff00"]);
+        assert!(hashes_with_prefix(&conn, "ee").unwrap().is_empty());
+        for bad in ["", "a", "aaa", "AA", "zz", "a%"] {
+            assert!(hashes_with_prefix(&conn, bad).unwrap().is_empty(), "{bad}");
+        }
     }
 
     #[test]

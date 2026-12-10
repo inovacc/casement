@@ -28,7 +28,7 @@
 
 use std::cell::Cell;
 use std::fs::File;
-use std::io::{BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -263,25 +263,37 @@ enum Keep {
     Repaired,
 }
 
-/// Whether the gzip file at `path` decompresses to exactly `bytes` bytes whose SHA-256 is `hash`. Streamed in pieces of
-/// 64 KiB, and read no further than `bytes + 1`, so a file that expands without end is stopped. A file that cannot be
-/// opened or decoded does not match.
+/// Whether the file at `path` is one complete gzip member and nothing else, decompressing to exactly `bytes` bytes whose
+/// SHA-256 is `hash`. Streamed in pieces of 64 KiB and decoded to the end of the stream; stopped as soon as more than
+/// `bytes` bytes appear, so a file that expands without end is cut short. A file that cannot be opened, is truncated or
+/// corrupt, is followed by any byte (trailing data, a second member) or decodes to something else does not match.
 fn file_matches(path: &Path, hash: &str, bytes: u64) -> bool {
     use sha2::{Digest, Sha256};
     let Ok(file) = File::open(path) else { return false };
-    let mut reader = flate2::read::GzDecoder::new(BufReader::new(file)).take(bytes.saturating_add(1));
+    // One gzip member (not the multi-member decoder), decoded to its end: a truncated or corrupt stream is an error.
+    let mut decoder = flate2::bufread::GzDecoder::new(BufReader::new(file));
     let mut sha = Sha256::new();
     let mut piece = vec![0u8; 64 * 1024];
     let mut total = 0u64;
     loop {
-        match reader.read(&mut piece) {
+        match decoder.read(&mut piece) {
             Ok(0) => break,
             Ok(n) => {
-                sha.update(&piece[..n]);
                 total = total.saturating_add(n as u64);
+                // More than the recorded bytes: stop at once, whatever else the stream holds.
+                if total > bytes {
+                    return false;
+                }
+                sha.update(&piece[..n]);
             }
             Err(_) => return false,
         }
+    }
+    // The decoder takes from the file only what its one member uses: a byte left is trailing data or a second member.
+    let mut rest = decoder.into_inner();
+    match rest.fill_buf() {
+        Ok([]) => {}
+        _ => return false,
     }
     total == bytes && sha.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>() == hash
 }
@@ -1529,6 +1541,8 @@ fn source(broker: &Broker, root: &Path, key: &str) -> String {
     }
 }
 
+/// The answer of `/mail source verify` while a mail operation runs.
+const VERIFY_BUSY: &str = "An import is running; /mail source verify waits until it ends, so that it checks a store that is not changing.";
 /// Sources read from the store per page by `/mail source verify`.
 const VERIFY_PAGE: u32 = 500;
 /// Hash prefixes `/mail source verify` names per kind.
@@ -1541,6 +1555,42 @@ struct Verified {
     wrong: u64,
     first_missing: Vec<String>,
     first_wrong: Vec<String>,
+    /// Files `<64 hex>.eml.gz` on disk that no row names.
+    orphans: u64,
+    first_orphans: Vec<String>,
+    /// Leftover `.part` files of writes that did not finish.
+    parts: u64,
+}
+
+/// Whether `name` is `<64 lower-case hex>.eml.gz`; the hash if so.
+fn source_file_hash(name: &str) -> Option<&str> {
+    let hash = name.strip_suffix(".eml.gz")?;
+    (hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))).then_some(hash)
+}
+
+/// The 256 hash folders under `root`, one at a time: the files in a folder that no recorded source names are orphans (written,
+/// never recorded), and `.part` files are writes that did not finish. Only that folder's hashes are held in memory.
+fn verify_folders(broker: &Broker, root: &Path, out: &mut Verified) -> Result<(), String> {
+    for n in 0..=255u8 {
+        let prefix = format!("{n:02x}");
+        let Ok(entries) = std::fs::read_dir(root.join(&prefix)) else { continue };
+        let named: std::collections::HashSet<String> =
+            broker.shell_read(MAIL, |conn| mail_store::hashes_with_prefix(conn, &prefix).map_err(|e| e.to_string()))?.into_iter().collect();
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".part") {
+                out.parts = checked(out.parts, 1)?;
+            } else if let Some(hash) = source_file_hash(&name) {
+                if !named.contains(hash) {
+                    out.orphans = checked(out.orphans, 1)?;
+                    if out.first_orphans.len() < VERIFY_LISTED {
+                        out.first_orphans.push(hash.chars().take(12).collect());
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Walks every recorded source in pages of [`VERIFY_PAGE`], in hash order, into `out`.
@@ -1576,7 +1626,7 @@ fn verify_walk(broker: &Broker, root: &Path, out: &mut Verified) -> Result<(), S
 fn verify(broker: &Broker, root: &Path) -> String {
     let started = std::time::Instant::now();
     let mut v = Verified::default();
-    let stopped = verify_walk(broker, root, &mut v).err();
+    let stopped = verify_walk(broker, root, &mut v).and_then(|()| verify_folders(broker, root, &mut v)).err();
     let listed = |list: &[String]| if list.is_empty() { String::new() } else { format!(" (first: {})", list.join(", ")) };
     let total = v.right.saturating_add(v.missing).saturating_add(v.wrong);
     let head = match stopped {
@@ -1584,13 +1634,16 @@ fn verify(broker: &Broker, root: &Path) -> String {
         None => format!("Checked {total} sources"),
     };
     format!(
-        "{head} in {:.1} s: {} right, {} files missing{}, {} do not match{}. Nothing was changed.",
+        "{head} in {:.1} s: {} right, {} files missing{}, {} do not match{}; {} files on disk have no row{}, {} unfinished .part files. Nothing was changed. This checks that each kept source is whole; it does not compare the store with the export file (the import's account does).",
         started.elapsed().as_secs_f64(),
         v.right,
         v.missing,
         listed(&v.first_missing),
         v.wrong,
-        listed(&v.first_wrong)
+        listed(&v.first_wrong),
+        v.orphans,
+        listed(&v.first_orphans),
+        v.parts
     )
 }
 
@@ -1664,9 +1717,20 @@ pub(crate) async fn mail_run(args: String, app: AppHandle) -> String {
         return result.unwrap_or_else(|why| format!("Gmail status task stopped: {why}"));
     }
     if matches!(verb.to_ascii_lowercase().as_str(), "source" | "sources" | "fuente" | "fuentes") && rest.eq_ignore_ascii_case("verify") {
+        // Not while a mail operation runs, so the store is not changing; the same flag refuses an import started meanwhile.
+        if RUNNING.swap(true, Ordering::SeqCst) {
+            return VERIFY_BUSY.to_owned();
+        }
         // Reads and decompresses every source file: off the window's thread, like the status check above.
         let broker = Arc::clone(&broker);
-        let result = tauri::async_runtime::spawn_blocking(move || verify(&broker, &sources_root())).await;
+        let result = tauri::async_runtime::spawn_blocking(move || {
+            let _running = Running;
+            say("Checking the message sources.".to_owned());
+            let report = verify(&broker, &sources_root());
+            say(report.clone());
+            report
+        })
+        .await;
         return result.unwrap_or_else(|why| format!("The source check stopped: {why}"));
     }
     let limit = rest.parse::<u32>().unwrap_or(30).clamp(1, 500);
@@ -2162,7 +2226,13 @@ mod tests {
         let (_folder, broker, _file, sources, bodies, _first) = imported_five("mail-sources-verify");
         let good = verify(&broker, &sources);
         assert!(good.starts_with("Checked 5 sources in "), "{good}");
-        assert!(good.contains("5 right, 0 files missing, 0 do not match. Nothing was changed."), "{good}");
+        assert!(
+            good.contains(
+                "5 right, 0 files missing, 0 do not match; 0 files on disk have no row, 0 unfinished .part files. Nothing was changed."
+            ),
+            "{good}"
+        );
+        assert!(good.ends_with("it does not compare the store with the export file (the import's account does)."), "{good}");
         let (gone, bad, ok) = (hash_of(&bodies[1]), hash_of(&bodies[2]), source_path(&sources, &hash_of(&bodies[0])));
         std::fs::remove_file(source_path(&sources, &gone)).unwrap();
         std::fs::write(source_path(&sources, &bad), b"garbage that is not gzip").unwrap();
@@ -2173,6 +2243,54 @@ mod tests {
         assert!(!source_path(&sources, &gone).exists(), "verify does not write the missing file back");
         assert_eq!(std::fs::read(source_path(&sources, &bad)).unwrap(), b"garbage that is not gzip", "nor mend the wrong one");
         assert_eq!(std::fs::read(&ok).unwrap(), before);
+    }
+
+    fn gzip_of(bytes: &[u8]) -> Vec<u8> {
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gz.write_all(bytes).unwrap();
+        gz.finish().unwrap()
+    }
+
+    #[test]
+    fn a_file_matches_only_as_one_complete_gzip_member_and_nothing_else() {
+        let folder = TestFolder::new("mail-sources-member");
+        std::fs::create_dir_all(&folder.0).unwrap();
+        let raw = b"Subject: whole\r\n\r\na body long enough to compress a little, a little, a little\r\n".to_vec();
+        let (hash, len) = (hash_of(&raw), raw.len() as u64);
+        let good = gzip_of(&raw);
+        let check = |name: &str, content: &[u8]| {
+            let path = folder.0.join(name);
+            std::fs::write(&path, content).unwrap();
+            file_matches(&path, &hash, len)
+        };
+        assert!(check("good.gz", &good), "a good file");
+        assert!(!check("cut.gz", &good[..good.len() - 1]), "truncated by one byte");
+        let mut trailing = good.clone();
+        trailing.extend_from_slice(b"12345");
+        assert!(!check("trailing.gz", &trailing), "five trailing bytes");
+        let mut two = good.clone();
+        two.extend_from_slice(&gzip_of(&raw));
+        assert!(!check("two.gz", &two), "two members concatenated");
+        assert!(!check("empty.gz", b""), "an empty file");
+        assert!(!file_matches(&folder.0.join("good.gz"), &hash, len - 1), "more bytes than recorded");
+        assert!(!file_matches(&folder.0.join("missing.gz"), &hash, len), "no file");
+    }
+
+    #[test]
+    fn verify_names_a_file_no_row_names_and_an_unfinished_part_and_changes_nothing() {
+        let (_folder, broker, _file, sources, bodies, _first) = imported_five("mail-sources-orphan");
+        let stray = hash_of(b"written but never recorded");
+        let dir = sources.join(&stray[..2]);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (orphan, part) = (source_path(&sources, &stray), dir.join(format!("{}.part", hash_of(&bodies[0]))));
+        std::fs::write(&orphan, gzip_of(b"written but never recorded")).unwrap();
+        std::fs::write(&part, b"half a write").unwrap();
+        let said = verify(&broker, &sources);
+        assert!(said.contains("5 right, 0 files missing, 0 do not match; 1 files on disk have no row (first: "), "{said}");
+        assert!(said.contains(&format!("(first: {})", &stray[..12])) && said.contains(", 1 unfinished .part files."), "{said}");
+        assert!(orphan.exists() && part.exists(), "verify removes nothing");
+        assert_eq!(std::fs::read(&part).unwrap(), b"half a write");
+        assert_eq!(count_of(&broker, "SELECT count(*) FROM message_source"), 5, "and records nothing");
     }
 
     #[test]
