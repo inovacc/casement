@@ -28,7 +28,9 @@ pub(crate) const FILE: &str = "apps.sqlite";
 /// `diagnosis` and `diagnosis_entry`: what `/diagnose` recorded of a page, read back by `/diagnose last` and `show`
 /// (`diagnose.rs`). The sixth adds `diagnosis_entry.tab`: the tab a row came from. The seventh adds `schedule`: the jobs the
 /// application runs by itself, seeded with Instagram's collect at start (`schedule.rs`). The eighth adds `page_image` and
-/// `page_image_tag`: the images `/tab images` collected from a page and their tags (`page_images.rs`).
+/// `page_image_tag`: the images `/tab images` collected from a page and their tags (`page_images.rs`). The ninth adds `kb_item`,
+/// `kb_item_tag` and `kb_item_fts`: the knowledge items `/kb add` keeps, their tags and the full-text index over title and body
+/// (`knowledge.rs`).
 pub(crate) const MIGRATIONS: &[&str] = &[
     "
     CREATE TABLE application(
@@ -132,6 +134,43 @@ pub(crate) const MIGRATIONS: &[&str] = &[
         PRIMARY KEY(hash, tag)
     );
     CREATE INDEX page_image_tag_by_tag ON page_image_tag(tag);
+    ",
+    "
+    CREATE TABLE kb_item(
+        id       INTEGER PRIMARY KEY,
+        source   TEXT NOT NULL,
+        kind     TEXT NOT NULL,
+        key      TEXT NOT NULL,
+        title    TEXT NOT NULL,
+        body     TEXT NOT NULL,
+        url      TEXT NOT NULL,
+        author   TEXT NOT NULL DEFAULT '',
+        at       INTEGER NOT NULL DEFAULT 0,
+        hash     TEXT NOT NULL,
+        added_at INTEGER NOT NULL,
+        UNIQUE(source, key)
+    );
+    CREATE TABLE kb_item_tag(
+        item INTEGER NOT NULL REFERENCES kb_item(id),
+        tag  TEXT NOT NULL,
+        PRIMARY KEY(item, tag)
+    );
+    CREATE INDEX kb_item_tag_by_tag ON kb_item_tag(tag);
+    CREATE VIRTUAL TABLE kb_item_fts USING fts5(
+        title, body,
+        content = 'kb_item', content_rowid = 'id',
+        tokenize = 'unicode61 remove_diacritics 2'
+    );
+    CREATE TRIGGER kb_item_ai AFTER INSERT ON kb_item BEGIN
+        INSERT INTO kb_item_fts(rowid, title, body) VALUES (new.id, new.title, new.body);
+    END;
+    CREATE TRIGGER kb_item_ad AFTER DELETE ON kb_item BEGIN
+        INSERT INTO kb_item_fts(kb_item_fts, rowid, title, body) VALUES ('delete', old.id, old.title, old.body);
+    END;
+    CREATE TRIGGER kb_item_au AFTER UPDATE ON kb_item BEGIN
+        INSERT INTO kb_item_fts(kb_item_fts, rowid, title, body) VALUES ('delete', old.id, old.title, old.body);
+        INSERT INTO kb_item_fts(rowid, title, body) VALUES (new.id, new.title, new.body);
+    END;
     ",
 ];
 
@@ -778,7 +817,7 @@ mod tests {
 
     #[test]
     fn the_third_batch_marks_the_old_collect_at_start_runs_unattended_and_leaves_the_others_asked() {
-        assert_eq!(MIGRATIONS.len(), 8);
+        assert_eq!(MIGRATIONS.len(), 9);
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(MIGRATIONS[0]).unwrap();
         conn.execute_batch(MIGRATIONS[1]).unwrap();

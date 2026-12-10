@@ -50,6 +50,7 @@ mod jira_import;
 mod jira_record;
 mod jira_rovo;
 mod job_sources;
+mod knowledge;
 mod linkedin_inbox;
 mod linkedin_people;
 mod lock;
@@ -554,6 +555,7 @@ pub fn run() {
             page_dom::tab_dom,
             page_images::tab_images,
             page_images::images_run,
+            knowledge::kb_knowledge,
             jira_import::jira_run,
             jira_rovo::jira_rovo,
             video_kb::kb_run,

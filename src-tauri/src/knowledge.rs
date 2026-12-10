@@ -1,0 +1,890 @@
+//! `/kb add`, `/kb about` and `/kb list`: one knowledge table in the application database (`kb_item`, migration 9 of
+//! `app_state.rs`), one intake (the live page of a tab) and one query that answers from those items AND from the mail store in one
+//! reply, each line with its source and a reference. Mail is not copied: it is read where it is (`mail_store::search`).
+//!
+//! The `/kb video` and `/kb status` verbs stay in `video_kb.rs`; `src/lumi.tsx` sends `add`, `about` and `list` here.
+//!
+//! Everything a page or a message supplies is untrusted: the page's answer is cleaned and cut ([`parse_page`]), and every line
+//! shown is stripped of control characters and capped ([`display`]). The search is deterministic (SQLite FTS5 and the mail
+//! store's own search); no language model is involved.
+//!
+//! NOT built yet: deleting an item, items from sources other than a page, a Gmail link for a message (the mail store's `Hit` has
+//! no such field), a bound on the size of the page's answer before Rust receives it (`crate::tabs::run_in` returns it whole; the
+//! page cuts its text to [`MAX_TEXT`] characters itself).
+
+use broker::Broker;
+use chrono::{DateTime, FixedOffset, Utc};
+use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::sync::Arc;
+use tauri::{AppHandle, Manager};
+
+use crate::page_images::{all_tags, answer_value, clean_host, valid_tag};
+use crate::stores::MAIL;
+
+/// The most characters of a page's text that are kept. Written inside [`PAGE`] too (a test checks it).
+const MAX_TEXT: usize = 400_000;
+/// The most characters of a title.
+const MAX_TITLE: usize = 300;
+/// The most characters of an address.
+const MAX_URL: usize = 2_000;
+/// How many knowledge items and how many messages `/kb about` asks for.
+const ABOUT_LIMIT: u32 = 20;
+/// How many rows `/kb list` shows.
+const LIST_LIMIT: u32 = 30;
+/// The longest line of a reply, in characters.
+const LINE_MAX: usize = 300;
+/// The longest snippet, in characters.
+const SNIPPET_MAX: usize = 200;
+/// The most words of a query and the most characters of one word.
+const MAX_WORDS: usize = 12;
+const MAX_WORD: usize = 64;
+/// The longest `@source` word.
+const MAX_SOURCE: usize = 100;
+/// The audit name of the write.
+const ADDED: &str = "kb_item.kept";
+/// The kind of an item that is a page.
+const KIND_PAGE: &str = "page";
+/// The name `/kb about` gives the mail block, and the source word that selects mail alone.
+const MAIL_SOURCE: &str = "mail";
+
+const KB_USAGE: &str = "Use `/kb add [@<app>[:<account>]] [#tag ...]`, `/kb about <words> [#tag ...] [@source]`, `/kb list [#tag ...] [@source]`, `/kb video <YouTube address> [language]` or `/kb status [video id]`.";
+const ADD_USAGE: &str = "Usage: /kb add [@<app>[:<account>]] [#tag ...]";
+const ABOUT_USAGE: &str = "Usage: /kb about <words> [#tag ...] [@source]";
+const LIST_USAGE: &str = "Usage: /kb list [#tag ...] [@source]";
+
+/// Run in the page by `/kb add`: the title, the address, the host and the text of the page (`document.body.innerText`), the text
+/// cut to 400000 characters in the page (a lone high surrogate left at the cut is dropped) and `chars`, its full length.
+const PAGE: &str = r#"(()=>{const t=document.body?document.body.innerText:"";let s=t.slice(0,400000);if(s.length>0&&/[\ud800-\udbff]/.test(s[s.length-1]))s=s.slice(0,-1);return {title:String(document.title||"").slice(0,600),url:String(location.href).slice(0,4000),host:String(location.host).slice(0,300),text:s,chars:t.length};})()"#;
+
+/// `raw` as the address of an item: it must parse as http or https with a host; the fragment is dropped; at most 2000 characters.
+fn clean_url(raw: &str) -> Result<String, String> {
+    let refused = || "The page's address is not an http or https address, so nothing was kept.".to_owned();
+    let mut parsed = url::Url::parse(raw.trim()).map_err(|_| refused())?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none_or(str::is_empty) {
+        return Err(refused());
+    }
+    parsed.set_fragment(None);
+    Ok(parsed.as_str().chars().take(MAX_URL).collect())
+}
+
+/// A title a page reports, cleaned: no control characters, at most 300 characters.
+fn clean_title(title: &str) -> String {
+    title.chars().filter(|c| !c.is_control()).take(MAX_TITLE).collect::<String>().trim().to_owned()
+}
+
+/// The text a page reports, cleaned: control characters other than a new line and a tab removed, at most 400000 characters.
+fn clean_text(text: &str) -> String {
+    text.chars().filter(|c| *c == '\n' || *c == '\t' || !c.is_control()).take(MAX_TEXT).collect()
+}
+
+/// `text` for a reply line: control characters become spaces, runs of spaces one, at most `max` characters.
+fn display(text: &str, max: usize) -> String {
+    let spaced: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    spaced.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(max).collect()
+}
+
+fn sha256_hex(text: &str) -> String {
+    Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// What a page said about itself, checked.
+#[derive(Debug, PartialEq, Eq)]
+struct Page {
+    title: String,
+    url: String,
+    source: String,
+    text: String,
+    /// The full length the page said its text had.
+    chars: u64,
+}
+
+/// [`PAGE`]'s answer as a [`Page`]; the address must pass [`clean_url`].
+fn parse_page(value: &Value) -> Result<Page, String> {
+    let text = clean_text(value.get("text").and_then(Value::as_str).unwrap_or(""));
+    let said = value.get("chars").and_then(Value::as_u64).unwrap_or(0);
+    let kept = u64::try_from(text.chars().count()).unwrap_or(u64::MAX);
+    Ok(Page {
+        title: clean_title(value.get("title").and_then(Value::as_str).unwrap_or("")),
+        url: clean_url(value.get("url").and_then(Value::as_str).unwrap_or(""))?,
+        source: clean_host(value.get("host").and_then(Value::as_str).unwrap_or("")),
+        text,
+        chars: said.max(kept),
+    })
+}
+
+/// What `/kb add` was asked: the target word (an application, with its account when given) and the tags typed.
+fn parse_add(args: &str) -> Result<(Option<String>, Vec<String>), String> {
+    let mut target: Option<String> = None;
+    let mut tags: Vec<String> = Vec::new();
+    for word in args.split_whitespace() {
+        if let Some(app) = word.strip_prefix('@') {
+            if target.is_some() {
+                return Err(ADD_USAGE.to_owned());
+            }
+            valid_tag(app.split(':').next().unwrap_or(""))?;
+            target = Some(app.to_owned());
+        } else if word.starts_with('#') {
+            let tag = valid_tag(word)?;
+            if !tags.contains(&tag) {
+                tags.push(tag);
+            }
+        } else {
+            return Err(ADD_USAGE.to_owned());
+        }
+    }
+    Ok((target, tags))
+}
+
+/// A source word: lower case, 1 to 100 characters of `[a-z0-9.:-]`.
+fn valid_source(raw: &str) -> Result<String, String> {
+    let text = raw.trim().to_lowercase();
+    if text.is_empty()
+        || text.chars().count() > MAX_SOURCE
+        || !text.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == ':' || c == '-')
+    {
+        return Err(format!(
+            "A source has 1 to {MAX_SOURCE} characters of a-z, 0-9, . : and -; \"{}\" is not one.",
+            display(raw, MAX_TAG_SHOWN)
+        ));
+    }
+    Ok(text)
+}
+
+/// How much of a refused word an error shows.
+const MAX_TAG_SHOWN: usize = 40;
+
+/// The tags and the source a `/kb about` or `/kb list` line carries, and the words left.
+#[derive(Debug, PartialEq, Eq, Default)]
+struct Filters {
+    words: Vec<String>,
+    tags: Vec<String>,
+    source: Option<String>,
+}
+
+fn parse_filters(args: &str, usage: &str, allow_words: bool) -> Result<Filters, String> {
+    let mut out = Filters::default();
+    for word in args.split_whitespace() {
+        if let Some(name) = word.strip_prefix('@') {
+            if out.source.is_some() {
+                return Err(usage.to_owned());
+            }
+            out.source = Some(valid_source(name)?);
+        } else if word.starts_with('#') {
+            let tag = valid_tag(word)?;
+            if !out.tags.contains(&tag) {
+                out.tags.push(tag);
+            }
+        } else if allow_words {
+            out.words.push(word.to_owned());
+        } else {
+            return Err(usage.to_owned());
+        }
+    }
+    if allow_words && query_words(&out.words.join(" ")).is_empty() {
+        return Err(usage.to_owned());
+    }
+    Ok(out)
+}
+
+/// The words of a query: split at every character that is not a letter or a digit (so no operator of FTS5's syntax survives),
+/// each at most 64 characters, at most 12 words.
+fn query_words(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(|w| w.chars().take(MAX_WORD).collect::<String>())
+        .take(MAX_WORDS)
+        .collect()
+}
+
+/// The FTS5 query of `words`: each one a quoted phrase of its own, joined by `joiner` (` AND ` or ` OR `). `words` come from
+/// [`query_words`], so a quote cannot be in one.
+fn fts_query(words: &[String], joiner: &str) -> String {
+    words.iter().map(|w| format!("\"{}\"", w.replace('"', ""))).collect::<Vec<_>>().join(joiner)
+}
+
+/// One row to keep.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NewItem {
+    source: String,
+    kind: String,
+    key: String,
+    title: String,
+    body: String,
+    url: String,
+    at: i64,
+    hash: String,
+    added_at: i64,
+}
+
+/// What putting an item did; the number is the item's id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stored {
+    Added(i64),
+    Updated(i64),
+    Unchanged(i64),
+}
+
+impl Stored {
+    fn id(self) -> i64 {
+        match self {
+            Self::Added(id) | Self::Updated(id) | Self::Unchanged(id) => id,
+        }
+    }
+}
+
+/// Keeps `item`: a new row; the same source and key with another body updates the row (same id); the same body changes nothing.
+fn put_item(conn: &Connection, item: &NewItem) -> Result<Stored, String> {
+    let found: Option<(i64, String, String)> = conn
+        .query_row("SELECT id, hash, title FROM kb_item WHERE source = ?1 AND key = ?2", params![item.source, item.key], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .optional()
+        .map_err(|e| e.to_string())?;
+    match found {
+        None => {
+            conn.execute(
+                "INSERT INTO kb_item(source, kind, key, title, body, url, at, hash, added_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![item.source, item.kind, item.key, item.title, item.body, item.url, item.at, item.hash, item.added_at],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(Stored::Added(conn.last_insert_rowid()))
+        }
+        Some((id, hash, title)) if hash == item.hash && title == item.title => Ok(Stored::Unchanged(id)),
+        Some((id, _, _)) => {
+            conn.execute(
+                "UPDATE kb_item SET title = ?2, body = ?3, url = ?4, at = ?5, hash = ?6, added_at = ?7 WHERE id = ?1",
+                params![id, item.title, item.body, item.url, item.at, item.hash, item.added_at],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(Stored::Updated(id))
+        }
+    }
+}
+
+/// Adds `tags` to the item `id`; a tag it already has is left as it is.
+fn add_tags(conn: &Connection, id: i64, tags: &[String]) -> Result<(), String> {
+    for tag in tags {
+        conn.execute("INSERT OR IGNORE INTO kb_item_tag(item, tag) VALUES (?1, ?2)", params![id, tag]).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// An item `/kb about` found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ItemHit {
+    source: String,
+    title: String,
+    url: String,
+    at: i64,
+    snippet: String,
+}
+
+/// The items matching the FTS5 query `query`, newest first, at most `ABOUT_LIMIT`, with the source and the tags given.
+fn query_items(conn: &Connection, query: &str, tags: &[String], source: Option<&str>) -> Result<Vec<ItemHit>, String> {
+    let mut sql =
+        "SELECT i.source, i.title, i.url, CASE WHEN i.at > 0 THEN i.at ELSE i.added_at END, snippet(kb_item_fts, -1, '[', ']', '…', 32)
+         FROM kb_item_fts JOIN kb_item i ON i.id = kb_item_fts.rowid
+         WHERE kb_item_fts MATCH ?"
+            .to_owned();
+    let mut values: Vec<String> = vec![query.to_owned()];
+    if let Some(source) = source {
+        sql.push_str(" AND i.source = ?");
+        values.push(source.to_owned());
+    }
+    for tag in tags {
+        sql.push_str(" AND i.id IN (SELECT item FROM kb_item_tag WHERE tag = ?)");
+        values.push(tag.clone());
+    }
+    sql.push_str(&format!(" ORDER BY i.added_at DESC, i.id DESC LIMIT {ABOUT_LIMIT}"));
+    let mut statement = conn.prepare(&sql).map_err(|e| e.to_string())?;
+    let rows = statement
+        .query_map(params_from_iter(values.iter()), |r| {
+            Ok(ItemHit { source: r.get(0)?, title: r.get(1)?, url: r.get(2)?, at: r.get(3)?, snippet: r.get(4)? })
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string());
+    rows
+}
+
+/// The items holding every word; when none does and there are several words, the items holding any of them (the flag says so).
+fn find_items(conn: &Connection, words: &[String], tags: &[String], source: Option<&str>) -> Result<(Vec<ItemHit>, bool), String> {
+    if words.is_empty() {
+        return Ok((Vec::new(), false));
+    }
+    let all = query_items(conn, &fts_query(words, " AND "), tags, source)?;
+    if !all.is_empty() || words.len() < 2 {
+        return Ok((all, false));
+    }
+    let any = query_items(conn, &fts_query(words, " OR "), tags, source)?;
+    let loosened = !any.is_empty();
+    Ok((any, loosened))
+}
+
+/// A row of `/kb list`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Listed {
+    source: String,
+    title: String,
+    url: String,
+    at: i64,
+}
+
+fn list_items(conn: &Connection, tags: &[String], source: Option<&str>) -> Result<Vec<Listed>, String> {
+    let mut sql = "SELECT i.source, i.title, i.url, CASE WHEN i.at > 0 THEN i.at ELSE i.added_at END FROM kb_item i WHERE 1 = 1".to_owned();
+    let mut values: Vec<String> = Vec::new();
+    if let Some(source) = source {
+        sql.push_str(" AND i.source = ?");
+        values.push(source.to_owned());
+    }
+    for tag in tags {
+        sql.push_str(" AND i.id IN (SELECT item FROM kb_item_tag WHERE tag = ?)");
+        values.push(tag.clone());
+    }
+    sql.push_str(&format!(" ORDER BY i.added_at DESC, i.id DESC LIMIT {LIST_LIMIT}"));
+    let mut statement = conn.prepare(&sql).map_err(|e| e.to_string())?;
+    let rows = statement
+        .query_map(params_from_iter(values.iter()), |r| Ok(Listed { source: r.get(0)?, title: r.get(1)?, url: r.get(2)?, at: r.get(3)? }))
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string());
+    rows
+}
+
+fn day(at: i64, offset: FixedOffset) -> String {
+    DateTime::<Utc>::from_timestamp(at, 0).map_or_else(|| "?".to_owned(), |t| t.with_timezone(&offset).format("%Y-%m-%d").to_string())
+}
+
+fn count_text(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// What the mail side of an `about` was.
+#[derive(Debug)]
+enum MailPart<'a> {
+    /// Not asked: a tag or a source other than mail was given, and the mail has neither.
+    NotAsked,
+    /// The mail store could not be read.
+    Unavailable,
+    /// The messages found.
+    Hits(&'a [mail_store::Hit]),
+}
+
+/// A line of the reply: `date title — reference`, at most 300 characters, then the snippet on the next line, indented.
+fn entry(date: &str, title: &str, reference: &str, snippet: &str, out: &mut Vec<String>) {
+    let title = display(title, LINE_MAX);
+    let title = if title.is_empty() { "(untitled)".to_owned() } else { title };
+    out.push(display(&format!("{date} {title} — {}", display(reference, LINE_MAX)), LINE_MAX));
+    let snippet = display(snippet, SNIPPET_MAX);
+    if !snippet.is_empty() {
+        out.push(format!("    {snippet}"));
+    }
+}
+
+/// The reply of `/kb about`: counts first, then a block per source, the mail block last.
+fn about_text(words: &str, items: &[ItemHit], loosened: bool, mail: &MailPart<'_>, offset: FixedOffset) -> String {
+    let words = display(words, LINE_MAX);
+    let messages: &[mail_store::Hit] = match mail {
+        MailPart::Hits(hits) => hits,
+        _ => &[],
+    };
+    let mut lines: Vec<String> = Vec::new();
+    if items.is_empty() && messages.is_empty() {
+        lines.push(format!("Nothing kept mentions \"{words}\"."));
+    } else {
+        let mut head = format!("About \"{words}\": {}", count_text(items.len(), "knowledge item", "knowledge items"));
+        if matches!(mail, MailPart::Hits(_)) {
+            head.push_str(&format!(", {}", count_text(messages.len(), "message", "messages")));
+        }
+        head.push('.');
+        lines.push(head);
+        if loosened {
+            lines.push("No item holds every word; these hold at least one of them.".to_owned());
+        }
+        let mut sources: Vec<&str> = Vec::new();
+        for item in items {
+            if !sources.contains(&item.source.as_str()) {
+                sources.push(&item.source);
+            }
+        }
+        for source in sources {
+            let own: Vec<&ItemHit> = items.iter().filter(|i| i.source == source).collect();
+            lines.push(format!("{} ({})", display(source, LINE_MAX), own.len()));
+            for item in own {
+                entry(&day(item.at, offset), &item.title, &item.url, &item.snippet, &mut lines);
+            }
+        }
+        if !messages.is_empty() {
+            lines.push(format!("{MAIL_SOURCE} ({})", messages.len()));
+            for hit in messages {
+                let subject = if hit.subject.trim().is_empty() { "(no subject)" } else { hit.subject.as_str() };
+                entry(&day(hit.received_at, offset), subject, &format!("mail:{}", hit.message_id), &hit.snippet, &mut lines);
+            }
+        }
+    }
+    if matches!(mail, MailPart::Unavailable) {
+        lines.push("Mail could not be read: the mail store did not answer.".to_owned());
+    }
+    lines.join("\n")
+}
+
+/// The reply of `/kb list`.
+fn list_text(rows: &[Listed], offset: FixedOffset) -> String {
+    if rows.is_empty() {
+        return "No knowledge item matches. /kb add keeps the page open in a tab.".to_owned();
+    }
+    let mut lines = vec![format!("Knowledge items, newest first ({}):", rows.len())];
+    for r in rows {
+        let title = display(&r.title, LINE_MAX);
+        let title = if title.is_empty() { "(untitled)".to_owned() } else { title };
+        lines.push(display(
+            &format!("{} {} {} {}", day(r.at, offset), display(&r.source, LINE_MAX), title, display(&r.url, LINE_MAX)),
+            LINE_MAX,
+        ));
+    }
+    lines.join("\n")
+}
+
+/// The reply of `/kb add`.
+fn add_text(stored: Stored, page: &Page, kept_chars: u64, tags: &[String]) -> String {
+    let title = if page.title.is_empty() { "(untitled)" } else { page.title.as_str() };
+    let cut = if page.chars > kept_chars { format!(", the page had {} and was cut", page.chars) } else { String::new() };
+    let tags = if tags.is_empty() { "none".to_owned() } else { tags.join(", ") };
+    match stored {
+        Stored::Added(_) => format!("Added \"{title}\" from {} to the knowledge base ({kept_chars} characters{cut}). Tags: {tags}.", page.source),
+        Stored::Updated(_) => {
+            format!("Updated \"{title}\" from {} in the knowledge base ({kept_chars} characters{cut}). Tags: {tags}.", page.source)
+        }
+        Stored::Unchanged(_) => format!(
+            "\"{title}\" from {} is already in the knowledge base with the same text ({kept_chars} characters{cut}); nothing changed. Tags: {tags}.",
+            page.source
+        ),
+    }
+}
+
+/// `/kb add`: reads the page, keeps it. Blocking.
+fn add(app: &AppHandle, view: &tauri::Webview, app_word: &str, typed: &[String]) -> Result<String, String> {
+    let answer = crate::tabs::run_in(view, PAGE)?;
+    let page = parse_page(answer_value(&answer)?)?;
+    let tags = all_tags(typed, app_word, &page.source);
+    let now = Utc::now().timestamp();
+    let item = NewItem {
+        source: page.source.clone(),
+        kind: KIND_PAGE.to_owned(),
+        key: page.url.clone(),
+        title: page.title.clone(),
+        body: page.text.clone(),
+        url: page.url.clone(),
+        at: now,
+        hash: sha256_hex(&page.text),
+        added_at: now,
+    };
+    let kept_chars = u64::try_from(page.text.chars().count()).unwrap_or(u64::MAX);
+    let Some(broker) = app.try_state::<Arc<Broker>>() else {
+        return Err("The database is not available; nothing was kept.".to_owned());
+    };
+    let stamp = crate::app_state::stamp_now();
+    let stored = broker
+        .shell_write(crate::app_state::DOMAIN, &format!("kb-{stamp}"), ADDED, |conn| {
+            let stored = put_item(conn, &item)?;
+            add_tags(conn, stored.id(), &tags)?;
+            Ok((stored, 1))
+        })
+        .map_err(|_| "The database refused the item; nothing was kept.".to_owned())?;
+    Ok(add_text(stored, &page, kept_chars, &tags))
+}
+
+/// `/kb about`: the knowledge items and the kept messages, in one reply. A failure of the mail store is told in fixed words.
+fn about(broker: &Broker, filters: &Filters, offset: FixedOffset) -> Result<String, String> {
+    let words = query_words(&filters.words.join(" "));
+    let source = filters.source.as_deref();
+    let (items, loosened) = if source == Some(MAIL_SOURCE) {
+        (Vec::new(), false)
+    } else {
+        broker
+            .shell_read(crate::app_state::DOMAIN, |c| find_items(c, &words, &filters.tags, source))
+            .map_err(|_| "The knowledge base could not be read.".to_owned())?
+    };
+    let asked = filters.tags.is_empty() && source.is_none_or(|s| s == MAIL_SOURCE);
+    let found = if asked {
+        Some(broker.shell_read(MAIL, |c| mail_store::search(c, &words.join(" "), ABOUT_LIMIT).map_err(|e| e.to_string())))
+    } else {
+        None
+    };
+    let mail = match &found {
+        None => MailPart::NotAsked,
+        Some(Ok(hits)) => MailPart::Hits(hits),
+        Some(Err(_)) => MailPart::Unavailable,
+    };
+    Ok(about_text(&filters.words.join(" "), &items, loosened, &mail, offset))
+}
+
+/// `/kb add [@<app>[:<account>]] [#tag ...]`, `/kb about <words> [#tag ...] [@source]`, `/kb list [#tag ...] [@source]`.
+#[tauri::command]
+pub(crate) async fn kb_knowledge(args: String, app: AppHandle) -> Result<String, String> {
+    let (verb, rest) = args.trim().split_once(char::is_whitespace).map_or((args.trim(), ""), |(v, r)| (v, r.trim()));
+    let rest = rest.to_owned();
+    let offset = *chrono::Local::now().offset();
+    match verb.to_ascii_lowercase().as_str() {
+        "add" => {
+            let (target, typed) = parse_add(&rest)?;
+            let app_word = match &target {
+                Some(word) => valid_tag(word.split(':').next().unwrap_or(""))?,
+                None => String::new(),
+            };
+            let view = crate::tabs::page_for(&app, target.as_deref()).await?;
+            tauri::async_runtime::spawn_blocking(move || add(&app, &view, &app_word, &typed)).await.map_err(|e| e.to_string())?
+        }
+        "about" => {
+            let filters = parse_filters(&rest, ABOUT_USAGE, true)?;
+            crate::app_state::blocking(app, move |broker| about(broker, &filters, offset)).await
+        }
+        "list" => {
+            let filters = parse_filters(&rest, LIST_USAGE, false)?;
+            crate::app_state::blocking(app, move |broker| {
+                let rows = broker.shell_read(crate::app_state::DOMAIN, |c| list_items(c, &filters.tags, filters.source.as_deref()))?;
+                Ok(list_text(&rows, offset))
+            })
+            .await
+        }
+        _ => Err(KB_USAGE.to_owned()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn memory() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        for batch in crate::app_state::MIGRATIONS {
+            conn.execute_batch(batch).unwrap();
+        }
+        conn
+    }
+
+    fn utc() -> FixedOffset {
+        FixedOffset::east_opt(0).unwrap()
+    }
+
+    fn item(key: &str, source: &str, title: &str, body: &str, added_at: i64) -> NewItem {
+        NewItem {
+            source: source.to_owned(),
+            kind: KIND_PAGE.to_owned(),
+            key: key.to_owned(),
+            title: title.to_owned(),
+            body: body.to_owned(),
+            url: key.to_owned(),
+            at: added_at,
+            hash: sha256_hex(body),
+            added_at,
+        }
+    }
+
+    fn words(text: &str) -> Vec<String> {
+        query_words(text)
+    }
+
+    fn tags(list: &[&str]) -> Vec<String> {
+        list.iter().map(|t| (*t).to_owned()).collect()
+    }
+
+    fn hit(id: &str, subject: &str, snippet: &str, received_at: i64) -> mail_store::Hit {
+        mail_store::Hit {
+            message_id: id.to_owned(),
+            received_at,
+            from_address: "a@b.c".to_owned(),
+            from_name: String::new(),
+            subject: subject.to_owned(),
+            class: String::new(),
+            snippet: snippet.to_owned(),
+        }
+    }
+
+    fn ihit(source: &str, title: &str, url: &str, at: i64, snippet: &str) -> ItemHit {
+        ItemHit { source: source.to_owned(), title: title.to_owned(), url: url.to_owned(), at, snippet: snippet.to_owned() }
+    }
+
+    #[test]
+    fn the_page_expression_cuts_where_rust_does() {
+        assert!(PAGE.contains(&format!("slice(0,{MAX_TEXT})")));
+    }
+
+    #[test]
+    fn an_address_is_http_or_https_and_loses_its_fragment() {
+        assert_eq!(clean_url("https://Example.com/a?b=1#top").unwrap(), "https://example.com/a?b=1");
+        assert_eq!(clean_url(" http://example.com/x ").unwrap(), "http://example.com/x");
+        for bad in
+            ["javascript:alert(1)", "about:blank", "file:///c:/x", "data:text/html,hi", "ftp://example.com/", "", "example.com", "https://"]
+        {
+            assert!(clean_url(bad).is_err(), "{bad}");
+        }
+        let long = format!("https://example.com/{}", "a".repeat(5_000));
+        assert_eq!(clean_url(&long).unwrap().chars().count(), MAX_URL);
+    }
+
+    #[test]
+    fn titles_and_text_are_cleaned_and_cut() {
+        assert_eq!(clean_title("  a\u{0}b\nc\u{7f}d  "), "abcd");
+        assert_eq!(clean_title(&"x".repeat(500)).chars().count(), MAX_TITLE);
+        assert_eq!(clean_text("a\u{0}b\r\nc\td\u{1b}e"), "ab\nc\tde");
+        assert_eq!(clean_text(&"y".repeat(MAX_TEXT + 10)).chars().count(), MAX_TEXT);
+        assert_eq!(display("a\u{0}\n  b   c", 300), "a b c");
+        assert_eq!(display(&"z".repeat(400), LINE_MAX).chars().count(), LINE_MAX);
+    }
+
+    #[test]
+    fn a_page_answer_is_checked() {
+        let good = serde_json::json!({"title": "T\u{0}", "url": "https://Docs.Example.com/p#x", "host": "Docs.Example.com", "text": "hello\u{0}", "chars": 900_000});
+        let page = parse_page(&good).unwrap();
+        assert_eq!(page.title, "T");
+        assert_eq!(page.url, "https://docs.example.com/p");
+        assert_eq!(page.source, "docs.example.com");
+        assert_eq!(page.text, "hello");
+        assert_eq!(page.chars, 900_000);
+        let bad = serde_json::json!({"title": "T", "url": "javascript:1", "host": "x", "text": "t", "chars": 1});
+        assert!(parse_page(&bad).is_err());
+        let odd = serde_json::json!({"url": "https://a.example/", "host": "a b/c"});
+        let page = parse_page(&odd).unwrap();
+        assert_eq!(page.source, "a-b-c");
+        assert_eq!(page.chars, 0);
+    }
+
+    #[test]
+    fn adding_again_says_updated_or_unchanged_and_keeps_the_id() {
+        let conn = memory();
+        let first = put_item(&conn, &item("https://a.example/p", "a.example", "One", "alpha beta", 100)).unwrap();
+        let Stored::Added(id) = first else { panic!("{first:?}") };
+        let same = put_item(&conn, &item("https://a.example/p", "a.example", "One", "alpha beta", 200)).unwrap();
+        assert_eq!(same, Stored::Unchanged(id));
+        let changed = put_item(&conn, &item("https://a.example/p", "a.example", "One v2", "gamma delta", 300)).unwrap();
+        assert_eq!(changed, Stored::Updated(id));
+        let (title, body, added_at): (String, String, i64) = conn
+            .query_row("SELECT title, body, added_at FROM kb_item WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap();
+        assert_eq!((title.as_str(), body.as_str(), added_at), ("One v2", "gamma delta", 300));
+        let rows: i64 = conn.query_row("SELECT COUNT(*) FROM kb_item", [], |r| r.get(0)).unwrap();
+        assert_eq!(rows, 1);
+        // the same text under a new title is an update: the title kept is the page's title now
+        let retitled = put_item(&conn, &item("https://a.example/p", "a.example", "One final", "gamma delta", 350)).unwrap();
+        assert_eq!(retitled, Stored::Updated(id));
+        let title: String = conn.query_row("SELECT title FROM kb_item WHERE id = ?1", [id], |r| r.get(0)).unwrap();
+        assert_eq!(title, "One final");
+        let other = put_item(&conn, &item("https://b.example/p", "b.example", "Two", "alpha", 400)).unwrap();
+        assert!(matches!(other, Stored::Added(n) if n != id));
+        // the index follows the update: the old body is gone, the new one is found
+        assert!(find_items(&conn, &words("beta"), &[], None).unwrap().0.is_empty());
+        assert_eq!(find_items(&conn, &words("gamma"), &[], None).unwrap().0.len(), 1);
+    }
+
+    #[test]
+    fn a_word_of_the_body_or_of_the_title_finds_the_item() {
+        let conn = memory();
+        put_item(&conn, &item("https://a.example/1", "a.example", "Quarterly roadmap", "We shipped the exporter in March.", 100)).unwrap();
+        let by_body = find_items(&conn, &words("exporter"), &[], None).unwrap().0;
+        assert_eq!(by_body.len(), 1);
+        assert!(by_body[0].snippet.contains("[exporter]"), "{}", by_body[0].snippet);
+        let by_title = find_items(&conn, &words("ROADMAP"), &[], None).unwrap().0;
+        assert_eq!(by_title.len(), 1);
+        assert_eq!(by_title[0].url, "https://a.example/1");
+        assert!(find_items(&conn, &words("absent"), &[], None).unwrap().0.is_empty());
+    }
+
+    #[test]
+    fn all_the_words_first_then_any_of_them_and_it_says_so() {
+        let conn = memory();
+        put_item(&conn, &item("https://a.example/1", "a.example", "One", "red apples and pears", 100)).unwrap();
+        put_item(&conn, &item("https://a.example/2", "a.example", "Two", "green apples", 200)).unwrap();
+        let (and, loosened) = find_items(&conn, &words("red apples"), &[], None).unwrap();
+        assert_eq!((and.len(), loosened), (1, false));
+        let (or, loosened) = find_items(&conn, &words("red green"), &[], None).unwrap();
+        assert_eq!((or.len(), loosened), (2, true));
+        assert_eq!(or[0].title, "Two", "newest first");
+        let (none, loosened) = find_items(&conn, &words("blue purple"), &[], None).unwrap();
+        assert_eq!((none.len(), loosened), (0, false));
+        assert_eq!(fts_query(&words("a b"), " AND "), "\"a\" AND \"b\"");
+    }
+
+    #[test]
+    fn quotes_and_operators_cannot_break_the_query() {
+        let conn = memory();
+        put_item(&conn, &item("https://a.example/1", "a.example", "Near star", "near the star-ship, minus one", 100)).unwrap();
+        for text in [
+            "\"",
+            "*",
+            "NEAR",
+            "NEAR(a b)",
+            "-star",
+            "a OR b",
+            "\"unbalanced",
+            "star*",
+            "(",
+            "a:b",
+            "title:star",
+            "^star",
+            "x\u{0}y",
+            "\"\" AND \"\"",
+        ] {
+            let found = words(text);
+            let result = find_items(&conn, &found, &[], None);
+            assert!(result.is_ok(), "{text}: {result:?}");
+        }
+        assert_eq!(find_items(&conn, &words("NEAR star"), &[], None).unwrap().0.len(), 1);
+        assert_eq!(find_items(&conn, &words("-star*"), &[], None).unwrap().0.len(), 1);
+        assert!(words("\"*-()").is_empty());
+        assert_eq!(words(&"w ".repeat(30)).len(), MAX_WORDS);
+        assert_eq!(words(&"w".repeat(100))[0].chars().count(), MAX_WORD);
+    }
+
+    #[test]
+    fn tags_and_the_source_filter_items() {
+        let conn = memory();
+        let Stored::Added(one) = put_item(&conn, &item("https://a.example/1", "a.example", "One", "topic text", 100)).unwrap() else {
+            panic!()
+        };
+        let Stored::Added(two) = put_item(&conn, &item("https://b.example/1", "b.example", "Two", "topic text", 200)).unwrap() else {
+            panic!()
+        };
+        add_tags(&conn, one, &tags(&["work", "host-a-example"])).unwrap();
+        add_tags(&conn, one, &tags(&["work"])).unwrap();
+        add_tags(&conn, two, &tags(&["home"])).unwrap();
+        let w = words("topic");
+        assert_eq!(find_items(&conn, &w, &[], None).unwrap().0.len(), 2);
+        assert_eq!(find_items(&conn, &w, &tags(&["work"]), None).unwrap().0.len(), 1);
+        assert_eq!(find_items(&conn, &w, &tags(&["work", "home"]), None).unwrap().0.len(), 0);
+        assert_eq!(find_items(&conn, &w, &[], Some("b.example")).unwrap().0[0].title, "Two");
+        assert_eq!(find_items(&conn, &w, &tags(&["work"]), Some("b.example")).unwrap().0.len(), 0);
+        let listed = list_items(&conn, &tags(&["home"]), None).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].title, "Two");
+        let all = list_items(&conn, &[], None).unwrap();
+        assert_eq!(all.iter().map(|r| r.title.as_str()).collect::<Vec<_>>(), ["Two", "One"]);
+        let rows: i64 = conn.query_row("SELECT COUNT(*) FROM kb_item_tag", [], |r| r.get(0)).unwrap();
+        assert_eq!(rows, 3);
+    }
+
+    #[test]
+    fn the_filters_of_a_line_are_read() {
+        let f = parse_filters("sales report #Work @Docs.Example.com #work", ABOUT_USAGE, true).unwrap();
+        assert_eq!(f.words, ["sales", "report"]);
+        assert_eq!(f.tags, ["work"]);
+        assert_eq!(f.source.as_deref(), Some("docs.example.com"));
+        assert_eq!(parse_filters("#a", ABOUT_USAGE, true).unwrap_err(), ABOUT_USAGE);
+        assert_eq!(parse_filters("\"*", ABOUT_USAGE, true).unwrap_err(), ABOUT_USAGE);
+        assert!(parse_filters("x @a @b", ABOUT_USAGE, true).is_err());
+        assert!(parse_filters("x #bad_tag", ABOUT_USAGE, true).is_err());
+        assert!(parse_filters("x @bad/source", ABOUT_USAGE, true).is_err());
+        assert_eq!(parse_filters("word", LIST_USAGE, false).unwrap_err(), LIST_USAGE);
+        assert!(parse_filters("", LIST_USAGE, false).is_ok());
+        assert_eq!(parse_add("@Instagram:two #a #A").unwrap(), (Some("Instagram:two".to_owned()), tags(&["a"])));
+        assert!(parse_add("word").is_err());
+        assert!(parse_add("@a @b").is_err());
+    }
+
+    #[test]
+    fn the_reply_for_items_only() {
+        let items = [
+            ihit("a.example", "One", "https://a.example/1", 86_400, "the [topic] here"),
+            ihit("b.example", "Two", "https://b.example/2", 172_800, ""),
+            ihit("a.example", "Three", "https://a.example/3", 0, "x"),
+        ];
+        let text = about_text("topic", &items, false, &MailPart::Hits(&[]), utc());
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[0], "About \"topic\": 3 knowledge items, 0 messages.");
+        assert_eq!(lines[1], "a.example (2)");
+        assert_eq!(lines[2], "1970-01-02 One — https://a.example/1");
+        assert_eq!(lines[3], "    the [topic] here");
+        assert_eq!(lines[4], "1970-01-01 Three — https://a.example/3");
+        assert_eq!(lines[6], "b.example (1)");
+        assert_eq!(lines[7], "1970-01-03 Two — https://b.example/2");
+        assert_eq!(lines.len(), 8, "{text}");
+        let one = about_text("topic", &items[..1], true, &MailPart::NotAsked, utc());
+        assert!(one.starts_with("About \"topic\": 1 knowledge item."), "{one}");
+        assert!(one.contains("No item holds every word"), "{one}");
+        assert!(!one.contains("message"), "{one}");
+    }
+
+    #[test]
+    fn the_reply_for_mail_only_and_for_both() {
+        let hits = [hit("<m1@x>", "Invoice", "pay the [topic]", 86_400), hit("<m2@x>", "", "", 0)];
+        let text = about_text("topic", &[], false, &MailPart::Hits(&hits), utc());
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[0], "About \"topic\": 0 knowledge items, 2 messages.");
+        assert_eq!(lines[1], "mail (2)");
+        assert_eq!(lines[2], "1970-01-02 Invoice — mail:<m1@x>");
+        assert_eq!(lines[3], "    pay the [topic]");
+        assert_eq!(lines[4], "1970-01-01 (no subject) — mail:<m2@x>");
+        assert_eq!(lines.len(), 5, "{text}");
+        let items = [ihit("a.example", "One", "https://a.example/1", 86_400, "s")];
+        let both = about_text("topic", &items, false, &MailPart::Hits(&hits[..1]), utc());
+        let lines: Vec<&str> = both.lines().collect();
+        assert_eq!(lines[0], "About \"topic\": 1 knowledge item, 1 message.");
+        assert_eq!(lines[1], "a.example (1)");
+        assert_eq!(lines[4], "mail (1)");
+    }
+
+    #[test]
+    fn the_reply_for_nothing_and_for_mail_that_could_not_be_read() {
+        assert_eq!(about_text("zzz", &[], false, &MailPart::Hits(&[]), utc()), "Nothing kept mentions \"zzz\".");
+        assert_eq!(about_text("zzz", &[], false, &MailPart::NotAsked, utc()), "Nothing kept mentions \"zzz\".");
+        let items = [ihit("a.example", "One", "https://a.example/1", 86_400, "")];
+        let text = about_text("topic", &items, false, &MailPart::Unavailable, utc());
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[0], "About \"topic\": 1 knowledge item.");
+        assert_eq!(lines.last().copied(), Some("Mail could not be read: the mail store did not answer."));
+        assert!(text.contains("a.example (1)"), "{text}");
+        let empty = about_text("topic", &[], false, &MailPart::Unavailable, utc());
+        assert_eq!(empty, "Nothing kept mentions \"topic\".\nMail could not be read: the mail store did not answer.");
+    }
+
+    #[test]
+    fn what_a_page_or_a_message_supplies_is_shown_as_clean_capped_text() {
+        let nasty = format!("T\u{1b}[31m\u{0}{}", "t".repeat(400));
+        let items = [ihit("a.example", &nasty, "https://a.example/1\u{7}", 86_400, &format!("s\u{0}\n{}", "n".repeat(400)))];
+        let hits = [hit("<m\n1>", "Sub\u{0}ject", "snip\u{1b}pet", 0)];
+        let text = about_text("to\u{0}pic", &items, false, &MailPart::Hits(&hits), utc());
+        assert!(!text.chars().any(|c| c.is_control() && c != '\n'), "{text:?}");
+        for line in text.lines() {
+            assert!(line.chars().count() <= LINE_MAX, "{line}");
+        }
+        assert!(text.contains("\"to pic\""), "{text}");
+        assert!(text.contains("mail:<m 1>"), "{text}");
+        let snippet = text.lines().find(|l| l.starts_with("    s ")).unwrap();
+        assert!(snippet.chars().count() <= SNIPPET_MAX + 4, "{snippet}");
+    }
+
+    #[test]
+    fn the_listing_and_the_add_reply() {
+        let rows = [Listed { source: "a.example".to_owned(), title: "One".to_owned(), url: "https://a.example/1".to_owned(), at: 86_400 }];
+        assert_eq!(list_text(&rows, utc()), "Knowledge items, newest first (1):\n1970-01-02 a.example One https://a.example/1");
+        assert!(list_text(&[], utc()).starts_with("No knowledge item matches."));
+        let page = Page {
+            title: "T".to_owned(),
+            url: "https://a.example/".to_owned(),
+            source: "a.example".to_owned(),
+            text: "x".repeat(10),
+            chars: 10,
+        };
+        assert_eq!(
+            add_text(Stored::Added(1), &page, 10, &tags(&["work", "host-a-example"])),
+            "Added \"T\" from a.example to the knowledge base (10 characters). Tags: work, host-a-example."
+        );
+        let cut = Page { chars: 900_000, ..page };
+        assert_eq!(
+            add_text(Stored::Updated(1), &cut, 400_000, &[]),
+            "Updated \"T\" from a.example in the knowledge base (400000 characters, the page had 900000 and was cut). Tags: none."
+        );
+        assert!(add_text(Stored::Unchanged(1), &cut, 400_000, &[]).contains("nothing changed"));
+    }
+
+    #[test]
+    fn the_ninth_batch_keeps_the_index_in_step_with_the_table() {
+        assert_eq!(crate::app_state::MIGRATIONS.len(), 9);
+        let conn = memory();
+        put_item(&conn, &item("https://a.example/1", "a.example", "One", "zebra", 100)).unwrap();
+        conn.execute("DELETE FROM kb_item", []).unwrap();
+        assert!(find_items(&conn, &words("zebra"), &[], None).unwrap().0.is_empty());
+    }
+}
