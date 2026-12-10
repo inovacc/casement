@@ -707,9 +707,7 @@ pub(crate) fn row_of(conn: &Connection, tag: &str) -> Result<Option<Row>, String
 
 /// Records that the phrase asking for the file was sent in run `tag`'s chat, at `at`: the time as `status` shows it.
 pub(crate) fn asked(conn: &Connection, tag: &str, at: i64) -> Result<(), String> {
-    let n = conn
-        .execute("UPDATE refine_run SET file_asked_at = ?2 WHERE tag = ?1", params![tag, when(at)])
-        .map_err(|e| e.to_string())?;
+    let n = conn.execute("UPDATE refine_run SET file_asked_at = ?2 WHERE tag = ?1", params![tag, when(at)]).map_err(|e| e.to_string())?;
     if n == 1 {
         Ok(())
     } else {

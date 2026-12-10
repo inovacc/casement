@@ -149,7 +149,9 @@ fn reserved(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or_default().trim_end_matches(' ');
     let upper = stem.to_ascii_uppercase();
     matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || ["COM", "LPT"].iter().any(|p| upper.strip_prefix(p).is_some_and(|n| matches!(n, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9")))
+        || ["COM", "LPT"]
+            .iter()
+            .any(|p| upper.strip_prefix(p).is_some_and(|n| matches!(n, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9")))
 }
 
 /// A file name that is safe to create inside a folder of ours. In order: letters, digits, `-`, `_`, `.` and space kept, anything
@@ -265,7 +267,12 @@ mod tests {
         assert!(matches!(parse_record(&record(TEXT_MAX)).unwrap(), Some(Captured::Text { .. })), "exactly the cap");
         assert_eq!(
             parse_record(&record(TEXT_MAX + 1)).unwrap(),
-            Some(Captured::Skipped { name: "a.md".into(), mime: "text/markdown".into(), bytes: (TEXT_MAX + 1) as u64, why: "too large".into() })
+            Some(Captured::Skipped {
+                name: "a.md".into(),
+                mime: "text/markdown".into(),
+                bytes: (TEXT_MAX + 1) as u64,
+                why: "too large".into()
+            })
         );
     }
 
