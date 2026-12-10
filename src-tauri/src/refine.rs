@@ -3,8 +3,9 @@
 //!
 //! The smallest form: open the project, send the saved prompt plus the seed as ONE first message (the page has no separate
 //! system turn), wait for the answer and keep it under `consults\<tag>\answer.md` in the data root (`paths.rs`). The chat stays
-//! in the ChatGPT tab for the owner to continue in; the tab is not closed. Downloading the final file is NOT built: it is not
-//! proven in the live page yet.
+//! in the ChatGPT tab for the owner to continue in; the tab is not closed. `/refine deliver [<tag>]` is the way back for the final
+//! file: it makes ChatGPT deliver it in the run's chat and keeps it under `consults\<tag>\file\` (`page_download.rs` captures the
+//! page's own blob download; observed 2026-12-10). The turns after the first answer are still not brought back.
 //!
 //! The saved prompt is the constant [`PROMPT`] for this slice; letting the owner set it in a row is a later slice.
 //!
@@ -54,7 +55,13 @@ const CHATGPT_URL: &str = "https://chatgpt.com/";
 const WRITTEN: &str = "refine_run.written";
 
 const USAGE: &str =
-    "Use /refine <text>, /refine file <path> or /refine status; put project=<name> first to choose the ChatGPT project (default Casement).";
+    "Use /refine <text>, /refine file <path>, /refine status or /refine deliver [<tag>]; put project=<name> first to choose the ChatGPT project (default Casement).";
+/// The text sent to a run's chat to make ChatGPT deliver the file (the saved prompt's own trigger).
+const DELIVER_TEXT: &str = "ok, generar archivo";
+/// The most characters of a run's tag given to `deliver`.
+const TAG_MAX: usize = 40;
+/// The longest a started download may take to finish.
+const DOWNLOAD_WAIT: Duration = Duration::from_secs(60);
 const CLI_USAGE: &str = "Use casement refine [--project <name>] <file or text>.";
 const BUSY: &str = "A refine is running already, or the ChatGPT slots are all taken; try again when one ends. Nothing was sent.";
 const GRANTS: &str = "Turn on `/preference chatgpt.page-read on` and `/preference chatgpt.page-actions on` first; nothing was sent.";
@@ -101,6 +108,8 @@ pub(crate) enum Seed {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Parsed {
     Status,
+    /// `deliver [<tag>]`: the file of a run's chat; no tag is the latest run.
+    Deliver { tag: Option<String> },
     Run { project: String, seed: Seed },
 }
 
@@ -187,6 +196,16 @@ pub(crate) fn parse_args(args: &str) -> Result<Parsed, String> {
         return Ok(Parsed::Status);
     }
     let (word, tail) = split_word(rest);
+    if ["deliver", "entregar", "archivo"].iter().any(|w| word.eq_ignore_ascii_case(w)) {
+        let tag = tail.trim();
+        if tag.is_empty() {
+            return Ok(Parsed::Deliver { tag: None });
+        }
+        if tag.chars().count() <= TAG_MAX && tag.chars().all(|c| c.is_ascii_alphanumeric()) {
+            return Ok(Parsed::Deliver { tag: Some(tag.to_owned()) });
+        }
+        return Err(format!("A run's tag is letters and digits, at most {TAG_MAX}. {USAGE}"));
+    }
     if word.eq_ignore_ascii_case("file") {
         let path = tail.trim().trim_matches('"').trim();
         if path.is_empty() {
@@ -415,7 +434,65 @@ fn started_sentence(tag: &str, project: &str) -> String {
 }
 
 fn done_sentence(tag: &str, project: &str, sent_chars: usize, answer_chars: usize) -> String {
-    format!("Refine {tag}: sent to project {project} ({sent_chars} characters), answered ({answer_chars} characters), kept in {tag}. Continue in the ChatGPT tab; say \"ok, generar archivo\" there when the design is ready.")
+    format!("Refine {tag}: sent to project {project} ({sent_chars} characters), answered ({answer_chars} characters), kept in {tag}. Continue in the ChatGPT tab; when the design is ready, /refine deliver {tag} sends \"ok, generar archivo\" there and brings the file in.")
+}
+
+fn deliver_started_sentence(tag: &str) -> String {
+    format!("Refine {tag}: ChatGPT is being asked for the file in the run's chat; it is kept when it arrives.")
+}
+
+fn no_run_sentence(tag: Option<&str>) -> String {
+    match tag {
+        Some(tag) => format!("No refine run is tagged {tag}; nothing was sent."),
+        None => "No refine has run yet; nothing was sent.".to_owned(),
+    }
+}
+
+fn no_chat_sentence(tag: &str) -> String {
+    format!("Refine {tag} has no chat to deliver from (it never reached the send); nothing was sent.")
+}
+
+fn off_chat_sentence() -> &'static str {
+    "ChatGPT's tab did not reach the run's chat within a minute; nothing was sent."
+}
+
+fn empty_chat_sentence() -> &'static str {
+    "The run's chat shows no answer; nothing was sent."
+}
+
+fn no_file_sentence(chars: usize) -> String {
+    format!("ChatGPT answered ({chars} characters) but delivered no file; nothing was downloaded.")
+}
+
+fn nothing_captured_sentence() -> String {
+    format!("The page was asked for the file and no file was captured in {} seconds; nothing was kept.", DOWNLOAD_WAIT.as_secs())
+}
+
+fn download_changed_sentence() -> &'static str {
+    "The page's download button changed before it was pressed; nothing was downloaded."
+}
+
+fn skipped_sentence(tag: &str, name: &str, mime: &str, bytes: u64, why: &str) -> String {
+    format!("Refine {tag}: ChatGPT delivered {name} ({mime}, {bytes} bytes); it was not brought back ({why}); nothing was kept.")
+}
+
+fn size_mismatch_sentence(tag: &str, got: u64, expected: u64) -> String {
+    format!("Refine {tag}: the captured text holds {got} bytes where the file is {expected} bytes; nothing was kept.")
+}
+
+/// What is added to the file sentence when the text reads as damaged; the text itself is kept as it came.
+fn damage_note(replacement_chars: usize, suspicious: bool) -> String {
+    if replacement_chars > 0 {
+        format!(" The text holds {replacement_chars} broken characters (U+FFFD); it was kept as it came.")
+    } else if suspicious {
+        " The text looks damaged (letters replaced by ? or by pairs such as Ã©); it was kept as it came.".to_owned()
+    } else {
+        String::new()
+    }
+}
+
+fn file_sentence(tag: &str, name: &str, bytes: u64, path: &Path) -> String {
+    format!("Refine {tag}: file {name} ({bytes} bytes) kept in {}.", path.display())
 }
 
 fn not_found_sentence(project: &str) -> String {
@@ -470,6 +547,9 @@ pub(crate) struct Row {
     pub(crate) started_at: i64,
     pub(crate) ended_at: i64,
     pub(crate) note: String,
+    /// The file `deliver` brought in: its path (empty when none) and its size.
+    pub(crate) file_path: String,
+    pub(crate) file_bytes: i64,
 }
 
 fn to_i64(n: usize) -> Result<i64, String> {
@@ -541,10 +621,12 @@ pub(crate) fn failed(conn: &Connection, tag: &str, note: &str, at: i64) -> Resul
 /// The newest run.
 pub(crate) fn last(conn: &Connection) -> Result<Option<Row>, String> {
     conn.query_row(
-        "SELECT tag, project, seed_chars, prompt_chars, state, chat_path, answer_chars, started_at, ended_at, note FROM refine_run ORDER BY id DESC LIMIT 1",
+        "SELECT tag, project, seed_chars, prompt_chars, state, chat_path, answer_chars, started_at, ended_at, note, COALESCE(file_path, ''), COALESCE(file_bytes, 0) FROM refine_run ORDER BY id DESC LIMIT 1",
         [],
         |r| {
             Ok(Row {
+                file_path: r.get(10)?,
+                file_bytes: r.get(11)?,
                 tag: r.get(0)?,
                 project: r.get(1)?,
                 seed_chars: r.get(2)?,
@@ -560,6 +642,31 @@ pub(crate) fn last(conn: &Connection) -> Result<Option<Row>, String> {
     )
     .optional()
     .map_err(|e| e.to_string())
+}
+
+/// The run `deliver` is for: the one tagged `tag`, or the newest; its tag, project and chat path (empty when it never reached
+/// the send).
+pub(crate) fn run_for_delivery(conn: &Connection, tag: Option<&str>) -> Result<Option<(String, String, String)>, String> {
+    let read = |r: &rusqlite::Row<'_>| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?));
+    match tag {
+        Some(tag) => conn.query_row("SELECT tag, project, chat_path FROM refine_run WHERE tag = ?1", params![tag], read),
+        None => conn.query_row("SELECT tag, project, chat_path FROM refine_run ORDER BY id DESC LIMIT 1", [], read),
+    }
+    .optional()
+    .map_err(|e| e.to_string())
+}
+
+/// Records the file `deliver` kept for run `tag`: its path and size in bytes.
+pub(crate) fn delivered(conn: &Connection, tag: &str, path: &str, bytes: u64) -> Result<(), String> {
+    let bytes = i64::try_from(bytes).map_err(|_| "a count is too large to keep".to_owned())?;
+    let n = conn
+        .execute("UPDATE refine_run SET file_path = ?2, file_bytes = ?3 WHERE tag = ?1", params![tag, path, bytes])
+        .map_err(|e| e.to_string())?;
+    if n == 1 {
+        Ok(())
+    } else {
+        Err(format!("refine run {tag} was not found"))
+    }
 }
 
 fn when(at: i64) -> String {
@@ -579,6 +686,9 @@ pub(crate) fn status_text(row: Option<&Row>) -> String {
     }
     if r.state == "answered" {
         parts.push(format!("answer {} characters, kept in {}", r.answer_chars, r.tag));
+    }
+    if !r.file_path.is_empty() {
+        parts.push(format!("file {} ({} bytes)", r.file_path, r.file_bytes));
     }
     if r.ended_at > 0 {
         parts.push(format!("ended {}", when(r.ended_at)));
@@ -649,6 +759,13 @@ const CLEAR_JS: &str = r#"(()=>{const e=document.querySelector('form .ProseMirro
 const CLEARED: &str = " The project's box held the text of an earlier refine already sent; it was cleared.";
 /// Presses "Send" in the form when it is there and enabled.
 const SEND_JS: &str = r#"({r:(()=>{const b=[...document.querySelectorAll('form button')].find(b=>b.getAttribute('aria-label')==='Send'&&!b.disabled);if(!b)return 'no send button';b.click();return 'sent'})()})"#;
+
+/// What the last answer of the chat holds (observed 2026-12-10: a delivered file is two buttons in the last
+/// `[data-response-body]`, `Open preview of <file name>` and `Download file`): how many answers, how many buttons whose
+/// `aria-label` is exactly `Download file`, and the file name after `Open preview of ` (16 characters).
+const CARD_JS: &str = r#"(()=>{const all=[...document.querySelectorAll('[data-response-body]')];const last=all[all.length-1];if(!last)return {bodies:0,downloads:0,name:''};const bs=[...last.querySelectorAll('button')];const dl=bs.filter(b=>b.getAttribute('aria-label')==='Download file').length;const pv=bs.map(b=>b.getAttribute('aria-label')||'').find(a=>a.startsWith('Open preview of '));return {bodies:all.length,downloads:dl,name:pv?pv.slice(16):''}})()"#;
+/// Presses the last answer's `Download file` button when it is still the only one there (checked in the same expression).
+const DOWNLOAD_JS: &str = r#"(()=>{const all=[...document.querySelectorAll('[data-response-body]')];const last=all[all.length-1];if(!last)return {r:'changed'};const dl=[...last.querySelectorAll('button')].filter(b=>b.getAttribute('aria-label')==='Download file');if(dl.length!==1)return {r:'changed'};dl[0].click();return {r:'clicked'}})()"#;
 
 fn sidebar_ids(page: &Webview, name: &str) -> Vec<String> {
     for _ in 0..10 {
@@ -900,6 +1017,152 @@ fn run(app: &AppHandle, tag: &str, project: &str, message: &str) -> Result<Strin
     Ok(done)
 }
 
+// ---- deliver: the file of a run's chat ---------------------------------------------------------------------------------------
+
+/// What the chat's last answer holds, as [`CARD_JS`] reads it.
+struct Card {
+    bodies: u64,
+    downloads: u64,
+}
+
+fn read_card(page: &Webview, after: &str) -> Result<Card, Fail> {
+    let v = eval(page, CARD_JS).map_err(|e| fail("card-read", format!("ChatGPT's page could not be read ({e}){after}.")))?;
+    let count = |key: &str| crate::page_download::number_of(&v[key]).unwrap_or(0);
+    Ok(Card { bodies: count("bodies"), downloads: count("downloads") })
+}
+
+/// Goes to the run's chat when the tab is not on it, and waits for the message box and the path (at most [`READY`]).
+/// Observed 2026-12-10: `location.assign(<chat path>)` loads the chat and, after about 12 seconds, the box is there.
+fn open_chat(page: &Webview, path: &str) -> Result<(), Fail> {
+    let here = eval(page, "({p:location.pathname})").ok().and_then(|v| v["p"].as_str().map(str::to_owned));
+    if here.as_deref() != Some(path) {
+        let path_js = serde_json::to_string(path).map_err(|e| fail("goto", e.to_string()))?;
+        // The page leaves while the script runs, so its answer may never come: it is not read.
+        let _ = eval(page, &format!("({{r:(()=>{{location.assign({path_js});return 'go'}})()}})"));
+        std::thread::sleep(Duration::from_secs(2));
+    }
+    let until = Instant::now() + READY;
+    loop {
+        if let Ok(v) = eval(page, POLL_JS) {
+            if v["e"] == Value::Bool(true) && v["p"].as_str() == Some(path) {
+                return Ok(());
+            }
+        }
+        if Instant::now() > until {
+            return Err(fail("not-on-chat", off_chat_sentence()));
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+/// The chat's card once it shows at least one answer, at most twenty seconds.
+fn wait_card(page: &Webview) -> Result<Card, Fail> {
+    let until = Instant::now() + Duration::from_secs(20);
+    loop {
+        let card = read_card(page, "; nothing was sent")?;
+        if card.bodies > 0 {
+            return Ok(card);
+        }
+        if Instant::now() > until {
+            return Err(fail("empty-chat", empty_chat_sentence()));
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+/// Presses the file's download button in the page with the capture hook installed, takes the text it captured and keeps it as
+/// `<consults>\<tag>\file\<safe name>`.
+fn keep_file(app: &AppHandle, page: &Webview, tag: &str) -> Result<String, Fail> {
+    crate::page_download::install(page).map_err(|e| fail("hook", format!("{e}; nothing was downloaded.")))?;
+    let v = eval(page, DOWNLOAD_JS).map_err(|e| fail("download", format!("The page could not be asked for the file ({e}); nothing was downloaded.")))?;
+    if v["r"] != "clicked" {
+        return Err(fail("download-changed", download_changed_sentence()));
+    }
+    let got = crate::page_download::take(page, DOWNLOAD_WAIT).map_err(|e| fail("download", format!("{e}; nothing was kept.")))?;
+    match got {
+        crate::page_download::Captured::Nothing => Err(fail("no-capture", nothing_captured_sentence())),
+        crate::page_download::Captured::Skipped { name, mime, bytes, why } => {
+            Err(fail("file-skipped", skipped_sentence(tag, &name, &mime, bytes, &why)))
+        }
+        crate::page_download::Captured::Text { name, bytes, text, .. } => {
+            let len = u64::try_from(text.len()).unwrap_or(u64::MAX);
+            if len != bytes {
+                return Err(fail("size-mismatch", size_mismatch_sentence(tag, len, bytes)));
+            }
+            // Only reported: the text is kept as it came.
+            let report = intake::check(&text, SEED_LANGUAGE);
+            let safe = crate::page_download::safe_name(&name);
+            let dir = root().join(tag).join("file");
+            std::fs::create_dir_all(&dir).map_err(|e| fail("keep", format!("The file arrived but its folder could not be made ({e}).")))?;
+            let file = dir.join(&safe);
+            std::fs::write(&file, &text).map_err(|e| fail("keep", format!("The file arrived but could not be kept ({e}).")))?;
+            let path = std::path::absolute(&file).unwrap_or(file);
+            let shown = path.to_string_lossy().into_owned();
+            write_db(app, |conn| delivered(conn, tag, &shown, bytes))
+                .map_err(|e| fail("row", format!("The file was kept in {shown} but the run's row could not be updated ({e}).")))?;
+            let mut done = file_sentence(tag, &safe, bytes, &path);
+            done.push_str(&damage_note(report.replacement_chars, report.suspicious));
+            Ok(done)
+        }
+    }
+}
+
+/// Brings the file of run `tag`'s chat `chat`: when the last answer already holds exactly one file, it is downloaded; else
+/// "ok, generar archivo" is sent once (the box must be empty) and the answer is waited for.
+fn deliver(app: &AppHandle, tag: &str, chat: &str) -> Result<String, Fail> {
+    let page = chatgpt_page(app)?;
+    open_chat(&page, chat)?;
+    let card = wait_card(&page)?;
+    if card.downloads != 1 {
+        let held = read_box(&page)?;
+        if held.n != 0 {
+            return Err(fail("box-not-empty", box_held_sentence(held.n)));
+        }
+        let in_box = put_piece(&page, DELIVER_TEXT, 0)?;
+        let expected = nonspace_len(DELIVER_TEXT);
+        if !fill_ok(expected, in_box) {
+            return Err(fail("fill-mismatch", mismatch_sentence(in_box, expected)));
+        }
+        press_send(&page)?;
+        confirm_sent(&page)?;
+        let reply = answer(&page, card.bodies)
+            .map_err(|e| fail("no-answer", format!("No answer was kept ({e}); the chat is in the ChatGPT tab.")))?;
+        let after = read_card(&page, "")?;
+        if after.downloads != 1 {
+            return Err(fail("no-file", no_file_sentence(reply.chars().count())));
+        }
+    }
+    keep_file(app, &page, tag)
+}
+
+/// Starts a delivery on a thread of its own: checks the grants, finds the run and takes the one slot.
+fn start_deliver(app: &AppHandle, tag: Option<&str>) -> Result<String, String> {
+    let grants = app
+        .try_state::<crate::theme::Store>()
+        .and_then(|s| s.0.lock().ok().map(|p| (p.site_capability("chatgpt", "page_read"), p.site_capability("chatgpt", "page_actions"))));
+    if grants != Some((true, true)) {
+        return Err(GRANTS.into());
+    }
+    let broker = app.try_state::<Arc<Broker>>().ok_or_else(|| NO_DATABASE.to_owned())?;
+    let found = broker
+        .shell_read(crate::app_state::DOMAIN, |conn| run_for_delivery(conn, tag))
+        .map_err(|_| "The refine runs could not be read; nothing was sent.".to_owned())?;
+    let Some((run_tag, _project, stored)) = found else { return Err(no_run_sentence(tag)) };
+    let chat = chat_path(&stored).ok_or_else(|| no_chat_sentence(&run_tag))?;
+    let held = Held::take().ok_or_else(|| BUSY.to_owned())?;
+    let sentence = deliver_started_sentence(&run_tag);
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let _held = held;
+        let text = match deliver(&app, &run_tag, &chat) {
+            Ok(text) => text,
+            Err(f) => f.sentence,
+        };
+        say(&app, &text);
+    });
+    Ok(sentence)
+}
+
 /// A note in Lumi's panel.
 fn say(app: &AppHandle, text: &str) {
     let _ = app.emit_to("lumi", "refine", json!({ "text": text }));
@@ -960,6 +1223,7 @@ pub(crate) fn start(app: &AppHandle, args: &str) -> String {
     match parse_args(args) {
         Err(e) => e,
         Ok(Parsed::Status) => status(app),
+        Ok(Parsed::Deliver { tag }) => start_deliver(app, tag.as_deref()).unwrap_or_else(|e| e),
         Ok(Parsed::Run { project, seed }) => start_run(app, &project, seed, None).unwrap_or_else(|e| e),
     }
 }
@@ -1286,7 +1550,7 @@ mod tests {
     fn the_sentences_are_the_ones_the_owner_reads() {
         assert_eq!(
             done_sentence("T1", "Casement", 4_500, 23_774),
-            "Refine T1: sent to project Casement (4500 characters), answered (23774 characters), kept in T1. Continue in the ChatGPT tab; say \"ok, generar archivo\" there when the design is ready."
+            "Refine T1: sent to project Casement (4500 characters), answered (23774 characters), kept in T1. Continue in the ChatGPT tab; when the design is ready, /refine deliver T1 sends \"ok, generar archivo\" there and brings the file in."
         );
         assert_eq!(not_found_sentence("Nope"), "No project named Nope was found in ChatGPT's sidebar.");
         assert_eq!(box_held_sentence(42), "The project's message box already holds an unsent text of 42 characters; nothing was sent.");
@@ -1354,6 +1618,77 @@ mod tests {
         assert_eq!(hash_of(&serde_json::json!(1.5)), 0);
         assert_eq!(hash_of(&serde_json::json!(-1.0)), 0);
         assert_eq!(hash_of(&Value::Null), 0);
+    }
+
+    #[test]
+    fn deliver_takes_an_optional_tag_of_letters_and_digits_and_file_keeps_its_meaning() {
+        let deliver = |t: Option<&str>| Parsed::Deliver { tag: t.map(str::to_owned) };
+        assert_eq!(parse_args("deliver").unwrap(), deliver(None));
+        assert_eq!(parse_args("  ENTREGAR ").unwrap(), deliver(None));
+        assert_eq!(parse_args("archivo 01ABCxyz9").unwrap(), deliver(Some("01ABCxyz9")));
+        assert_eq!(parse_args("project=X deliver T1").unwrap(), deliver(Some("T1")));
+        assert!(parse_args(&format!("deliver {}", "A".repeat(TAG_MAX))).is_ok());
+        for bad in [format!("deliver {}", "A".repeat(TAG_MAX + 1)), "deliver a b".into(), "deliver a-b".into(), "deliver ../x".into(), "deliver é".into()] {
+            assert!(parse_args(&bad).unwrap_err().contains("letters and digits"), "{bad:?}");
+        }
+        assert!(matches!(parse_args("file deliver.md").unwrap(), Parsed::Run { seed: Seed::File(_), .. }));
+        assert!(matches!(parse_args("delivery of it").unwrap(), Parsed::Run { seed: Seed::Text(_), .. }));
+        assert!(USAGE.contains("/refine deliver [<tag>]"));
+    }
+
+    #[test]
+    fn a_run_for_delivery_is_the_tagged_one_or_the_newest_and_the_file_is_recorded_and_shown() {
+        let conn = migrated();
+        assert_eq!(run_for_delivery(&conn, None).unwrap(), None);
+        begin(&conn, "T1", "Casement", 1, 1, 1).unwrap();
+        sent(&conn, "T1", "/g/g-p-a/c/one", "1:1:1").unwrap();
+        begin(&conn, "T2", "Other", 1, 1, 2).unwrap();
+        assert_eq!(run_for_delivery(&conn, None).unwrap(), Some(("T2".into(), "Other".into(), String::new())));
+        assert_eq!(run_for_delivery(&conn, Some("T1")).unwrap(), Some(("T1".into(), "Casement".into(), "/g/g-p-a/c/one".into())));
+        assert_eq!(run_for_delivery(&conn, Some("nope")).unwrap(), None);
+        assert!(delivered(&conn, "missing", "p", 1).is_err());
+        delivered(&conn, "T1", "C:\\data\\T1\\file\\a.md", 432).unwrap();
+        let row = last(&conn).unwrap().unwrap();
+        assert_eq!((row.file_path.as_str(), row.file_bytes), ("", 0), "the newest run has no file");
+        assert!(!status_text(Some(&row)).contains("file "));
+        conn.execute("UPDATE refine_run SET file_path = 'p.md', file_bytes = 7 WHERE tag = 'T2'", []).unwrap();
+        let row = last(&conn).unwrap().unwrap();
+        assert!(status_text(Some(&row)).contains("file p.md (7 bytes)"));
+        let stored: (String, i64) =
+            conn.query_row("SELECT file_path, file_bytes FROM refine_run WHERE tag = 'T1'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(stored, ("C:\\data\\T1\\file\\a.md".to_owned(), 432));
+    }
+
+    #[test]
+    fn the_deliver_sentences_say_whether_anything_was_sent_and_what_was_kept() {
+        assert_eq!(no_run_sentence(Some("T9")), "No refine run is tagged T9; nothing was sent.");
+        assert!(no_run_sentence(None).contains("nothing was sent"));
+        assert!(no_chat_sentence("T1").contains("nothing was sent"));
+        assert!(off_chat_sentence().contains("nothing was sent") && empty_chat_sentence().contains("nothing was sent"));
+        assert_eq!(
+            no_file_sentence(120),
+            "ChatGPT answered (120 characters) but delivered no file; nothing was downloaded."
+        );
+        assert!(nothing_captured_sentence().contains("no file was captured in 60 seconds"));
+        assert!(download_changed_sentence().contains("nothing was downloaded"));
+        assert_eq!(
+            skipped_sentence("T1", "a.zip", "application/zip", 9, "not text"),
+            "Refine T1: ChatGPT delivered a.zip (application/zip, 9 bytes); it was not brought back (not text); nothing was kept."
+        );
+        assert_eq!(
+            size_mismatch_sentence("T1", 420, 432),
+            "Refine T1: the captured text holds 420 bytes where the file is 432 bytes; nothing was kept."
+        );
+        assert_eq!(
+            file_sentence("T1", "a.md", 432, Path::new("D:\\x\\a.md")),
+            "Refine T1: file a.md (432 bytes) kept in D:\\x\\a.md."
+        );
+        assert_eq!(damage_note(0, false), "");
+        assert!(damage_note(2, false).contains("2 broken characters") && damage_note(0, true).contains("looks damaged"));
+        assert!(deliver_started_sentence("T1").starts_with("Refine T1:"));
+        assert_eq!(nonspace_len(DELIVER_TEXT), 17, "observed 2026-12-10 in the live box");
+        assert!(CARD_JS.contains("Open preview of ") && CARD_JS.contains("slice(16)") && "Open preview of ".len() == 16);
+        assert!(DOWNLOAD_JS.contains("dl.length!==1") && DOWNLOAD_JS.contains("'Download file'"));
     }
 
     #[test]

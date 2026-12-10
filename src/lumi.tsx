@@ -445,8 +445,8 @@ Use /app <name> [words], or /app close <name>.`;
     {
       name: "refine",
       aliases: ["refinar"],
-      line: "Refining a design: your seed (text or a file) goes with the saved prompt as one first message to a new chat of a ChatGPT project, and the answer is kept.",
-      usage: "/refine [project=<name>] <text> | /refine [project=<name>] file <path> | /refine status",
+      line: "Refining a design: your seed (text or a file) goes with the saved prompt as one first message to a new chat of a ChatGPT project, and the answer is kept; `deliver [<tag>]` asks that chat for the final file and keeps it.",
+      usage: "/refine [project=<name>] <text> | /refine [project=<name>] file <path> | /refine status | /refine deliver [<tag>]",
       kind: "action",
       run: async (args) => {
         try { return await invoke<string>("refine_run", { args }); }
