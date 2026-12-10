@@ -30,7 +30,7 @@ pub(crate) const FILE: &str = "apps.sqlite";
 /// application runs by itself, seeded with Instagram's collect at start (`schedule.rs`). The eighth adds `page_image` and
 /// `page_image_tag`: the images `/tab images` collected from a page and their tags (`page_images.rs`). The ninth adds `kb_item`,
 /// `kb_item_tag` and `kb_item_fts`: the knowledge items `/kb add` keeps, their tags and the full-text index over title and body
-/// (`knowledge.rs`). The tenth adds `refine_run`: one row per `/refine` run in a ChatGPT project (`refine.rs`).
+/// (`knowledge.rs`). The tenth adds `refine_run`: one row per `/refine` run in a ChatGPT project (`refine.rs`). The eleventh adds `refine_run.sent_mark`: the mark of the text a run sent.
 pub(crate) const MIGRATIONS: &[&str] = &[
     "
     CREATE TABLE application(
@@ -186,6 +186,9 @@ pub(crate) const MIGRATIONS: &[&str] = &[
         ended_at     INTEGER NOT NULL DEFAULT 0,
         note         TEXT NOT NULL DEFAULT ''
     );
+    ",
+    "
+    ALTER TABLE refine_run ADD COLUMN sent_mark TEXT;
     ",
 ];
 
@@ -832,7 +835,7 @@ mod tests {
 
     #[test]
     fn the_third_batch_marks_the_old_collect_at_start_runs_unattended_and_leaves_the_others_asked() {
-        assert_eq!(MIGRATIONS.len(), 10);
+        assert_eq!(MIGRATIONS.len(), 11);
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(MIGRATIONS[0]).unwrap();
         conn.execute_batch(MIGRATIONS[1]).unwrap();

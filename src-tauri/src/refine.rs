@@ -297,6 +297,30 @@ pub(crate) fn fill_ok(expected: usize, got: usize) -> bool {
     expected == got
 }
 
+/// FNV-1a, 32 bits, over the UTF-16 units of `text`'s characters that `\s` does not match: what the page computes with
+/// `Math.imul(h, 0x01000193) >>> 0`. The multiplication wraps by the algorithm's definition (it is a hash, not a count).
+pub(crate) fn fnv_nonspace(text: &str) -> u32 {
+    let mut h: u32 = 0x811c_9dc5;
+    for c in text.chars().filter(|c| !is_js_space(*c)) {
+        let mut buf = [0u16; 2];
+        for unit in c.encode_utf16(&mut buf).iter() {
+            h ^= u32::from(*unit);
+            h = h.wrapping_mul(0x0100_0193);
+        }
+    }
+    h
+}
+
+/// The mark of a text: its non-space count and its hash, `"<count>:<hash>"`, as the page reads them from the message box.
+pub(crate) fn mark_of(message: &str) -> String {
+    format!("{}:{}", nonspace_len(message), fnv_nonspace(message))
+}
+
+/// Whether a box's mark is that of a text an earlier run of this project sent (and ChatGPT put back as the page's draft).
+pub(crate) fn own_leftover(mark: &str, marks: &[String]) -> bool {
+    !mark.starts_with("0:") && marks.iter().any(|m| m == mark)
+}
+
 // ---- what a page says ------------------------------------------------------------------------------------------------------
 
 /// A project's id from a sidebar link: `g-p-` and letters, digits and `-`, at most 160 characters.
@@ -459,12 +483,26 @@ fn moved(changed: usize, tag: &str, from: &str) -> Result<(), String> {
     }
 }
 
-/// `started` to `sent`, with the chat's path.
-pub(crate) fn sent(conn: &Connection, tag: &str, chat_path: &str) -> Result<(), String> {
+/// `started` to `sent`, with the chat's path and the mark of the text sent.
+pub(crate) fn sent(conn: &Connection, tag: &str, chat_path: &str, mark: &str) -> Result<(), String> {
     let n = conn
-        .execute("UPDATE refine_run SET state = 'sent', chat_path = ?2 WHERE tag = ?1 AND state = 'started'", params![tag, chat_path])
+        .execute(
+            "UPDATE refine_run SET state = 'sent', chat_path = ?2, sent_mark = ?3 WHERE tag = ?1 AND state = 'started'",
+            params![tag, chat_path, mark],
+        )
         .map_err(|e| e.to_string())?;
     moved(n, tag, "started")
+}
+
+/// The marks of what the runs of `project` sent (state `sent` or `answered`), newest first, at most 20.
+pub(crate) fn sent_marks(conn: &Connection, project: &str) -> Result<Vec<String>, String> {
+    let mut statement = conn
+        .prepare(
+            "SELECT sent_mark FROM refine_run WHERE project = ?1 AND sent_mark IS NOT NULL AND state IN ('sent', 'answered') ORDER BY id DESC LIMIT 20",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = statement.query_map(params![project], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
 }
 
 /// `sent` to `answered`, with the answer's length.
@@ -592,8 +630,12 @@ fn chatgpt_page(app: &AppHandle) -> Result<Webview, Fail> {
 const IDS_JS: &str = r#"({ids:(()=>{const out=[];for(const a of document.querySelectorAll('a[href*="/g/g-p-"]')){const m=/\/g\/(g-p-[A-Za-z0-9-]+)/.exec(a.getAttribute('href')||'');if(m)out.push(m[1]);if(out.length>=200)break}return out})()})"#;
 /// The page's path, whether the message box is there and its title.
 const POLL_JS: &str = r#"({p:location.pathname,e:!!document.querySelector('form .ProseMirror[contenteditable="true"]'),t:String(document.title||'').slice(0,300)})"#;
-/// The characters the message box holds, spaces (`\s`) not counted, or -1 with no box; and the page's path.
-const BOX_JS: &str = r#"({n:(()=>{const e=document.querySelector('form .ProseMirror[contenteditable="true"]');return e?e.innerText.replace(/\s/g,'').length:-1})(),p:location.pathname})"#;
+/// The characters the message box holds, spaces (`\s`) not counted, or -1 with no box; their FNV-1a hash `h`; and the page's path.
+const BOX_JS: &str = r#"(()=>{const e=document.querySelector('form .ProseMirror[contenteditable="true"]');if(!e)return {n:-1,h:0,p:location.pathname};const t=e.innerText.replace(/\s/g,'');const fnv=t=>{let h=0x811c9dc5;for(let i=0;i<t.length;i++){h^=t.charCodeAt(i);h=Math.imul(h,0x01000193)>>>0}return h};return {n:t.length,h:fnv(t),p:location.pathname}})()"#;
+/// Clears the box when it still holds the text with count `@N@` and hash `@H@` (replaced before it is sent): select all, delete.
+const CLEAR_JS: &str = r#"(()=>{const e=document.querySelector('form .ProseMirror[contenteditable="true"]');if(!e)return {r:'changed'};const t=e.innerText.replace(/\s/g,'');const fnv=t=>{let h=0x811c9dc5;for(let i=0;i<t.length;i++){h^=t.charCodeAt(i);h=Math.imul(h,0x01000193)>>>0}return h};if(t.length!==@N@||fnv(t)!==@H@)return {r:'changed'};e.focus();const g=document.createRange();g.selectNodeContents(e);const s=window.getSelection();s.removeAllRanges();s.addRange(g);document.execCommand('delete');return {r:'cleared',n:e.innerText.replace(/\s/g,'').length}})()"#;
+/// The sentence added when a run cleared the earlier run's leftover.
+const CLEARED: &str = " The project's box held the text of an earlier refine already sent; it was cleared.";
 /// Presses "Send" in the form when it is there and enabled.
 const SEND_JS: &str = r#"({r:(()=>{const b=[...document.querySelectorAll('form button')].find(b=>b.getAttribute('aria-label')==='Send'&&!b.disabled);if(!b)return 'no send button';b.click();return 'sent'})()})"#;
 
@@ -674,12 +716,42 @@ fn open_project(page: &Webview, name: &str) -> Result<(), Fail> {
     }
 }
 
-/// The characters the message box holds now, and the page's path.
-fn read_box(page: &Webview) -> Result<(usize, String), Fail> {
+/// What the message box holds now: the non-space count and the hash of those characters.
+struct BoxRead {
+    n: usize,
+    h: u64,
+}
+
+impl BoxRead {
+    /// The box's mark, as [`mark_of`] writes a text's.
+    fn mark(&self) -> String {
+        format!("{}:{}", self.n, self.h)
+    }
+}
+
+fn read_box(page: &Webview) -> Result<BoxRead, Fail> {
     let v = eval(page, BOX_JS).map_err(|e| fail("box-read", format!("ChatGPT's page could not be read ({e}); nothing was sent.")))?;
     let n = usize::try_from(v["n"].as_i64().unwrap_or(-1))
         .map_err(|_| fail("box-read", "ChatGPT's page shows no message box; nothing was sent."))?;
-    Ok((n, v["p"].as_str().unwrap_or_default().to_owned()))
+    Ok(BoxRead { n, h: v["h"].as_u64().unwrap_or(0) })
+}
+
+/// Clears the box when it still holds exactly the leftover `read` saw (count and hash re-read in the same expression).
+fn clear_leftover(page: &Webview, read: &BoxRead) -> Result<(), Fail> {
+    let held = fail("box-not-empty", box_held_sentence(read.n));
+    let script = CLEAR_JS.replace("@N@", &read.n.to_string()).replace("@H@", &read.h.to_string());
+    let v = eval(page, &script).map_err(|_| fail("box-not-empty", box_held_sentence(read.n)))?;
+    if v["r"] == "cleared" && v["n"].as_i64() == Some(0) {
+        Ok(())
+    } else {
+        Err(held)
+    }
+}
+
+/// The marks the runs of `project` left in the database; none when it cannot be read.
+fn read_marks(app: &AppHandle, project: &str) -> Vec<String> {
+    let Some(broker) = app.try_state::<Arc<Broker>>() else { return Vec::new() };
+    broker.shell_read(crate::app_state::DOMAIN, |conn| sent_marks(conn, project)).unwrap_or_default()
 }
 
 /// The sentence of a piece that failed: when earlier pieces are in the box (`put` non-space characters), it says so.
@@ -750,9 +822,16 @@ fn confirm_sent(page: &Webview) -> Result<String, Fail> {
 fn run(app: &AppHandle, tag: &str, project: &str, message: &str) -> Result<String, Fail> {
     let page = chatgpt_page(app)?;
     open_project(&page, project)?;
-    let (held, _) = read_box(&page)?;
-    if held != 0 {
-        return Err(fail("box-not-empty", box_held_sentence(held)));
+    // A draft is a person's and is never touched; only the text an earlier run of this project sent (ChatGPT puts it back as the
+    // page's draft), recognised by its count and hash, is cleared.
+    let first = read_box(&page)?;
+    let mut cleared = false;
+    if first.n != 0 {
+        if !own_leftover(&first.mark(), &read_marks(app, project)) {
+            return Err(fail("box-not-empty", box_held_sentence(first.n)));
+        }
+        clear_leftover(&page, &first)?;
+        cleared = true;
     }
     let before = answers(&page).map_err(|e| fail("box-read", format!("ChatGPT's page could not be read ({e}); nothing was sent.")))?;
     // Every piece is appended at the end; before each one the box must hold exactly what this run has put (nothing before the
@@ -760,7 +839,7 @@ fn run(app: &AppHandle, tag: &str, project: &str, message: &str) -> Result<Strin
     let (mut put, mut in_box) = (0usize, 0usize);
     for piece in split_pieces(message, PIECE_MAX) {
         // A read that fails after a piece went in says that the piece is still in the box.
-        let (now, _) = read_box(&page).map_err(|f| if put > 0 { fail("fill", partial_sentence(put)) } else { f })?;
+        let now = read_box(&page).map_err(|f| if put > 0 { fail("fill", partial_sentence(put)) } else { f })?.n;
         if now != put {
             return Err(fail("box-changed", BOX_CHANGED));
         }
@@ -774,7 +853,8 @@ fn run(app: &AppHandle, tag: &str, project: &str, message: &str) -> Result<Strin
     }
     press_send(&page)?;
     let path = confirm_sent(&page)?;
-    write_db(app, |conn| sent(conn, tag, &path)).map_err(|e| fail("row", format!("The run's row could not be updated ({e}).")))?;
+    let mark = mark_of(message);
+    write_db(app, |conn| sent(conn, tag, &path, &mark)).map_err(|e| fail("row", format!("The run's row could not be updated ({e}).")))?;
     let text =
         answer(&page, before).map_err(|e| fail("no-answer", format!("No answer was kept ({e}); the chat is in the ChatGPT tab.")))?;
     let chars = text.chars().count();
@@ -782,7 +862,11 @@ fn run(app: &AppHandle, tag: &str, project: &str, message: &str) -> Result<Strin
         .map_err(|e| fail("keep", format!("The answer arrived but could not be kept ({e}); it is in the ChatGPT tab.")))?;
     write_db(app, |conn| answered(conn, tag, chars, now_secs()))
         .map_err(|e| fail("row", format!("The run's row could not be updated ({e}).")))?;
-    Ok(done_sentence(tag, project, message.chars().count(), chars))
+    let mut done = done_sentence(tag, project, message.chars().count(), chars);
+    if cleared {
+        done.push_str(CLEARED);
+    }
+    Ok(done)
 }
 
 /// A note in Lumi's panel.
@@ -1031,6 +1115,56 @@ mod tests {
     }
 
     #[test]
+    fn a_texts_mark_is_its_count_and_the_fnv_hash_the_page_computes_and_spaces_do_not_change_it() {
+        assert_eq!(fnv_nonspace(""), 2_166_136_261);
+        assert_eq!(fnv_nonspace("d\u{ed}a uno \u{bf}qu\u{e9}? \u{1F600}"), 1_232_555_235, "measured in the live page");
+        assert_eq!(mark_of("d\u{ed}a uno \u{bf}qu\u{e9}? \u{1F600}"), "13:1232555235");
+        assert_eq!(mark_of("\u{ed}a\n\n  uno\u{bf}qu\u{e9}?\t\u{1F600}"), mark_of("\u{ed}auno\u{bf}qu\u{e9}?\u{1F600}"));
+        assert_eq!(mark_of(""), "0:2166136261");
+        assert_ne!(mark_of("ab"), mark_of("ba"));
+    }
+
+    #[test]
+    fn only_a_box_with_the_mark_of_an_earlier_sent_text_is_the_runs_own_leftover() {
+        let marks = vec!["13:1232555235".to_owned(), "5:7".to_owned()];
+        assert!(own_leftover("5:7", &marks));
+        assert!(!own_leftover("5:8", &marks));
+        assert!(!own_leftover("13:1", &marks));
+        assert!(!own_leftover("5:7", &[]));
+        assert!(!own_leftover("0:7", &["0:7".to_owned()]), "an empty box is never a leftover");
+    }
+
+    #[test]
+    fn the_sent_marks_of_a_project_are_its_sent_or_answered_runs_newest_first_at_most_twenty() {
+        let conn = migrated();
+        let run = |tag: &str, project: &str, mark: Option<&str>, to: &str| {
+            begin(&conn, tag, project, 1, 1, 1).unwrap();
+            if let Some(m) = mark {
+                sent(&conn, tag, "/g/g-p-a/c/b", m).unwrap();
+                if to == "answered" {
+                    answered(&conn, tag, 1, 2).unwrap();
+                }
+            } else if to == "failed" {
+                failed(&conn, tag, "n", 2).unwrap();
+            }
+        };
+        assert!(sent_marks(&conn, "Casement").unwrap().is_empty());
+        run("A", "Casement", Some("1:1"), "sent");
+        run("B", "Casement", Some("2:2"), "answered");
+        run("C", "Other", Some("3:3"), "sent");
+        run("D", "Casement", None, "failed");
+        run("E", "Casement", None, "started");
+        assert_eq!(sent_marks(&conn, "Casement").unwrap(), ["2:2", "1:1"]);
+        assert_eq!(sent_marks(&conn, "Other").unwrap(), ["3:3"]);
+        for n in 0..25 {
+            run(&format!("M{n}"), "Many", Some(&format!("{n}:0")), "sent");
+        }
+        let many = sent_marks(&conn, "Many").unwrap();
+        assert_eq!((many.len(), many[0].as_str()), (20, "24:0"));
+        assert!(CLEARED.starts_with(' ') && CLEARED.contains("already sent; it was cleared."));
+    }
+
+    #[test]
     fn a_failed_piece_says_how_much_of_the_message_was_left_in_the_box() {
         assert_eq!(fill_failure_sentence(0, "own."), "own.");
         assert_eq!(
@@ -1133,8 +1267,8 @@ mod tests {
         begin(&conn, "T1", "Casement", 100, 400, 1_000).unwrap();
         assert!(begin(&conn, "T1", "Casement", 1, 1, 1).is_err(), "a tag is unique");
         assert!(answered(&conn, "T1", 5, 1_001).is_err(), "not before it was sent");
-        sent(&conn, "T1", "/g/g-p-abc/c/xyz").unwrap();
-        assert!(sent(&conn, "T1", "/again").is_err());
+        sent(&conn, "T1", "/g/g-p-abc/c/xyz", "10:1").unwrap();
+        assert!(sent(&conn, "T1", "/again", "10:1").is_err());
         answered(&conn, "T1", 23_774, 1_300).unwrap();
         let row = last(&conn).unwrap().unwrap();
         assert_eq!(
@@ -1158,12 +1292,12 @@ mod tests {
         failed(&conn, "T1", "project-not-found", 11).unwrap();
         assert!(failed(&conn, "T1", "again", 12).is_err());
         begin(&conn, "T2", "Casement", 1, 1, 20).unwrap();
-        sent(&conn, "T2", "/g/g-p-a/c/b").unwrap();
+        sent(&conn, "T2", "/g/g-p-a/c/b", "20:2").unwrap();
         failed(&conn, "T2", "no-answer", 21).unwrap();
         let row = last(&conn).unwrap().unwrap();
         assert_eq!((row.tag.as_str(), row.state.as_str(), row.note.as_str(), row.ended_at), ("T2", "failed", "no-answer", 21));
         assert!(status_text(Some(&row)).contains("note no-answer"));
-        assert!(sent(&conn, "missing", "/p").is_err());
+        assert!(sent(&conn, "missing", "/p", "1:1").is_err());
     }
 
     #[test]
