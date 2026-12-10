@@ -87,7 +87,7 @@ others are as the reading agent returned them.
 | Label | What the host does | Evidence | Status |
 |---|---|---|---|
 | VOZ-001 to 003 | A microphone button that is disabled; this host sets `voice: false` | `src/lumi.tsx:127` ✓ | NOT IMPLEMENTED |
-| SUG-001, SUG-002 | No suggestion after an answer. Six quick questions show only while the conversation is empty, a starter list the chapter leaves out; which stands is Q-32.13 | `src/quick.ts:3-25` | NOT IMPLEMENTED |
+| SUG-001, SUG-002 | No suggestion after an answer. Six quick questions show only while the conversation is empty. The chapter's section 6 says it has no starter questions, and its Q-32.13 asks whether its suggestions or those of chapter `26` (which include starter questions) are kept | `src/quick.ts:3-25` (the quick questions); the chapter, section 6 and Q-32.13 | NOT IMPLEMENTED |
 | REF-001 to 006 | No citation, preview, source list, inspector or reference fields. A Markdown link is drawn as plain text | `Markdown.tsx:21` | NOT IMPLEMENTED |
 
 ### Activity
@@ -110,7 +110,7 @@ others are as the reading agent returned them.
 | WSP-004 collapse | The composer's limit is 128 px, not 40 % of the useful height | `panel.scss:106` | DEVIATES |
 | WSP-005 over the host's screens | The panel never covers the page: the page view ends where the panel or its edge tab begins. This is what `13` R-13.3 asks today; the chapter's overlays are undecided (Q-32.3) | `lib.rs:152` ✓ | READ against `13` |
 | WSP-006 Lumi closed | An edge tab 28 px wide with the icon and the name; it fills and pulses while a turn works. No count of unseen items on it (the taskbar badge carries the unread total of the applications, a different thing) | `lib.rs:118-121` ✓; `src-tauri/src/badge.rs:1-8` | PARTIAL |
-| WSP-007 outside changes | No general card for an outside change in the panel. Action rows are stored on the Rust side; no confirm path was found there by search | `src-tauri/src/conversations.rs:182` ✓ | PARTIAL (the row without its card and confirm path) |
+| WSP-007 outside changes | The panel library draws no card: its README leaves "a card" to a later slice. The Rust store returns action rows. A search of `src-tauri/src/*.rs` for a function named `confirm…`, `approve_action` or `decide…` found only pairing, cookie consent and tests, none that confirms an action row. That search does not prove there is no other path | `…/web/panel/README.md:104` ✓; `src-tauri/src/conversations.rs:182` ✓; `src-tauri/src/peers_host.rs:557` ✓, `src-tauri/src/consent.rs:160` ✓ (the only matches) | NOT IMPLEMENTED for the card; the confirm path UNVERIFIED |
 | WSP-008, WSP-009 administration | No surface for integrations, accounts and connection states. Accounts are managed by slash commands; the home grid lists applications. The chapter parks this as the host's (Q-32.11) | `src/lumi.tsx`; `src/home.ts` | NOT IMPLEMENTED |
 | WSP-010 rich content | Markdown tables only. No mail row, event, conflict, person card or chart | `Markdown.tsx:54-72` | PARTIAL |
 
