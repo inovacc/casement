@@ -159,6 +159,17 @@ pub(crate) fn live_gmail_search(app: &AppHandle, query: &str, limit: usize) -> R
     google.gmail(query, limit)
 }
 
+/// The conversation ids Gmail's own list shows for `query`, up to `ceiling`, and whether there were more, through the Google API
+/// (`users.threads.list`): what `/mail page check` holds the Gmail page against.
+pub(crate) fn live_gmail_threads(app: &AppHandle, query: &str, ceiling: usize) -> Result<(Vec<String>, bool), GoogleError> {
+    let vault = app.try_state::<Vaults>().and_then(|v| v.vault()).ok_or(GoogleError::VaultNotReady)?;
+    let sealed = VaultSealed(vault);
+    let clock = now_unix;
+    let session = session().clone();
+    let google = Google { http: &Https, store: &sealed, session: &session, now: &clock };
+    google.gmail_threads(query, ceiling)
+}
+
 /// Reads the newest matching Gmail message through the app's sealed account, including its bounded body.
 pub(crate) fn live_gmail_newest(app: &AppHandle, query: &str) -> Result<Option<(GmailMeta, String)>, GoogleError> {
     let vault = app.try_state::<Vaults>().and_then(|v| v.vault()).ok_or(GoogleError::VaultNotReady)?;
