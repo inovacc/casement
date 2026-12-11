@@ -1,6 +1,6 @@
 [package]
 name = "casement"
-version = "0.3.0"
+version = "0.3.1"
 description = "Casement: one Windows workspace where each web platform runs as an application in its own tab, with Lumi beside it"
 authors = ["InovaCC"]
 edition = "2021"

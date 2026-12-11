@@ -54,11 +54,34 @@ jobs:
           submodules: recursive
           fetch-depth: 0
 
-      - name: Let git and cargo read the private repositories
+      # The Taskfile's commands (cp, mkdir, rm, sha256sum) come from Git for Windows' own utilities.
+      - name: Put Git's utilities on the path
+        shell: pwsh
+        run: '"C:\Program Files\Git\usr\bin" >> $env:GITHUB_PATH'
+
+      # casement.exe links FFmpeg through shared/media/mux (ffmpeg-next): the build needs its headers and import
+      # libraries (FFMPEG_DIR), and the release carries its four libraries (task package's ffmpeg:stage). Same build
+      # as the developers' machines: GyanD 9.0.2 full_build-shared, checked against its SHA-256.
+      - name: Install FFmpeg 9.0.2 shared
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'ffmpeg.7z'
+          Invoke-WebRequest -Uri 'https://github.com/GyanD/codexffmpeg/releases/download/9.0.2/ffmpeg-9.0.2-full_build-shared.7z' -OutFile $archive
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant()
+          if ($hash -ne '4d2060a8b34a940aa47d785142055bb92a63053781e55f2ace4546edd519a8f5') { throw "FFmpeg archive hash mismatch: $hash" }
+          7z x $archive "-o$env:RUNNER_TEMP" -y | Out-Null
+          $dir = Join-Path $env:RUNNER_TEMP 'ffmpeg-9.0.2-full_build-shared'
+          if (-not (Test-Path -LiteralPath (Join-Path $dir 'bin/avcodec-63.dll'))) { throw "No bin/avcodec-63.dll under $dir" }
+          "FFMPEG_DIR=$dir" >> $env:GITHUB_ENV
+
+      # The token is in git's configuration only while the private crates are fetched; the build runs offline after.
+      - name: Fetch the private crates, then drop the token from git's configuration
         shell: pwsh
         env:
           RELEASES_REPO_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
-        run: git config --global url."https://x-access-token:$($env:RELEASES_REPO_TOKEN)@github.com/".insteadOf "https://github.com/"
+        run: |
+          git config --global url."https://x-access-token:$($env:RELEASES_REPO_TOKEN)@github.com/".insteadOf "https://github.com/"
+          try { cargo fetch --locked } finally { git config --global --remove-section "url.https://x-access-token:$($env:RELEASES_REPO_TOKEN)@github.com/" }
 
       - name: Set Cargo target directory outside the checkout
         shell: pwsh
@@ -108,6 +131,7 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_CASEMENT }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ''
+          CARGO_NET_OFFLINE: 'true'
         run: task package JOBS=4
 
       - name: Observe the packaged executable startup

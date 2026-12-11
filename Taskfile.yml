@@ -241,7 +241,23 @@ tasks:
       - cargo build -j {{.JOBS}} --release --locked -p casement-worker
       - mkdir -p src-tauri/binaries
       - 'cp "${CARGO_TARGET_DIR:-target}/release/casement-worker{{exeExt}}" src-tauri/binaries/casement-worker-x86_64-pc-windows-msvc.exe'
+      - task: ffmpeg:stage
       - pnpm tauri build --config src-tauri/tauri.package.conf.json {{.CLI_ARGS}}
+
+  # The FFmpeg libraries casement.exe loads at start (avutil, avcodec, avformat; avcodec loads swresample), linked through
+  # the mux crate (shared/media/mux, ffmpeg-next). A user's machine does not have them, so they travel beside casement.exe:
+  # in the installer through `bundle.resources` of src-tauri/tauri.package.conf.json, and in the portable zip. Found on
+  # 2026-12-11: the 0.3.0 release did not start on another machine ("avutil-61.dll não foi encontrado"). Their names
+  # follow the FFmpeg major version FFMPEG_DIR points to (9.0.2, here and in .github/workflows/release.yml).
+  ffmpeg:stage:
+    desc: Copy the FFmpeg libraries casement.exe loads from $FFMPEG_DIR/bin into src-tauri/ffmpeg for packaging
+    internal: true
+    preconditions:
+      - sh: 'test -n "$FFMPEG_DIR" && test -f "$FFMPEG_DIR/bin/avcodec-63.dll"'
+        msg: 'FFMPEG_DIR must point to an FFmpeg 9 shared build (with bin/avcodec-63.dll)'
+    cmds:
+      - mkdir -p src-tauri/ffmpeg
+      - 'cp "$FFMPEG_DIR/bin/avutil-61.dll" "$FFMPEG_DIR/bin/avcodec-63.dll" "$FFMPEG_DIR/bin/avformat-63.dll" "$FFMPEG_DIR/bin/swresample-7.dll" src-tauri/ffmpeg/'
 
   # The portable archive, as another InovaCC application's release makes its own ("portable ZIP"):
   # the release executables in one folder, zipped, nothing installed. The worker sits beside casement.exe, where the
@@ -257,10 +273,13 @@ tasks:
         msg: 'No release build of casement: run task package first'
       - sh: 'test -f "${CARGO_TARGET_DIR:-target}/release/casement-worker{{exeExt}}"'
         msg: 'No release build of casement-worker: run task package first'
+      - sh: 'test -f src-tauri/ffmpeg/avcodec-63.dll'
+        msg: 'The FFmpeg libraries are not staged in src-tauri/ffmpeg: run task package first'
     cmds:
       - 'rm -rf "{{.OUT}}"'
       - 'mkdir -p "{{.OUT}}/Casement"'
       - 'cp "${CARGO_TARGET_DIR:-target}/release/casement{{exeExt}}" "${CARGO_TARGET_DIR:-target}/release/casement-worker{{exeExt}}" "{{.OUT}}/Casement/"'
+      - 'cp src-tauri/ffmpeg/*.dll "{{.OUT}}/Casement/"'
       - 'pwsh -NoProfile -Command "Compress-Archive -Path ''{{.OUT}}/Casement'' -DestinationPath ''{{.OUT}}/Casement_{{.VERSION}}_windows_x64-portable.zip''"'
 
   # latest.json is written by the application (src-tauri/src/release_manifest.rs), not by a script. Tauri names the
@@ -296,20 +315,5 @@ tasks:
       - cd "{{.NSIS}}" && sha256sum -b Casement_{{.VERSION}}_x64-setup.exe > Casement_{{.VERSION}}_x64-setup.exe.sha256
       - cd "{{.PORTABLE}}" && sha256sum -b Casement_{{.VERSION}}_windows_x64-portable.zip > Casement_{{.VERSION}}_windows_x64-portable.zip.sha256
 
-  # The GitHub release v<VERSION> with every release file. Installed copies read latest.json from the latest release.
-  release:publish:
-    desc: Create the GitHub release v<VERSION> of inovacc/casement with the installer, its .sig, the portable zip, the .sha256 files and latest.json (task release:publish VERSION=0.3.0 NOTES_FILE=<notes.md>)
-    requires:
-      vars: [VERSION, NOTES_FILE]
-    vars:
-      NSIS: '${CARGO_TARGET_DIR:-target}/release/bundle/nsis'
-      PORTABLE: '${CARGO_TARGET_DIR:-target}/release/bundle/portable'
-    preconditions:
-      - sh: 'test -f "{{.NSIS}}/latest.json" && test -f "{{.NSIS}}/Casement_{{.VERSION}}_x64-setup.exe.sha256" && test -f "{{.PORTABLE}}/Casement_{{.VERSION}}_windows_x64-portable.zip.sha256"'
-        msg: 'Release files missing: run task package, package:portable, package:manifest and package:checksums with VERSION={{.VERSION}} first'
-    cmds:
-      - >-
-        gh release create v{{.VERSION}} -R inovacc/casement --target main --title "Casement {{.VERSION}}" --notes-file "{{.NOTES_FILE}}"
-        "{{.NSIS}}/Casement_{{.VERSION}}_x64-setup.exe" "{{.NSIS}}/Casement_{{.VERSION}}_x64-setup.exe.sig"
-        "{{.NSIS}}/Casement_{{.VERSION}}_x64-setup.exe.sha256" "{{.NSIS}}/latest.json"
-        "{{.PORTABLE}}/Casement_{{.VERSION}}_windows_x64-portable.zip" "{{.PORTABLE}}/Casement_{{.VERSION}}_windows_x64-portable.zip.sha256"
+  # There is no task that publishes a release: a release is built and published only by .github/workflows/release.yml,
+  # and its files live only on GitHub (operator, 2026-12-11). The package tasks above are the steps that workflow runs.

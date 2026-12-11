@@ -28,6 +28,7 @@ src-tauri/target
 src-tauri/gen
 # The runtime worker copied here by task package, for bundle.externalBin
 src-tauri/binaries/
+src-tauri/ffmpeg/
 .scripts/
 .env
 *.sqlite*
