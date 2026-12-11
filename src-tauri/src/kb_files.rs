@@ -257,7 +257,10 @@ fn push_decoded(out: &mut String, text: &str) {
         let (head, tail) = rest.split_at(amp);
         out.push_str(head);
         let after = tail.get(1..).unwrap_or("");
-        let decoded = after.find(';').filter(|end| *end <= MAX_ENTITY).and_then(|end| {
+        // The `;` is looked for in the next MAX_ENTITY + 1 bytes only, so a long run of `&` with no `;` stays linear (Codex review of
+        // pull request 25).
+        let window = after.get(..after.len().min(MAX_ENTITY.saturating_add(1))).unwrap_or(after);
+        let decoded = window.find(';').filter(|end| *end <= MAX_ENTITY).and_then(|end| {
             let name = after.get(..end)?;
             entity(name).map(|c| (c, end))
         });
@@ -1121,6 +1124,14 @@ mod tests {
     fn word_entities_are_decoded_and_unknown_ones_stay() {
         let xml = "<w:t>a &amp; b &lt;c&gt; &quot;d&quot; &apos;e&apos; &#233; &#x2014; &#XE9; &nbsp; &#xZZ; &#; &</w:t>";
         assert_eq!(word_xml_text(xml), "a & b <c> \"d\" 'e' \u{e9} \u{2014} \u{e9} &nbsp; &#xZZ; &#; &");
+        // A long run of `&` with no `;` stays as written (and is scanned in linear time); an entity just past the window is kept.
+        let run = "&".repeat(200_000);
+        let mut out = String::new();
+        push_decoded(&mut out, &run);
+        assert_eq!(out, run);
+        let mut out = String::new();
+        push_decoded(&mut out, &format!("&{};", "a".repeat(MAX_ENTITY + 1)));
+        assert_eq!(out, format!("&{};", "a".repeat(MAX_ENTITY + 1)));
         assert_eq!(word_xml_text("<w:t>&amp;lt;</w:t>"), "&lt;");
         assert_eq!(word_xml_text("<w:t>&#1114112; &#99999999999;</w:t>"), "&#1114112; &#99999999999;");
         assert_eq!(word_xml_text("<w:t>caf\u{e9} &averyverylongname;</w:t>"), "caf\u{e9} &averyverylongname;");
