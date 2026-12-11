@@ -61,6 +61,8 @@ struct Tab {
     page_notifying: bool,
     /// A toast of this tab is in the notification centre; the person opening the tab clears it (`toast::clear`).
     toasted: bool,
+    /// The job working in this tab and since when; a busy tab is never handed to another job ([`take_page`], BACKLOG B-136).
+    busy: Option<(String, std::time::Instant)>,
 }
 
 impl Tab {
@@ -80,6 +82,7 @@ impl Tab {
             unread: crate::unread::SlotCount::default(),
             page_notifying: false,
             toasted: false,
+            busy: None,
         }
     }
 
@@ -403,6 +406,76 @@ fn page_of_in(app: &AppHandle, applications: &[&str], account: Option<&str>) -> 
     })
     .ok()
     .flatten()
+}
+
+/// A job's hold on one tab (operator, 2026-12-11: "esta pestaña tiene trabajo que hacer, pero puedes abrir otra, para no
+/// sobreescribir la misma pestaña siempre"). While it lives the tab is busy and [`take_page`] hands it to no other job; dropping it,
+/// on success or failure alike, frees the tab.
+pub(crate) struct Lease {
+    app: AppHandle,
+    tab: u32,
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        let _ = with(&self.app, |i| {
+            if let Some(tab) = i.tabs.iter_mut().find(|t| t.id == self.tab) {
+                tab.busy = None;
+            }
+        });
+    }
+}
+
+/// Which tab of `candidates` a job may take: a free one, the active tab first, then the most recently seen. None when every one
+/// is busy or there is none. `(id, busy, active, seen)` per tab that holds the application and shows a page.
+fn free_tab(candidates: &[(u32, bool, bool, u64)]) -> Option<u32> {
+    candidates.iter().filter(|(_, busy, _, _)| !busy).max_by_key(|(_, _, active, seen)| (*active, *seen)).map(|(id, ..)| *id)
+}
+
+/// The page of a tab of `application` (its default account) for `job`, held by the returned [`Lease`]: a free tab when there is one,
+/// else a new tab opened behind the selected one at `start` (the application's start page when none). The third value is true when
+/// the tab was opened for this job.
+pub(crate) fn take_page(app: &AppHandle, application: &str, job: &str, start: Option<Url>) -> Result<(Webview, Lease, bool), String> {
+    let taken = with(app, |i| {
+        let active = i.active;
+        let candidates: Vec<(u32, bool, bool, u64)> = i
+            .tabs
+            .iter()
+            .filter(|t| holds(t.app.as_deref(), t.account.as_deref(), &[application], None) && t.page().is_some())
+            .map(|t| (t.id, t.busy.is_some(), t.id == active, t.seen))
+            .collect();
+        let id = free_tab(&candidates)?;
+        let tab = i.tabs.iter_mut().find(|t| t.id == id)?;
+        tab.busy = Some((job.to_owned(), std::time::Instant::now()));
+        tab.page().map(|page| (id, page))
+    })?;
+    if let Some((tab, page)) = taken {
+        return Ok((page, Lease { app: app.clone(), tab }, false));
+    }
+    let url = match start {
+        Some(url) => url,
+        None => {
+            let def = apps::find(application).ok_or_else(|| format!("Unknown application: {application}"))?;
+            let start = def.start.ok_or_else(|| format!("{} has no start page", def.name))?;
+            Url::parse(start).map_err(|e| e.to_string())?
+        }
+    };
+    let (tab, page) = open_background_for(app, application, url, Some(job))?;
+    Ok((page, Lease { app: app.clone(), tab }, true))
+}
+
+/// One line per busy tab: its id, its application, the job in it and for how long, for `/agent status`.
+pub(crate) fn busy_lines(app: &AppHandle) -> Vec<String> {
+    with(app, |i| {
+        i.tabs
+            .iter()
+            .filter_map(|t| {
+                let (job, since) = t.busy.as_ref()?;
+                Some(format!("tab {} ({}): busy with {job} for {} s", t.id, t.app.as_deref().unwrap_or("home"), since.elapsed().as_secs()))
+            })
+            .collect()
+    })
+    .unwrap_or_default()
 }
 
 /// The page webviews of the tabs that hold one of `applications` in their default account, each with its tab's id and its
@@ -989,6 +1062,12 @@ pub(crate) fn ensure_app(app: &AppHandle, id: &str) -> Result<(), String> {
 /// each consult of `chatgpt_consult.rs` works in its own ChatGPT temporary chat (operator, 2026-11-27: "más de una pestaña
 /// con chat temporario para atender la demanda"). Answers the tab's id and its page; [`tab_close`] ends it.
 pub(crate) fn open_background(app: &AppHandle, id: &str, url: Url) -> Result<(u32, Webview), String> {
+    open_background_for(app, id, url, None)
+}
+
+/// [`open_background`], the tab marked busy with `job` from the moment it exists, so no other job can take it before its own does
+/// (Codex on PR 46).
+fn open_background_for(app: &AppHandle, id: &str, url: Url, job: Option<&str>) -> Result<(u32, Webview), String> {
     let def = apps::find(id).ok_or_else(|| format!("Unknown application: {id}"))?;
     let tab = with(app, |i| {
         let fresh = i.fresh();
@@ -997,6 +1076,7 @@ pub(crate) fn open_background(app: &AppHandle, id: &str, url: Url) -> Result<(u3
         t.profile = Some(def.profile.to_owned());
         t.url = url.as_str().to_owned();
         t.retitle();
+        t.busy = job.map(|job| (job.to_owned(), std::time::Instant::now()));
         i.tabs.push(t);
         fresh
     })?;
@@ -1167,6 +1247,20 @@ fn close_when_emptied(window: tauri::WebviewWindow) {
 #[cfg(test)]
 mod sign_in_popup_tests {
     use super::*;
+
+    #[test]
+    fn a_job_takes_a_free_tab_the_active_first_and_none_when_all_are_busy() {
+        // (id, busy, active, seen)
+        assert_eq!(free_tab(&[]), None);
+        assert_eq!(free_tab(&[(1, true, true, 9)]), None, "the only tab is busy: a new one is opened");
+        assert_eq!(free_tab(&[(1, true, true, 9), (2, false, false, 3)]), Some(2), "a busy active tab is passed over");
+        assert_eq!(free_tab(&[(1, false, false, 9), (2, false, true, 3)]), Some(2), "the active free tab before a more recent one");
+        assert_eq!(
+            free_tab(&[(1, false, false, 3), (2, false, false, 9), (3, true, false, 12)]),
+            Some(2),
+            "else the most recently seen free tab"
+        );
+    }
 
     #[test]
     fn a_second_new_tab_is_too_soon_until_the_gap_has_passed() {

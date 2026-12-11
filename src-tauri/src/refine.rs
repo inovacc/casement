@@ -829,19 +829,14 @@ fn fail(note: &'static str, sentence: impl Into<String>) -> Fail {
     Fail { note, sentence: sentence.into() }
 }
 
-/// The ChatGPT tab: the one open, else a new one that stays open (the chat is continued in it).
-fn chatgpt_page(app: &AppHandle) -> Result<Webview, Fail> {
-    let page = match crate::tabs::page_of(app, &["chatgpt"]) {
-        Some(page) => page,
-        None => {
-            let url = tauri::Url::parse(CHATGPT_URL).map_err(|e| fail("no-tab", e.to_string()))?;
-            let (_, page) = crate::tabs::open_background(app, "chatgpt", url)
-                .map_err(|e| fail("no-tab", format!("The ChatGPT tab could not be opened ({e}); nothing was sent.")))?;
-            page
-        }
-    };
+/// A ChatGPT tab held for `job` while the run lasts: a free one, else a new one behind the selected tab that stays open (the chat
+/// is continued in it). A tab another job is working in is never taken (BACKLOG B-136).
+fn chatgpt_page(app: &AppHandle, job: &str) -> Result<(Webview, crate::tabs::Lease), Fail> {
+    let url = tauri::Url::parse(CHATGPT_URL).map_err(|e| fail("no-tab", e.to_string()))?;
+    let (page, lease, _) = crate::tabs::take_page(app, "chatgpt", job, Some(url))
+        .map_err(|e| fail("no-tab", format!("The ChatGPT tab could not be opened ({e}); nothing was sent.")))?;
     wait_editor(&page).map_err(|e| fail("no-editor", format!("ChatGPT did not show its editor ({e}); nothing was sent.")))?;
-    Ok(page)
+    Ok((page, lease))
 }
 
 /// The project of the page that is open, then the sidebar's project ids, read up to ten times a second apart until there are
@@ -1075,7 +1070,7 @@ fn confirm_sent(page: &Webview) -> Result<String, Fail> {
 }
 
 fn run(app: &AppHandle, tag: &str, project: &str, message: &str) -> Result<String, Fail> {
-    let page = chatgpt_page(app)?;
+    let (page, _lease) = chatgpt_page(app, &format!("refine {tag}"))?;
     open_project(&page, project)?;
     // A draft is a person's and is never touched; only the text an earlier run of this project sent (ChatGPT puts it back as the
     // page's draft), recognised by its count and hash, is cleared.
@@ -1259,7 +1254,7 @@ fn keep_file(app: &AppHandle, page: &Webview, tag: &str, chat: &str) -> Result<S
 /// The phrase is sent at most once per run unless `again`: `asked_at` (empty when never) is the time it was last sent. An
 /// earlier, unarmed capture script in the tab is refused before anything is sent or pressed.
 fn deliver(app: &AppHandle, tag: &str, chat: &str, asked_at: &str, again: bool) -> Result<String, Fail> {
-    let page = chatgpt_page(app)?;
+    let (page, _lease) = chatgpt_page(app, &format!("refine {tag}"))?;
     open_chat(&page, chat)?;
     if crate::page_download::stale(&page).map_err(|e| fail("hook", format!("{e}; nothing was sent.")))? {
         return Err(fail("stale-hook", stale_hook_sentence()));
