@@ -55,7 +55,7 @@ const CHATGPT_URL: &str = "https://chatgpt.com/";
 const WRITTEN: &str = "refine_run.written";
 
 const USAGE: &str =
-    "Use /refine <text>, /refine file <path>, /refine status [<tag>] or /refine deliver [<tag>] [again]; put project=<name> first to choose the ChatGPT project (default Casement).";
+    "Use /refine <text>, /refine file <path>, /refine story <KEY>, /refine status [<tag>] or /refine deliver [<tag>] [again]; put project=<name> first to choose the ChatGPT project (default Casement).";
 /// The text sent to a run's chat to make ChatGPT deliver the file (the saved prompt's own trigger).
 const DELIVER_TEXT: &str = "ok, generar archivo";
 /// The most characters of a run's tag given to `deliver`.
@@ -119,6 +119,11 @@ pub(crate) enum Parsed {
     Run {
         project: String,
         seed: Seed,
+    },
+    /// `story <KEY>`: the Jira story gathered with the knowledge base and sent as one run (`refine_story.rs`).
+    Story {
+        project: String,
+        key: String,
     },
 }
 
@@ -210,6 +215,9 @@ pub(crate) fn parse_args(args: &str) -> Result<Parsed, String> {
     }
     if rest.is_empty() {
         return Err(USAGE.into());
+    }
+    if let Some(story) = crate::refine_story::parse(rest) {
+        return story.map(|key| Parsed::Story { project, key });
     }
     let (word, tail) = split_word(rest);
     if word.eq_ignore_ascii_case("status") {
@@ -1324,13 +1332,13 @@ fn start_deliver(app: &AppHandle, tag: Option<&str>, again: bool) -> Result<Stri
 }
 
 /// A note in Lumi's panel.
-fn say(app: &AppHandle, text: &str) {
+pub(crate) fn say(app: &AppHandle, text: &str) {
     let _ = app.emit_to("lumi", "refine", json!({ "text": text }));
 }
 
 /// Starts a run on a thread of its own: checks the grants, reads and screens the seed, takes the one slot and writes the row.
 /// Answers the sentence for a run that started, or the refusal.
-fn start_run(app: &AppHandle, project: &str, seed: Seed, reply: Option<String>) -> Result<String, String> {
+pub(crate) fn start_run(app: &AppHandle, project: &str, seed: Seed, reply: Option<String>) -> Result<String, String> {
     let grants = app
         .try_state::<crate::theme::Store>()
         .and_then(|s| s.0.lock().ok().map(|p| (p.site_capability("chatgpt", "page_read"), p.site_capability("chatgpt", "page_actions"))));
@@ -1397,6 +1405,7 @@ pub(crate) fn start(app: &AppHandle, args: &str) -> String {
         Ok(Parsed::Status { tag }) => status(app, tag.as_deref()),
         Ok(Parsed::Deliver { tag, again }) => start_deliver(app, tag.as_deref(), again).unwrap_or_else(|e| e),
         Ok(Parsed::Run { project, seed }) => start_run(app, &project, seed, None).unwrap_or_else(|e| e),
+        Ok(Parsed::Story { project, key }) => crate::refine_story::start(app, &project, &key),
     }
 }
 
