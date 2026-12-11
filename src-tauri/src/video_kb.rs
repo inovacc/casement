@@ -19,9 +19,12 @@
 //!
 //! # Not covered
 //!
-//! Only YouTube. A stream whose address needs YouTube's signature is refused (the media tool resolves it in its service crate).
-//! Instagram, an uploaded file and a meeting are later slices of B-102. The page's captions
-//! are not sent as the job's transcript reference. Lumi does not search the kept base yet.
+//! A YouTube address is resolved by the media tool's extractor; a stream whose address needs YouTube's signature is refused (the
+//! media tool resolves it in its service crate). `/kb video "<path>"` sends a recording on a local drive of this computer
+//! (.mp4, .mkv, .webm, .mov, .m4a, .mp3, .wav; up to [`MAX_MEDIA`]) as it is: it is read part by part and never moved, copied or
+//! removed, and when the job ends well its `kb.md` is kept as an item of the source `meeting` (`knowledge::keep_meeting`).
+//! Instagram and a meeting joined live are later slices of B-102. The page's captions are not sent as the job's transcript
+//! reference.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -67,6 +70,19 @@ fn now() -> String {
 
 fn folder(id: &str) -> PathBuf {
     root().join(id)
+}
+
+/// The folder of a job that starts: made when missing, and its `kb` result folder emptied. A job reaches a start only when it is not
+/// `done` (`already`), so a `kb` folder there is the partial output of an attempt that ended mid-way, never mixed with the new one
+/// (Codex review of pull request 23). Nothing outside the job's folder is touched.
+fn fresh_folder(id: &str) -> Result<PathBuf, String> {
+    let dir = folder(id);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    match std::fs::remove_dir_all(dir.join("kb")) {
+        Ok(()) => Ok(dir),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(dir),
+        Err(e) => Err(format!("the result folder of an earlier attempt could not be emptied: {e}")),
+    }
 }
 
 /// Writes `job.json`: the one record of a job, replaced whole at every step.
@@ -157,8 +173,7 @@ fn fetch(
 
 /// The whole job for one video, on the calling thread. Every step replaces `job.json`.
 fn run(app: &AppHandle, id: &str, address: &str, lang: Option<&str>) -> Result<Value, String> {
-    let dir = folder(id);
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let dir = fresh_folder(id)?;
     let mut record = json!({"id": id, "address": address, "started": now(), "state": "running", "stage": "video"});
     save(&dir, &record);
 
@@ -176,6 +191,27 @@ fn run(app: &AppHandle, id: &str, address: &str, lang: Option<&str>) -> Result<V
     record["stage"] = json!("estimate");
     save(&dir, &record);
 
+    let media = Upload { file: &file, size, duration, content_type: "video/mp4", remove_after_upload: true };
+    process(app, &dir, &mut record, &media, lang)?;
+    Ok(record)
+}
+
+/// The file a job sends and what is known of it.
+struct Upload<'a> {
+    /// The file read part by part.
+    file: &'a Path,
+    size: u64,
+    /// Seconds; 0 when unknown, in which case no price estimate is asked.
+    duration: u64,
+    content_type: &'a str,
+    /// Whether `file` is removed once the upload is complete: true for a file this module made, never for a person's recording.
+    remove_after_upload: bool,
+}
+
+/// Steps 2 to 5 of a job, on the calling thread: the estimate, the upload of `media`, the knowledge job, the result unpacked under
+/// `dir\kb`. Every step replaces `job.json` from `record`.
+fn process(app: &AppHandle, dir: &Path, record: &mut Value, media: &Upload, lang: Option<&str>) -> Result<(), String> {
+    let (file, size, duration) = (media.file, media.size, media.duration);
     let inner = || platformknowledge::http::ReqwestTransport::new().map_err(|e| e.to_string());
     let calls = client(app, crate::outbound::Recording { inner: inner()?, purpose: "knowledge.video" })?;
     let transfer = client(app, inner()?)?;
@@ -188,16 +224,16 @@ fn run(app: &AppHandle, id: &str, address: &str, lang: Option<&str>) -> Result<V
         }
     }
     record["stage"] = json!("upload");
-    save(&dir, &record);
+    save(dir, record);
 
     // 3. the upload, part by part
     let upload = platformknowledge::fresh_operation_id("casement-kb-up").map_err(|e| e.to_string())?;
-    let plan = calls.start_upload(&upload, size, "video/mp4").map_err(|e| e.to_string())?;
+    let plan = calls.start_upload(&upload, size, media.content_type).map_err(|e| e.to_string())?;
     let part = usize::try_from(plan.part_size).map_err(|_| "the part size does not fit")?;
-    if part == 0 {
-        return Err("the platform named a part size of zero".to_owned());
+    if part == 0 || part > MAX_PART {
+        return Err(format!("the platform named a part size of {part} bytes; 1 to {MAX_PART} are taken"));
     }
-    let mut source = std::fs::File::open(&file).map_err(|e| e.to_string())?;
+    let mut source = std::fs::File::open(file).map_err(|e| e.to_string())?;
     let mut buffer = vec![0u8; part];
     for n in 1..=plan.part_count {
         let mut filled = 0usize;
@@ -211,11 +247,13 @@ fn run(app: &AppHandle, id: &str, address: &str, lang: Option<&str>) -> Result<V
         transfer.put_part(&upload, n, &buffer[..filled]).map_err(|e| format!("part {n}: {e}"))?;
         record["parts_sent"] = json!(n);
         record["parts"] = json!(plan.part_count);
-        save(&dir, &record);
+        save(dir, record);
     }
     calls.complete_upload(&upload).map_err(|e| e.to_string())?;
     drop(source);
-    let _ = std::fs::remove_file(&file);
+    if media.remove_after_upload {
+        let _ = std::fs::remove_file(file);
+    }
 
     // 4. the job, with the frames read
     let job = platformknowledge::fresh_operation_id("casement-kb-job").map_err(|e| e.to_string())?;
@@ -229,7 +267,7 @@ fn run(app: &AppHandle, id: &str, address: &str, lang: Option<&str>) -> Result<V
     let started = calls.start_job(&job, &request).map_err(|e| e.to_string())?;
     record["platform_job_id"] = json!(started.job_id);
     record["stage"] = json!("job");
-    save(&dir, &record);
+    save(dir, record);
     let clock = Instant::now();
     let mut wait = started.poll_after_seconds.map_or(POLL, Duration::from_secs);
     let status = loop {
@@ -237,7 +275,7 @@ fn run(app: &AppHandle, id: &str, address: &str, lang: Option<&str>) -> Result<V
         let status = calls.job(&job).map_err(|e| e.to_string())?;
         record["platform_state"] = json!(status.state);
         record["platform_stage"] = json!(status.stage);
-        save(&dir, &record);
+        save(dir, record);
         if status.is_final() {
             break status;
         }
@@ -255,35 +293,229 @@ fn run(app: &AppHandle, id: &str, address: &str, lang: Option<&str>) -> Result<V
 
     // 5. the result
     record["stage"] = json!("result");
-    save(&dir, &record);
+    save(dir, record);
     let bytes = transfer.download(&job).map_err(|e| e.to_string())?;
     let files = unpack(&bytes, &dir.join("kb"))?;
     record["files"] = json!(files);
     record["zip_bytes"] = json!(bytes.len());
+    Ok(())
+}
+
+/// What `/kb video` was asked to send.
+#[derive(Debug, PartialEq, Eq)]
+enum Target {
+    /// A YouTube address (or whatever was typed in its place, which `start` refuses when it is not one).
+    YouTube { address: String, lang: Option<String> },
+    /// A recording on this computer, by its absolute path.
+    Local { path: PathBuf, lang: Option<String> },
+}
+
+/// The language word of `/kb video`, when there is one: `None` for no word, the error sentence for a word that is not a tag.
+fn language_word(word: Option<&str>) -> Result<Option<String>, String> {
+    match word {
+        Some(w) => Ok(Some(language(w).ok_or("The language is a tag such as `es` or `pt-BR`.")?.to_owned())),
+        None => Ok(None),
+    }
+}
+
+/// The arguments after the word `video`: an address or a path (a path with spaces is written between double quotes), then an
+/// optional language. An absolute path is a local recording; anything else is taken for a YouTube address.
+fn video_arguments(rest: &str) -> Result<Target, String> {
+    let rest = rest.trim();
+    if rest.is_empty() {
+        return Err(USAGE.to_owned());
+    }
+    let (first, tail) = if rest.starts_with('"') {
+        crate::kb_files::split_path(rest).ok_or("The path's closing quote is missing.")?
+    } else {
+        let (word, tail) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+        (word.to_owned(), tail)
+    };
+    let mut words = tail.split_whitespace();
+    let lang = language_word(words.next())?;
+    if words.next().is_some() {
+        return Err(USAGE.to_owned());
+    }
+    if Path::new(&first).is_absolute() {
+        Ok(Target::Local { path: PathBuf::from(first), lang })
+    } else {
+        Ok(Target::YouTube { address: first, lang })
+    }
+}
+
+/// The content type of a recording by its extension (ASCII case-insensitive), or the sentence naming the extensions that can be sent.
+fn media_type(path: &Path) -> Result<&'static str, String> {
+    let extension = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+    match extension.as_deref() {
+        Some("mp4") => Ok("video/mp4"),
+        Some("mkv") => Ok("video/x-matroska"),
+        Some("webm") => Ok("video/webm"),
+        Some("mov") => Ok("video/quicktime"),
+        Some("m4a") => Ok("audio/mp4"),
+        Some("mp3") => Ok("audio/mpeg"),
+        Some("wav") => Ok("audio/wav"),
+        _ => Err("Only .mp4, .mkv, .webm, .mov, .m4a, .mp3 and .wav recordings can be sent.".to_owned()),
+    }
+}
+
+/// The most bytes of one recording that is sent.
+const MAX_MEDIA: u64 = 2 * 1024 * 1024 * 1024;
+
+/// A recording of `len` bytes can be sent: not empty, at most [`MAX_MEDIA`].
+fn check_media_size(len: u64) -> Result<(), String> {
+    if len == 0 {
+        return Err("The file is empty.".to_owned());
+    }
+    if len > MAX_MEDIA {
+        return Err(format!("The file is larger than {} GiB, the most that is sent.", MAX_MEDIA / (1024 * 1024 * 1024)));
+    }
+    Ok(())
+}
+
+/// The id of the job of a local recording: `file-` and 16 hex characters of the SHA-256 of its lower-cased path, size and modified
+/// time. The same file unchanged gives the same id; the path is not recoverable from it.
+fn local_id(path: &Path, size: u64, modified: Option<i64>) -> String {
+    use sha2::{Digest, Sha256};
+    let text = format!("{}|{}|{}", path.to_string_lossy().to_lowercase(), size, modified.unwrap_or(0));
+    let digest = Sha256::digest(text.as_bytes());
+    let hex: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
+    format!("file-{hex}")
+}
+
+/// Checks a local recording before any job starts and answers `(size, modified as Unix seconds, content type)`. Each refusal is one
+/// sentence and does not quote the path.
+fn local_file(path: &Path) -> Result<(u64, Option<i64>, &'static str), String> {
+    let content_type = media_type(path)?;
+    if !crate::kb_files::on_local_drive(path) {
+        return Err("Only a file on a local drive of this computer can be sent.".to_owned());
+    }
+    let meta = std::fs::symlink_metadata(path).map_err(|_| "There is no file at that path.".to_owned())?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err("That path is not a regular file.".to_owned());
+    }
+    check_media_size(meta.len())?;
+    let modified =
+        meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).and_then(|d| i64::try_from(d.as_secs()).ok());
+    Ok((meta.len(), modified, content_type))
+}
+
+/// The whole job for a recording on this computer, on the calling thread. The recording is read part by part and never changed,
+/// moved or removed; when the job ends well its `kb.md` is kept as an item of the source `meeting`, and neither outcome of that keep
+/// fails the job (`kept` or `keep_error` in `job.json`).
+fn run_local(
+    app: &AppHandle,
+    id: &str,
+    path: &Path,
+    size: u64,
+    modified: Option<i64>,
+    content_type: &str,
+    lang: Option<&str>,
+) -> Result<Value, String> {
+    let dir = fresh_folder(id)?;
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut record = json!({"id": id, "file": name, "started": now(), "state": "running", "stage": "estimate", "size_bytes": size});
+    save(&dir, &record);
+    let media = Upload { file: path, size, duration: 0, content_type, remove_after_upload: false };
+    process(app, &dir, &mut record, &media, lang)?;
+    match std::fs::read_to_string(dir.join("kb").join("kb.md")) {
+        Ok(text) => match crate::knowledge::keep_meeting(app, path, &text, modified) {
+            Ok(sentence) => record["kept"] = json!(sentence),
+            Err(e) => record["keep_error"] = json!(e),
+        },
+        Err(_) => record["keep_error"] = json!("the result holds no kb.md"),
+    }
     Ok(record)
 }
 
-/// `/kb video <address> [language]`: starts the job on a thread of its own and answers at once.
-fn start(app: &AppHandle, address: &str, lang: Option<&str>) -> Result<String, String> {
-    let id = ytdlp::youtube_misc::extract_id(address)
-        .map_err(|_| "That is not a YouTube video address. Only YouTube is brought so far (BACKLOG B-102).".to_owned())?;
-    let dir = folder(&id);
-    if let Some(v) = std::fs::read_to_string(dir.join("job.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) {
-        match v["state"].as_str() {
-            Some("running") => {
-                return Ok(format!("The knowledge base of {id} is already being made (stage: {}).", v["stage"].as_str().unwrap_or("?")))
+/// The sentence for a job already kept under `id`, from its `job.json`; `None` when a new job may start. Asked with the id's
+/// [`Claim`] held, so no thread of this process runs it: a record still `running` was left by a process that ended mid-job (a
+/// release build aborts on panic, `Cargo.toml` `panic = "abort"`; Codex review of pull request 23), and the job starts again.
+fn already(id: &str) -> Option<String> {
+    let dir = folder(id);
+    let v = std::fs::read_to_string(dir.join("job.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok())?;
+    (v["state"].as_str() == Some("done")).then(|| format!("The knowledge base of {id} is already kept in {}.", dir.join("kb").display()))
+}
+
+/// `/kb video <address | path> [language]`: starts the job on a thread of its own and answers at once. A local recording is checked
+/// first, so a refusal is answered before any thread starts.
+fn start(app: &AppHandle, target: Target) -> Result<String, String> {
+    match target {
+        Target::YouTube { address, lang } => {
+            let id = ytdlp::youtube_misc::extract_id(&address)
+                .map_err(|_| "That is not a YouTube video address. Only YouTube is brought so far (BACKLOG B-102).".to_owned())?;
+            let Some(claim) = Claim::take(&id) else { return Ok(being_made(&id)) };
+            if let Some(said) = already(&id) {
+                return Ok(said);
             }
-            Some("done") => return Ok(format!("The knowledge base of {id} is already kept in {}.", dir.join("kb").display())),
-            _ => {}
+            let thread_id = id.clone();
+            spawn_job(app, claim, true, move |app| run(app, &thread_id, &address, lang.as_deref()))?;
+            Ok(format!("Making the knowledge base of {id} on the platform. `/kb status {id}` says where it is."))
+        }
+        Target::Local { path, lang } => {
+            let (size, modified, content_type) = local_file(&path)?;
+            let id = local_id(&path, size, modified);
+            let Some(claim) = Claim::take(&id) else { return Ok(being_made(&id)) };
+            if let Some(said) = already(&id) {
+                return Ok(said);
+            }
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let thread_id = id.clone();
+            spawn_job(app, claim, false, move |app| run_local(app, &thread_id, &path, size, modified, content_type, lang.as_deref()))?;
+            Ok(format!("Sending {name} to the platform's knowledge job. `/kb status {id}` says where it is."))
         }
     }
-    let (app, address, lang, thread_id) = (app.clone(), address.to_owned(), lang.map(str::to_owned), id.clone());
+}
+
+/// The largest upload part taken from the platform's plan: the buffer of one part is held in memory.
+const MAX_PART: usize = 256 * 1024 * 1024;
+
+/// The ids of the jobs this process is running. `already` reads `job.json`, which a second request can read before the first
+/// thread writes it (Codex review of pull request 23); the claim is taken under this lock, so one id runs once.
+static RUNNING: std::sync::Mutex<std::collections::BTreeSet<String>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// A job id held in [`RUNNING`] while its thread lives; dropping it, on success, failure or panic, frees the id.
+struct Claim(String);
+
+impl Claim {
+    /// The claim of `id`, or `None` when this process already runs it.
+    fn take(id: &str) -> Option<Self> {
+        let mut running = RUNNING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        running.insert(id.to_owned()).then(|| Self(id.to_owned()))
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        RUNNING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&self.0);
+    }
+}
+
+/// The answer to a second request for a job this process is running.
+fn being_made(id: &str) -> String {
+    format!("The knowledge base of {id} is already being made.")
+}
+
+/// Runs `work` on a thread named `video-kb` and writes the job's end into its `job.json` (`done`, or `failed` with the error; a
+/// panic of `work` is a failure too, so the record never stays `running`). `remove_video` removes the `video.mp4` this module made
+/// in the job's folder; it is false for a person's recording, which no code of the thread removes. `claim` is held until the end.
+fn spawn_job(
+    app: &AppHandle,
+    claim: Claim,
+    remove_video: bool,
+    work: impl FnOnce(&AppHandle) -> Result<Value, String> + Send + 'static,
+) -> Result<(), String> {
+    let (app, thread_id) = (app.clone(), claim.0.clone());
     std::thread::Builder::new()
         .name("video-kb".into())
         .spawn(move || {
+            let _claim = claim;
             let dir = folder(&thread_id);
-            let outcome = run(&app, &thread_id, &address, lang.as_deref()).map_err(|e| without_addresses(&e));
-            let _ = std::fs::remove_file(dir.join("video.mp4"));
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&app)))
+                .unwrap_or_else(|_| Err("the job's thread stopped on an internal error".to_owned()))
+                .map_err(|e| without_addresses(&e));
+            if remove_video {
+                let _ = std::fs::remove_file(dir.join("video.mp4"));
+            }
             let record = match outcome {
                 Ok(mut r) => {
                     r["state"] = json!("done");
@@ -305,7 +537,7 @@ fn start(app: &AppHandle, address: &str, lang: Option<&str>) -> Result<String, S
             save(&dir, &record);
         })
         .map_err(|e| e.to_string())?;
-    Ok(format!("Making the knowledge base of {id} on the platform. `/kb status {id}` says where it is."))
+    Ok(())
 }
 
 fn line_of(v: &Value) -> String {
@@ -331,6 +563,12 @@ fn line_of(v: &Value) -> String {
     if !text("title").is_empty() {
         line.push_str(&format!(" · {}", text("title")));
     }
+    if !text("kept").is_empty() {
+        line.push_str(" · kept");
+    }
+    if !text("keep_error").is_empty() {
+        line.push_str(&format!(" · not kept: {}", text("keep_error")));
+    }
     line
 }
 
@@ -353,19 +591,16 @@ fn status(id: Option<&str>) -> String {
     }
 }
 
-const USAGE: &str = "Use `/kb video <YouTube address> [language]` or `/kb status [video id]`.";
+const USAGE: &str = "Use `/kb video <YouTube address | \"path of a recording\"> [language]` or `/kb status [id]`.";
 
 #[tauri::command]
 pub(crate) async fn kb_run(args: String, app: AppHandle) -> Result<String, String> {
     let mut words = args.split_whitespace();
     match words.next() {
         Some("video") => {
-            let address = words.next().ok_or(USAGE)?.to_owned();
-            let lang = match words.next() {
-                Some(w) => Some(language(w).ok_or("The language is a tag such as `es` or `pt-BR`.")?.to_owned()),
-                None => None,
-            };
-            tauri::async_runtime::spawn_blocking(move || start(&app, &address, lang.as_deref())).await.map_err(|e| e.to_string())?
+            let rest = args.trim_start().strip_prefix("video").unwrap_or("");
+            let target = video_arguments(rest)?;
+            tauri::async_runtime::spawn_blocking(move || start(&app, target)).await.map_err(|e| e.to_string())?
         }
         Some("status") => {
             let id = words.next().map(str::to_owned);
@@ -425,5 +660,98 @@ mod tests {
         assert_eq!(line_of(&v), "abc · running · upload 2/5 · estimate USD 0.40");
         let v = json!({"id": "abc", "state": "failed", "error": "no progressive format"});
         assert_eq!(line_of(&v), "abc · failed · error no progressive format");
+    }
+
+    #[test]
+    fn a_status_line_says_whether_the_result_was_kept() {
+        let v = json!({"id": "file-1", "state": "done", "files": 3, "kept": "Kept the minutes."});
+        assert_eq!(line_of(&v), "file-1 · done · 3 files · kept");
+        let v = json!({"id": "file-1", "state": "done", "keep_error": "the result holds no kb.md"});
+        assert_eq!(line_of(&v), "file-1 · done · not kept: the result holds no kb.md");
+    }
+
+    fn youtube(address: &str, lang: Option<&str>) -> Target {
+        Target::YouTube { address: address.to_owned(), lang: lang.map(str::to_owned) }
+    }
+
+    #[test]
+    fn the_arguments_of_video_name_an_address_or_a_path_and_a_language() {
+        assert_eq!(video_arguments("  "), Err(USAGE.to_owned()));
+        assert_eq!(video_arguments("https://youtu.be/abc"), Ok(youtube("https://youtu.be/abc", None)));
+        assert_eq!(video_arguments("https://youtu.be/abc es"), Ok(youtube("https://youtu.be/abc", Some("es"))));
+        assert_eq!(video_arguments("https://youtu.be/abc e1"), Err("The language is a tag such as `es` or `pt-BR`.".to_owned()));
+        assert_eq!(video_arguments("https://youtu.be/abc es extra"), Err(USAGE.to_owned()));
+        assert_eq!(video_arguments("\"C:\\rec\\a b.mp4"), Err("The path's closing quote is missing.".to_owned()));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_path_is_a_local_recording() {
+        let local = |path: &str, lang: Option<&str>| Target::Local { path: PathBuf::from(path), lang: lang.map(str::to_owned) };
+        assert_eq!(video_arguments("\"C:\\rec\\team call.mp4\""), Ok(local("C:\\rec\\team call.mp4", None)));
+        assert_eq!(video_arguments("\"C:\\rec\\team call.mp4\" pt-BR"), Ok(local("C:\\rec\\team call.mp4", Some("pt-BR"))));
+        assert_eq!(video_arguments("C:\\rec\\a.mp4"), Ok(local("C:\\rec\\a.mp4", None)));
+        assert_eq!(video_arguments("C:\\rec\\a.mp4 es"), Ok(local("C:\\rec\\a.mp4", Some("es"))));
+    }
+
+    #[test]
+    fn a_recording_type_comes_from_its_extension() {
+        for (name, kind) in [
+            ("a.mp4", "video/mp4"),
+            ("a.mkv", "video/x-matroska"),
+            ("a.webm", "video/webm"),
+            ("a.mov", "video/quicktime"),
+            ("a.m4a", "audio/mp4"),
+            ("a.mp3", "audio/mpeg"),
+            ("a.wav", "audio/wav"),
+            ("A.MP4", "video/mp4"),
+        ] {
+            assert_eq!(media_type(Path::new(name)), Ok(kind), "{name}");
+        }
+        for bad in ["a", "a.txt", "mp4"] {
+            assert!(media_type(Path::new(bad)).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_recording_is_not_empty_and_not_above_the_limit() {
+        assert!(check_media_size(0).is_err());
+        assert!(check_media_size(1).is_ok());
+        assert!(check_media_size(MAX_MEDIA).is_ok());
+        assert!(check_media_size(MAX_MEDIA + 1).is_err());
+    }
+
+    #[test]
+    fn a_local_id_follows_the_path_the_size_and_the_time() {
+        let path = Path::new("C:\\rec\\a.mp4");
+        let id = local_id(path, 10, Some(5));
+        assert_eq!(id, local_id(path, 10, Some(5)));
+        assert!(id.starts_with("file-"));
+        assert_eq!(id.len(), 21);
+        assert_ne!(id, local_id(path, 11, Some(5)));
+        assert_ne!(id, local_id(path, 10, Some(6)));
+        assert_ne!(id, local_id(path, 10, None));
+    }
+
+    #[test]
+    fn one_id_is_claimed_once_until_its_claim_is_dropped() {
+        let first = Claim::take("claim-test-a").expect("a free id is claimed");
+        assert!(Claim::take("claim-test-a").is_none());
+        let other = Claim::take("claim-test-b");
+        assert!(other.is_some());
+        drop(first);
+        assert!(Claim::take("claim-test-a").is_some());
+    }
+
+    #[test]
+    fn a_claim_is_freed_when_its_thread_panics() {
+        let claim = Claim::take("claim-test-panic").expect("a free id is claimed");
+        let joined = std::thread::spawn(move || {
+            let _claim = claim;
+            panic!("on purpose");
+        })
+        .join();
+        assert!(joined.is_err());
+        assert!(Claim::take("claim-test-panic").is_some());
     }
 }

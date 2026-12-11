@@ -169,7 +169,7 @@ pub(crate) fn check_seed(text: &str) -> Result<String, String> {
 }
 
 /// The language a seed is expected in when its bytes are not UTF-8 and a code page has to be chosen: the owner's.
-const SEED_LANGUAGE: intake::Language = intake::Language::Spanish;
+pub(crate) const SEED_LANGUAGE: intake::Language = intake::Language::Spanish;
 
 /// The seed a file holds, at most [`FILE_MAX`] bytes: UTF-8 or UTF-16, else the legacy code page that reads as the expected
 /// language, with certain mojibake repaired (`intake`). A refusal never quotes the file.
