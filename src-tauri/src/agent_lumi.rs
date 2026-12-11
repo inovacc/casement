@@ -217,11 +217,16 @@ pub(crate) fn agent_reply(webview: Webview, id: u64, text: String, pending: Stat
     if webview.label() != "lumi" {
         return Err("Only Lumi answers an agent line.".into());
     }
-    let line = pending.lines.lock().map_err(|_| "the line table is unavailable".to_owned())?.remove(&id);
-    match line.and_then(|l| l.reply) {
-        Some(name) => write_reply(&name, &text),
-        None => Ok(()),
-    }
+    let Some(line) = pending.lines.lock().map_err(|_| "the line table is unavailable".to_owned())?.remove(&id) else {
+        return Ok(());
+    };
+    let Some(name) = line.reply.clone() else { return Ok(()) };
+    // A write that fails puts the row back, so the panel's retry writes it and is not told it was saved (Codex re-check, PR 41).
+    write_reply(&name, &text).inspect_err(|_| {
+        if let Ok(mut lines) = pending.lines.lock() {
+            lines.insert(id, line);
+        }
+    })
 }
 
 #[cfg(test)]
