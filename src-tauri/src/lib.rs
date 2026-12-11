@@ -38,6 +38,7 @@ mod google_command;
 mod guard;
 #[cfg(windows)]
 mod hand_lumi;
+mod motus_bin;
 mod history;
 mod https;
 mod hunter;

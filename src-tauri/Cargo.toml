@@ -113,7 +113,6 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 
 [target.'cfg(windows)'.dependencies]
-hand = { package = "motus", git = "https://github.com/inovacc/motus.git", rev = "e643931ef6d508ea11c4c9fbb0f58251b9f3f8ba", default-features = false, features = ["capture"] }
 # The site map observer (`observer.rs`, PROPOSED, spec/26 section 29.6 item 12) calls the engine's developer protocol through WebView2's COM interfaces: the two crates Tauri's own webview layer uses, at the versions already in the lock file.
 webview2-com = "0.39"
 # The supervisor (`supervisor/os.rs`) adds `Win32_System_IO` (the port a job object tells its memory limit on), `Win32_System_JobObjects` (the job object of a runtime), `Win32_System_Threading` (process times, the no-window flag), `Win32_System_ProcessStatus` (private memory) and `Win32_Security` (the attributes parameter of `CreateJobObjectW`).
