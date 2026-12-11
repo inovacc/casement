@@ -72,6 +72,19 @@ fn folder(id: &str) -> PathBuf {
     root().join(id)
 }
 
+/// The folder of a job that starts: made when missing, and its `kb` result folder emptied. A job reaches a start only when it is not
+/// `done` (`already`), so a `kb` folder there is the partial output of an attempt that ended mid-way, never mixed with the new one
+/// (Codex review of pull request 23). Nothing outside the job's folder is touched.
+fn fresh_folder(id: &str) -> Result<PathBuf, String> {
+    let dir = folder(id);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    match std::fs::remove_dir_all(dir.join("kb")) {
+        Ok(()) => Ok(dir),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(dir),
+        Err(e) => Err(format!("the result folder of an earlier attempt could not be emptied: {e}")),
+    }
+}
+
 /// Writes `job.json`: the one record of a job, replaced whole at every step.
 fn save(dir: &Path, record: &Value) {
     let staged = dir.join("job.json.part");
@@ -160,8 +173,7 @@ fn fetch(
 
 /// The whole job for one video, on the calling thread. Every step replaces `job.json`.
 fn run(app: &AppHandle, id: &str, address: &str, lang: Option<&str>) -> Result<Value, String> {
-    let dir = folder(id);
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let dir = fresh_folder(id)?;
     let mut record = json!({"id": id, "address": address, "started": now(), "state": "running", "stage": "video"});
     save(&dir, &record);
 
@@ -399,8 +411,7 @@ fn run_local(
     content_type: &str,
     lang: Option<&str>,
 ) -> Result<Value, String> {
-    let dir = folder(id);
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let dir = fresh_folder(id)?;
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let mut record = json!({"id": id, "file": name, "started": now(), "state": "running", "stage": "estimate", "size_bytes": size});
     save(&dir, &record);
