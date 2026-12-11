@@ -35,6 +35,9 @@ struct Line {
     at: Instant,
     /// When the panel took it to run; `None` while it waits.
     taken: Option<Instant>,
+    /// Answered [`LOST_TO_A_RESTART`] because a new panel started while it ran; kept so the earlier panel's answer, if it
+    /// still comes, replaces that notice.
+    lost: bool,
 }
 
 /// The lines still owed an answer, by number.
@@ -69,6 +72,9 @@ fn status_text(lines: &BTreeMap<u64, Line>, now: Instant) -> String {
         .map(|(id, l)| {
             let reply = l.reply.as_deref().unwrap_or("(no reply file)");
             let state = match l.taken {
+                Some(t) if l.lost => {
+                    format!("taken {} s ago by a panel that restarted; told to send it again", now.saturating_duration_since(t).as_secs())
+                }
                 Some(t) => format!("running for {} s", now.saturating_duration_since(t).as_secs()),
                 None => format!("waiting for the panel for {} s", now.saturating_duration_since(l.at).as_secs()),
             };
@@ -144,7 +150,7 @@ pub(crate) fn deliver(app: &AppHandle, line: &str, reply: Option<&str>) -> Resul
         };
     }
     let id = pending.next.fetch_add(1, Ordering::SeqCst) + 1;
-    lines.insert(id, Line { text: line.to_owned(), reply: reply.map(str::to_owned), at: Instant::now(), taken: None });
+    lines.insert(id, Line { text: line.to_owned(), reply: reply.map(str::to_owned), at: Instant::now(), taken: None, lost: false });
     let mut dropped = Vec::new();
     while lines.len() > KEPT_MAX {
         if let Some((_, old)) = lines.pop_first() {
@@ -156,7 +162,12 @@ pub(crate) fn deliver(app: &AppHandle, line: &str, reply: Option<&str>) -> Resul
     for name in dropped {
         let _ = write_reply(&name, &format!("dropped: more than {KEPT_MAX} agent lines were owed an answer; send it again."));
     }
-    app.emit_to("lumi", "agent-line", json!({ "id": id })).map_err(|e| e.to_string())
+    // A failed event is not a failed line: the line stays in the table and the panel reads it when it starts listening
+    // (`agent_waiting`), so the caller is not told it failed when it will still run (Codex review, PR 41).
+    if let Err(e) = app.emit_to("lumi", "agent-line", json!({ "id": id })) {
+        eprintln!("casement --lumi: line {id} kept for the panel; its event failed: {e}");
+    }
+    Ok(())
 }
 
 /// What a line taken by a panel that is gone is answered: run it again by sending it again, never twice by itself.
@@ -177,17 +188,20 @@ pub(crate) fn agent_take(webview: Webview, id: u64, pending: State<'_, Pending>)
 }
 
 /// The numbers of the lines handed in and not yet taken, oldest first: read by a panel when it starts listening. A panel that
-/// starts listening is a new one, so a line an earlier panel took and never answered is answered [`LOST_TO_A_RESTART`] and
-/// removed (Codex review, PR 41): it is not run a second time by itself, and its caller does not wait with no end. When the
-/// earlier panel was only remounted and still finishes the line, its `agent_reply` finds nothing and writes nothing.
+/// starts listening is a new one, so a line an earlier panel took and has not answered is answered [`LOST_TO_A_RESTART`]
+/// (Codex review, PR 41): it is not run a second time by itself, and its caller does not wait with no end. The line is kept,
+/// marked lost, so when the earlier panel was only remounted and still finishes it, that answer replaces the notice.
 #[tauri::command]
 pub(crate) fn agent_waiting(webview: Webview, pending: State<'_, Pending>) -> Result<Vec<u64>, String> {
     if webview.label() != "lumi" {
         return Err("Only Lumi reads the agent lines.".into());
     }
     let mut lines = pending.lines.lock().map_err(|_| "the line table is unavailable".to_owned())?;
-    let lost: Vec<u64> = lines.iter().filter(|(_, l)| l.taken.is_some()).map(|(id, _)| *id).collect();
-    let lost_names: Vec<String> = lost.iter().filter_map(|id| lines.remove(id)).filter_map(|l| l.reply).collect();
+    let mut lost_names = Vec::new();
+    for line in lines.values_mut().filter(|l| l.taken.is_some() && !l.lost) {
+        line.lost = true;
+        lost_names.extend(line.reply.clone());
+    }
     let waiting = lines.iter().filter(|(_, l)| l.taken.is_none()).map(|(id, _)| *id).collect();
     drop(lines);
     for name in lost_names {
@@ -237,8 +251,8 @@ mod tests {
         let at = now.checked_sub(std::time::Duration::from_secs(30)).unwrap_or(now);
         let mut lines = BTreeMap::new();
         assert_eq!(status_text(&lines, now), "No agent line is waiting or running.");
-        lines.insert(1, Line { text: "hola".into(), reply: Some("ping1".into()), at, taken: None });
-        lines.insert(2, Line { text: "/kb list".into(), reply: None, at, taken: Some(at) });
+        lines.insert(1, Line { text: "hola".into(), reply: Some("ping1".into()), at, taken: None, lost: false });
+        lines.insert(2, Line { text: "/kb list".into(), reply: None, at, taken: Some(at), lost: false });
         let text = status_text(&lines, now);
         assert!(text.starts_with("2 agent line(s) owed an answer:"), "{text}");
         assert!(text.contains("1 ping1: waiting for the panel for 30 s; hola"), "{text}");
