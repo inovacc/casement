@@ -960,6 +960,9 @@ fn sync_jira(app: &AppHandle, days: u32) -> Result<String, String> {
     let mut issues: Vec<JiraIssue> = Vec::new();
     let (mut skipped, mut more) = (0usize, false);
     let mut token: Option<String> = None;
+    // A token Jira gave twice would read the same page again (Codex review of pull request 24): the sync stops and keeps nothing.
+    let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut ended = false;
     for _ in 0..=JIRA_CEILING.div_ceil(JIRA_PAGE) {
         let answer = crate::tabs::run_in(&page, &jira_page_line(days, token.as_deref()))?;
         if let Some(why) = answer.get("error").and_then(Value::as_str) {
@@ -970,14 +973,27 @@ fn sync_jira(app: &AppHandle, days: u32) -> Result<String, String> {
         let empty = got.issues.is_empty();
         issues.extend(got.issues);
         token = got.next;
+        if let Some(next) = &token {
+            if !seen.insert(next.clone()) {
+                return Err("Jira gave the same page token twice, so the search would read one page again; nothing was kept.".to_owned());
+            }
+        }
         if issues.len() >= JIRA_CEILING {
             more = issues.len() > JIRA_CEILING || token.is_some();
             issues.truncate(JIRA_CEILING);
+            ended = true;
             break;
         }
         if token.is_none() || empty {
+            // An empty page that still names a next one ends the read cut, not complete.
+            more = token.is_some();
+            ended = true;
             break;
         }
+    }
+    // The page bound reached with a token still given: the read is cut, and the answer says so.
+    if !ended {
+        more = true;
     }
     let now = Utc::now().timestamp();
     let items: Vec<NewItem> = issues.iter().map(|i| issue_item(&site, i, now)).collect();
