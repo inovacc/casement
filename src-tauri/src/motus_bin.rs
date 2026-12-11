@@ -41,15 +41,28 @@ pub(crate) fn digest_of(sums: &str) -> Option<String> {
     (word.len() == 64 && word.bytes().all(|b| b.is_ascii_hexdigit())).then_some(word)
 }
 
-/// The newest `<version>/motus.exe` already in `root`, used when GitHub cannot be reached.
+/// The `.sha256` kept beside a downloaded `motus.exe`, so a kept file is checked again before it runs.
+const SUMS: &str = "motus.exe.sha256";
+
+/// Whether the file at `exe` hashes to `want`.
+fn matches(exe: &Path, want: &str) -> bool {
+    std::fs::read(exe).map(|bytes| format!("{:x}", Sha256::digest(&bytes)) == want).unwrap_or(false)
+}
+
+/// Whether `dir` holds a `motus.exe` that matches the `.sha256` kept beside it.
+fn intact(dir: &Path) -> bool {
+    let want = std::fs::read_to_string(dir.join(SUMS)).ok().and_then(|s| digest_of(&s));
+    want.is_some_and(|want| matches(&dir.join(EXE), &want))
+}
+
+/// The newest `<version>/motus.exe` already in `root` that still matches its kept `.sha256`, used when GitHub cannot be
+/// reached. Versions compare as text: enough to prefer one of several kept copies, not an order of releases.
 fn kept(root: &Path) -> Option<Motus> {
     let mut found: Vec<Motus> = std::fs::read_dir(root)
         .ok()?
         .flatten()
-        .filter_map(|e| {
-            let exe = e.path().join(EXE);
-            exe.is_file().then(|| Motus { exe, version: e.file_name().to_string_lossy().into_owned() })
-        })
+        .filter(|e| intact(&e.path()))
+        .map(|e| Motus { exe: e.path().join(EXE), version: e.file_name().to_string_lossy().into_owned() })
         .collect();
     found.sort_by(|a, b| a.version.cmp(&b.version));
     found.pop()
@@ -67,9 +80,6 @@ pub(crate) fn ensure(root: &Path) -> Result<Motus, String> {
     let tag = tag.ok_or("Motus's latest release has no usable tag")?.to_owned();
     let dir = root.join(&tag);
     let exe = dir.join(EXE);
-    if exe.is_file() {
-        return Ok(Motus { exe, version: tag });
-    }
     let asset = |name: &str| {
         release["assets"]
             .as_array()
@@ -78,8 +88,12 @@ pub(crate) fn ensure(root: &Path) -> Result<Motus, String> {
             .map(str::to_owned)
             .ok_or_else(|| format!("Motus {tag} publishes no {name}"))
     };
-    let sums = get(&agent, &asset("motus.exe.sha256")?, 4096)?;
-    let want = digest_of(&String::from_utf8_lossy(&sums)).ok_or_else(|| format!("Motus {tag}'s motus.exe.sha256 names no digest"))?;
+    let sums = get(&agent, &asset(SUMS)?, 4096)?;
+    let want = digest_of(&String::from_utf8_lossy(&sums)).ok_or_else(|| format!("Motus {tag}'s {SUMS} names no digest"))?;
+    // A copy already kept runs only when it still matches the release's digest; otherwise it is downloaded again.
+    if matches(&exe, &want) {
+        return Ok(Motus { exe, version: tag });
+    }
     let bytes = get(&agent, &asset(EXE)?, MAX_EXE)?;
     let got = format!("{:x}", Sha256::digest(&bytes));
     if got != want {
@@ -89,6 +103,7 @@ pub(crate) fn ensure(root: &Path) -> Result<Motus, String> {
     let part = dir.join("motus.exe.part");
     std::fs::write(&part, &bytes).map_err(|e| format!("{}: {e}", part.display()))?;
     std::fs::rename(&part, &exe).map_err(|e| format!("{}: {e}", exe.display()))?;
+    std::fs::write(dir.join(SUMS), format!("{want} *{EXE}\n")).map_err(|e| format!("{}: {e}", dir.join(SUMS).display()))?;
     Ok(Motus { exe, version: tag })
 }
 
@@ -109,15 +124,21 @@ impl Motus {
         if self.listening() {
             return Ok(());
         }
-        self.command().arg("run").spawn().map_err(|e| format!("Motus {} could not start: {e}", self.version))?;
+        let mut child = self.command().arg("run").spawn().map_err(|e| format!("Motus {} could not start: {e}", self.version))?;
         let start = Instant::now();
         while start.elapsed() < START_WAIT {
             std::thread::sleep(Duration::from_millis(500));
             if self.listening() {
                 return Ok(());
             }
+            if let Ok(Some(status)) = child.try_wait() {
+                return Err(format!("Motus {} ended before it answered ({status})", self.version));
+            }
         }
-        Err(format!("Motus {} started but did not answer within {} seconds", self.version, START_WAIT.as_secs()))
+        // The server this call started is not left behind: a later `/debug on` would start another one.
+        let _ = child.kill();
+        let _ = child.wait();
+        Err(format!("Motus {} did not answer within {} seconds and was stopped", self.version, START_WAIT.as_secs()))
     }
 
     /// One Motus tool, as `motus tool <name> <arguments>`: its JSON report.
@@ -127,9 +148,12 @@ impl Motus {
     }
 }
 
+/// A tool's report: an error when Motus exited unsuccessfully or its report says `is_error`.
 fn report(name: &str, output: &Output) -> Result<Value, String> {
-    match serde_json::from_slice::<Value>(&output.stdout) {
-        Ok(v) => Ok(v),
+    let parsed = serde_json::from_slice::<Value>(&output.stdout);
+    match parsed {
+        Ok(v) if output.status.success() && v["is_error"] != Value::Bool(true) => Ok(v),
+        Ok(v) => Err(format!("Motus's {name} failed ({}): {}", output.status, v["report"])),
         Err(_) => {
             let said = String::from_utf8_lossy(&output.stderr);
             Err(format!("Motus's {name} gave no report ({}): {}", output.status, said.trim().chars().take(400).collect::<String>()))
@@ -196,16 +220,40 @@ mod tests {
     }
 
     #[test]
-    fn kept_picks_the_newest_version_folder_with_an_exe() {
+    fn kept_picks_the_newest_intact_copy_and_skips_a_changed_one() {
         let root = std::env::temp_dir().join(format!("casement-motus-kept-{}", std::process::id()));
-        for (v, with_exe) in [("v0.2.0", true), ("v0.2.1", true), ("v0.3.0", false)] {
+        let digest = format!("{:x}", Sha256::digest(b"x"));
+        // v0.2.0 intact, v0.2.1 intact, v0.2.2 changed after it was kept, v0.3.0 has no exe.
+        for (v, exe, sums) in
+            [("v0.2.0", Some(&b"x"[..]), true), ("v0.2.1", Some(b"x"), true), ("v0.2.2", Some(b"y"), true), ("v0.3.0", None, true)]
+        {
             std::fs::create_dir_all(root.join(v)).unwrap();
-            if with_exe {
-                std::fs::write(root.join(v).join(EXE), b"x").unwrap();
+            if let Some(bytes) = exe {
+                std::fs::write(root.join(v).join(EXE), bytes).unwrap();
+            }
+            if sums {
+                std::fs::write(root.join(v).join(SUMS), format!("{digest} *{EXE}\n")).unwrap();
             }
         }
         assert_eq!(kept(&root).map(|m| m.version).as_deref(), Some("v0.2.1"));
+        std::fs::remove_file(root.join("v0.2.1").join(SUMS)).unwrap();
+        assert_eq!(kept(&root).map(|m| m.version).as_deref(), Some("v0.2.0"), "a copy without its .sha256 is not run");
         std::fs::remove_dir_all(&root).unwrap();
         assert!(kept(&root).is_none());
+    }
+
+    #[cfg(windows)]
+    fn output(code: u32, stdout: &str) -> Output {
+        use std::os::windows::process::ExitStatusExt;
+        Output { status: std::process::ExitStatus::from_raw(code), stdout: stdout.as_bytes().to_vec(), stderr: Vec::new() }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn report_is_an_error_on_a_failed_exit_or_is_error() {
+        assert!(report("wait", &output(0, r#"{"is_error": false, "report": {"code": "ok"}}"#)).is_ok());
+        assert!(report("wait", &output(1, r#"{"is_error": false, "report": {}}"#)).is_err());
+        assert!(report("wait", &output(0, r#"{"is_error": true, "report": {"code": "refused"}}"#)).is_err());
+        assert!(report("wait", &output(0, "not json")).is_err());
     }
 }
