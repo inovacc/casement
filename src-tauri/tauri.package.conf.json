@@ -1,6 +1,12 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "bundle": {
-    "externalBin": ["binaries/casement-worker"]
+    "externalBin": ["binaries/casement-worker"],
+    "resources": {
+      "ffmpeg/avutil-61.dll": "avutil-61.dll",
+      "ffmpeg/avcodec-63.dll": "avcodec-63.dll",
+      "ffmpeg/avformat-63.dll": "avformat-63.dll",
+      "ffmpeg/swresample-7.dll": "swresample-7.dll"
+    }
   }
 }

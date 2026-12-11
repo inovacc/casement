@@ -38,12 +38,13 @@ Casement brings together three earlier applications (job search, Instagram, brow
 
 Casement is licensed under BSD 3-Clause; see [LICENSE](LICENSE).
 
-## Releasing
+## Install
 
-Needs `TAURI_SIGNING_PRIVATE_KEY` (the updater signing key) in the environment; `task package` refuses to run without it. Warden puts it there without showing it: `warden run --env TAURI_SIGNING_PRIVATE_KEY=Casement/Release/updater-signing-key -- task package`. Each step is a Task command, in this order:
+Download the latest version from the [releases page](https://github.com/inovacc/casement/releases/latest):
 
-1. `task package` builds the signed installer `Casement_<version>_x64-setup.exe` and its `.sig` under `${CARGO_TARGET_DIR}/release/bundle/nsis/`.
-2. `task package:portable VERSION=<version>` zips the release build as `Casement_<version>_windows_x64-portable.zip`.
-3. `task package:manifest VERSION=<version>` writes `latest.json` beside the installer (the application's `casement release-manifest` mode composes it).
-4. `task package:checksums VERSION=<version>` writes the `.sha256` beside the installer and the portable zip.
-5. `task release:publish VERSION=<version> NOTES_FILE=<notes.md>` creates the release `v<version>` of `inovacc/casement` with the installer, its `.sig`, the portable zip, the `.sha256` files and `latest.json`. Installed copies read `https://github.com/inovacc/casement/releases/latest/download/latest.json`.
+- `Casement_<version>_x64-setup.exe` installs Casement for the current user.
+- `Casement_<version>_windows_x64-portable.zip` runs without installing: unpack it and start `casement.exe`.
+
+Each file has a `.sha256` beside it to check the download. An installed Casement looks for a newer version by itself.
+
+How a release is made is in [docs/RELEASING.md](docs/RELEASING.md).
