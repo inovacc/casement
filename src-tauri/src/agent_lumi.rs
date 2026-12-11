@@ -134,8 +134,10 @@ pub(crate) fn deliver(app: &AppHandle, line: &str, reply: Option<&str>) -> Resul
         let _ = std::fs::remove_file(folder().join(format!("{name}.txt")));
     }
     let mut lines = pending.lines.lock().map_err(|_| "the line table is unavailable".to_owned())?;
+    // Answered here, not by the panel, on purpose: it must answer while a turn holds the panel. It only reads this table.
     if line.trim().eq_ignore_ascii_case(STATUS_LINE) {
         let text = status_text(&lines, Instant::now());
+        drop(lines);
         return match reply {
             Some(name) => write_reply(name, &text),
             None => Ok(()),
@@ -143,12 +145,22 @@ pub(crate) fn deliver(app: &AppHandle, line: &str, reply: Option<&str>) -> Resul
     }
     let id = pending.next.fetch_add(1, Ordering::SeqCst) + 1;
     lines.insert(id, Line { text: line.to_owned(), reply: reply.map(str::to_owned), at: Instant::now(), taken: None });
+    let mut dropped = Vec::new();
     while lines.len() > KEPT_MAX {
-        lines.pop_first();
+        if let Some((_, old)) = lines.pop_first() {
+            dropped.extend(old.reply);
+        }
     }
     drop(lines);
+    // A line dropped to keep the table bounded is told so, so its caller does not wait with no end (Codex review, PR 41).
+    for name in dropped {
+        let _ = write_reply(&name, &format!("dropped: more than {KEPT_MAX} agent lines were owed an answer; send it again."));
+    }
     app.emit_to("lumi", "agent-line", json!({ "id": id })).map_err(|e| e.to_string())
 }
+
+/// What a line taken by a panel that is gone is answered: run it again by sending it again, never twice by itself.
+const LOST_TO_A_RESTART: &str = "the Lumi panel restarted while this line was running; it may or may not have finished. Send it again.";
 
 /// The panel takes line `id` to run it: its text, once. `None` when it was taken already or is no longer owed, so a line
 /// reaching two listeners (the event and the start-up read) runs once.
@@ -164,29 +176,38 @@ pub(crate) fn agent_take(webview: Webview, id: u64, pending: State<'_, Pending>)
     }))
 }
 
-/// The numbers of the lines handed in and not yet taken, oldest first: read by the panel when it starts listening.
+/// The numbers of the lines handed in and not yet taken, oldest first: read by a panel when it starts listening. A panel that
+/// starts listening is a new one, so a line an earlier panel took and never answered is answered [`LOST_TO_A_RESTART`] and
+/// removed (Codex review, PR 41): it is not run a second time by itself, and its caller does not wait with no end. When the
+/// earlier panel was only remounted and still finishes the line, its `agent_reply` finds nothing and writes nothing.
 #[tauri::command]
 pub(crate) fn agent_waiting(webview: Webview, pending: State<'_, Pending>) -> Result<Vec<u64>, String> {
     if webview.label() != "lumi" {
         return Err("Only Lumi reads the agent lines.".into());
     }
-    let lines = pending.lines.lock().map_err(|_| "the line table is unavailable".to_owned())?;
-    Ok(lines.iter().filter(|(_, l)| l.taken.is_none()).map(|(id, _)| *id).collect())
+    let mut lines = pending.lines.lock().map_err(|_| "the line table is unavailable".to_owned())?;
+    let lost: Vec<u64> = lines.iter().filter(|(_, l)| l.taken.is_some()).map(|(id, _)| *id).collect();
+    let lost_names: Vec<String> = lost.iter().filter_map(|id| lines.remove(id)).filter_map(|l| l.reply).collect();
+    let waiting = lines.iter().filter(|(_, l)| l.taken.is_none()).map(|(id, _)| *id).collect();
+    drop(lines);
+    for name in lost_names {
+        let _ = write_reply(&name, LOST_TO_A_RESTART);
+    }
+    Ok(waiting)
 }
 
 /// The panel's answer to line `id`: written whole to the reply file, through a temporary file so a reader never sees half of it.
+/// The row is taken out first, so a second answer to the same line writes nothing, and the file is written with no lock held.
 #[tauri::command]
 pub(crate) fn agent_reply(webview: Webview, id: u64, text: String, pending: State<'_, Pending>) -> Result<(), String> {
     if webview.label() != "lumi" {
         return Err("Only Lumi answers an agent line.".into());
     }
-    let mut lines = pending.lines.lock().map_err(|_| "the line table is unavailable".to_owned())?;
-    let Some(line) = lines.get(&id) else { return Ok(()) };
-    if let Some(name) = line.reply.clone() {
-        write_reply(&name, &text)?;
+    let line = pending.lines.lock().map_err(|_| "the line table is unavailable".to_owned())?.remove(&id);
+    match line.and_then(|l| l.reply) {
+        Some(name) => write_reply(&name, &text),
+        None => Ok(()),
     }
-    lines.remove(&id);
-    Ok(())
 }
 
 #[cfg(test)]
