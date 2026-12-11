@@ -13,6 +13,8 @@ const DOCUMENT = ["txt", "md", "docx", "vtt", "srt"];
 
 /** The `/kb` arguments for one dropped path, or `null` for a kind neither command keeps. */
 export function kbArgs(path: string): { command: "kb_run" | "kb_knowledge"; args: string } | null {
+  // The commands read a quoted path up to the next double quote; Windows names cannot hold one, so such a path is not sent.
+  if (path.includes('"')) return null;
   const name = path.split(/[\\/]/).pop() ?? path;
   const dot = name.lastIndexOf(".");
   const ext = dot > 0 ? name.slice(dot + 1).toLowerCase() : "";

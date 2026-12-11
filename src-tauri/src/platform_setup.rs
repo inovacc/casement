@@ -117,6 +117,8 @@ pub(crate) fn configure(app: Option<&AppHandle>, raw: &str) -> SetupResult {
         return SetupResult::StoreFailed;
     }
     *ROUTES.lock().unwrap_or_else(|e| e.into_inner()) = Some(routes);
+    // A new key starts with no refused route: what the platform refused was refused for the old one (Codex review, PR 32).
+    REFUSED.lock().unwrap_or_else(|e| e.into_inner()).clear();
     SetupResult::Stored
 }
 
