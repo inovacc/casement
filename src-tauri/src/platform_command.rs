@@ -14,9 +14,67 @@ pub fn platform_run(app: AppHandle, args: String) -> String {
     platform_run_inner(app, args).unwrap_or_else(|message| message)
 }
 
+/// `/platform discover`: the binding's `discover` reads (`GET /v1/capabilities`, then `GET /v1/models`; no model is run, nothing is
+/// charged) with the stored key, told as each one's HTTP status, the names of its answer's top-level fields, and whether the library
+/// reads it as a `discover` answer with its route names; never a value of the key (spec/20 §9.1: the mapping of these answers onto
+/// section 5's `operations` and `routes` had never been observed, 2026-12-11).
+fn discover_shape(app: &AppHandle) -> Result<String, String> {
+    let config = platform_config::path(app).map(|f| platform_config::read(&f)).unwrap_or_default();
+    let base = config.base_address.filter(|s| !s.is_empty()).unwrap_or_else(|| InovaCc.default_base().to_owned());
+    let mut lines = Vec::new();
+    for path in ["/v1/capabilities", "/v1/models"] {
+        let mut wire = Wire::new(&base, path);
+        wire.method = Method::Get;
+        wire.headers.push(("accept".into(), "application/json".into()));
+        let (name, prefix) = InovaCc.credential_header();
+        wire.credential_header = Some((name.to_owned(), prefix.to_owned()));
+        let result = Mutex::new(None::<Result<(u16, Vec<u8>), String>>);
+        PlatformCredential::new().lend(&mut |handle: CredentialHandle<'_>| {
+            let req = PostRequest {
+                wire: &wire,
+                credential: handle,
+                operation_id: "platform-discover-shape",
+                body: b"",
+                timeout: Duration::from_secs(15),
+                row: None,
+            };
+            let outcome = crate::https::HttpsPost.post(&req).map(|r| (r.status, r.body)).map_err(|_| "unreachable".to_owned());
+            *result.lock().expect("discover result") = Some(outcome);
+        });
+        let line = match result.into_inner().ok().flatten() {
+            None => "no platform key is stored".to_owned(),
+            Some(Err(e)) => e,
+            Some(Ok((status, body))) => {
+                let json: serde_json::Value = serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null);
+                let keys = json
+                    .as_object()
+                    .map(|o| o.keys().cloned().collect::<Vec<_>>().join(", "))
+                    .unwrap_or_else(|| "(not a JSON object)".into());
+                let first = json
+                    .get("data")
+                    .and_then(|d| d.as_array())
+                    .and_then(|a| a.first())
+                    .and_then(|r| r.as_object())
+                    .map(|o| o.keys().cloned().collect::<Vec<_>>().join(", "))
+                    .unwrap_or_default();
+                let parsed = lumi::platform::DiscoverAnswer::parse(&json)
+                    .map(|a| format!("yes, routes [{}]", a.routes.join(", ")))
+                    .unwrap_or_else(|| "no".into());
+                let ids = crate::platform_setup::routes_of(&body).map(|r| format!("; data ids [{}]", r.join(", "))).unwrap_or_default();
+                format!("HTTP {status}; fields: {keys}; first data row fields: {first}; read as discover: {parsed}{ids}")
+            }
+        };
+        lines.push(format!("{path}: {line}"));
+    }
+    Ok(lines.join("\n"))
+}
+
 fn platform_run_inner(app: AppHandle, args: String) -> Result<String, String> {
+    if args.trim().eq_ignore_ascii_case("discover") {
+        return discover_shape(&app);
+    }
     if !args.trim().is_empty() {
-        return Ok("Uso: /platform".into());
+        return Ok("Uso: /platform [discover]".into());
     }
     let file = platform_config::path(&app).map_err(|_| "No pude leer la configuración de la plataforma. Abre la configuración de Lumi y revisa la dirección del servicio; si el problema continúa, pide ayuda al administrador.".to_owned())?;
     let config = platform_config::read(&file);
