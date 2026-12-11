@@ -218,8 +218,8 @@ fn process(app: &AppHandle, dir: &Path, record: &mut Value, media: &Upload, lang
     let upload = platformknowledge::fresh_operation_id("casement-kb-up").map_err(|e| e.to_string())?;
     let plan = calls.start_upload(&upload, size, media.content_type).map_err(|e| e.to_string())?;
     let part = usize::try_from(plan.part_size).map_err(|_| "the part size does not fit")?;
-    if part == 0 {
-        return Err("the platform named a part size of zero".to_owned());
+    if part == 0 || part > MAX_PART {
+        return Err(format!("the platform named a part size of {part} bytes; 1 to {MAX_PART} are taken"));
     }
     let mut source = std::fs::File::open(file).map_err(|e| e.to_string())?;
     let mut buffer = vec![0u8; part];
@@ -439,8 +439,9 @@ fn start(app: &AppHandle, target: Target) -> Result<String, String> {
             if let Some(said) = already(&id) {
                 return Ok(said);
             }
+            let Some(claim) = Claim::take(&id) else { return Ok(being_made(&id)) };
             let thread_id = id.clone();
-            spawn_job(app, &id, true, move |app| run(app, &thread_id, &address, lang.as_deref()))?;
+            spawn_job(app, claim, true, move |app| run(app, &thread_id, &address, lang.as_deref()))?;
             Ok(format!("Making the knowledge base of {id} on the platform. `/kb status {id}` says where it is."))
         }
         Target::Local { path, lang } => {
@@ -449,29 +450,62 @@ fn start(app: &AppHandle, target: Target) -> Result<String, String> {
             if let Some(said) = already(&id) {
                 return Ok(said);
             }
+            let Some(claim) = Claim::take(&id) else { return Ok(being_made(&id)) };
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let thread_id = id.clone();
-            spawn_job(app, &id, false, move |app| run_local(app, &thread_id, &path, size, modified, content_type, lang.as_deref()))?;
+            spawn_job(app, claim, false, move |app| run_local(app, &thread_id, &path, size, modified, content_type, lang.as_deref()))?;
             Ok(format!("Sending {name} to the platform's knowledge job. `/kb status {id}` says where it is."))
         }
     }
 }
 
-/// Runs `work` on a thread named `video-kb` and writes the job's end into its `job.json` (`done`, or `failed` with the error).
-/// `remove_video` removes the `video.mp4` this module made in the job's folder; it is false for a person's recording, which no
-/// code of the thread removes.
+/// The largest upload part taken from the platform's plan: the buffer of one part is held in memory.
+const MAX_PART: usize = 256 * 1024 * 1024;
+
+/// The ids of the jobs this process is running. `already` reads `job.json`, which a second request can read before the first
+/// thread writes it (Codex review of pull request 23); the claim is taken under this lock, so one id runs once.
+static RUNNING: std::sync::Mutex<std::collections::BTreeSet<String>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// A job id held in [`RUNNING`] while its thread lives; dropping it, on success, failure or panic, frees the id.
+struct Claim(String);
+
+impl Claim {
+    /// The claim of `id`, or `None` when this process already runs it.
+    fn take(id: &str) -> Option<Self> {
+        let mut running = RUNNING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        running.insert(id.to_owned()).then(|| Self(id.to_owned()))
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        RUNNING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&self.0);
+    }
+}
+
+/// The answer to a second request for a job this process is running.
+fn being_made(id: &str) -> String {
+    format!("The knowledge base of {id} is already being made.")
+}
+
+/// Runs `work` on a thread named `video-kb` and writes the job's end into its `job.json` (`done`, or `failed` with the error; a
+/// panic of `work` is a failure too, so the record never stays `running`). `remove_video` removes the `video.mp4` this module made
+/// in the job's folder; it is false for a person's recording, which no code of the thread removes. `claim` is held until the end.
 fn spawn_job(
     app: &AppHandle,
-    id: &str,
+    claim: Claim,
     remove_video: bool,
     work: impl FnOnce(&AppHandle) -> Result<Value, String> + Send + 'static,
 ) -> Result<(), String> {
-    let (app, thread_id) = (app.clone(), id.to_owned());
+    let (app, thread_id) = (app.clone(), claim.0.clone());
     std::thread::Builder::new()
         .name("video-kb".into())
         .spawn(move || {
+            let _claim = claim;
             let dir = folder(&thread_id);
-            let outcome = work(&app).map_err(|e| without_addresses(&e));
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&app)))
+                .unwrap_or_else(|_| Err("the job's thread stopped on an internal error".to_owned()))
+                .map_err(|e| without_addresses(&e));
             if remove_video {
                 let _ = std::fs::remove_file(dir.join("video.mp4"));
             }
@@ -690,5 +724,27 @@ mod tests {
         assert_ne!(id, local_id(path, 11, Some(5)));
         assert_ne!(id, local_id(path, 10, Some(6)));
         assert_ne!(id, local_id(path, 10, None));
+    }
+
+    #[test]
+    fn one_id_is_claimed_once_until_its_claim_is_dropped() {
+        let first = Claim::take("claim-test-a").expect("a free id is claimed");
+        assert!(Claim::take("claim-test-a").is_none());
+        let other = Claim::take("claim-test-b");
+        assert!(other.is_some());
+        drop(first);
+        assert!(Claim::take("claim-test-a").is_some());
+    }
+
+    #[test]
+    fn a_claim_is_freed_when_its_thread_panics() {
+        let claim = Claim::take("claim-test-panic").expect("a free id is claimed");
+        let joined = std::thread::spawn(move || {
+            let _claim = claim;
+            panic!("on purpose");
+        })
+        .join();
+        assert!(joined.is_err());
+        assert!(Claim::take("claim-test-panic").is_some());
     }
 }

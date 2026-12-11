@@ -857,9 +857,9 @@ mod tests {
         assert_eq!(title_of(Path::new(&format!("{}.vtt", "a".repeat(400))), "", 300).chars().count(), 300);
         assert_eq!(title_of(Path::new("x.md"), &format!("# {}", "b".repeat(400)), 300).chars().count(), 300);
         assert_eq!(title_of(Path::new(".txt"), "", 300), ".txt".chars().take(300).collect::<String>());
-        let meet = "Alinhamento - Validação do fluxo AS IS - 2026_09_17 16_16 GMT-03_00 - Recording";
-        assert_eq!(title_of(Path::new(&format!("{meet}.mp4")), "# Knowledge Base", 300), "Alinhamento Validação do fluxo AS IS");
-        assert_eq!(meet_name(meet), "Alinhamento - Validação do fluxo AS IS");
+        let meet = "Weekly sync - Validação do fluxo - 2026_09_17 16_16 GMT-03_00 - Recording";
+        assert_eq!(title_of(Path::new(&format!("{meet}.mp4")), "# Knowledge Base", 300), "Weekly sync Validação do fluxo");
+        assert_eq!(meet_name(meet), "Weekly sync - Validação do fluxo");
         assert_eq!(meet_name("Daily - 2026_09_01 10_58 GMT-03_00 - Anotações do Gemini"), "Daily");
         for whole in
             ["", " - 2026_09_17 16_16 GMT-03_00 - Recording", "Daily - 2026_09_01 10_58", "Daily - 2026-09-01 10_58 GMT-03_00", "a - b"]
@@ -876,7 +876,7 @@ mod tests {
         assert_eq!(date_of("reunion 10-12-2026 final"), ymd(2026, 12, 10));
         assert_eq!(date_of("2026-02-29"), None);
         assert_eq!(date_of("2024-02-29"), ymd(2024, 2, 29));
-        assert_eq!(date_of("Alinhamento - 2026_09_17 16_16 GMT-03_00 - Recording"), ymd(2026, 9, 17));
+        assert_eq!(date_of("Weekly sync - 2026_09_17 16_16 GMT-03_00 - Recording"), ymd(2026, 9, 17));
         assert_eq!(date_of("2026_09-17"), None);
         assert_eq!(date_of("2026_02_30"), None);
         for none in
