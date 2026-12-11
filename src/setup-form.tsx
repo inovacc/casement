@@ -49,6 +49,9 @@ export function PlatformSetup() {
     return () => window.removeEventListener(OPEN, on);
   }, []);
   useEffect(() => { if (open) box.current?.focus(); }, [open]);
+  // A message must not push the buttons out of sight (seen on 2026-12-11 on another machine): the whole card is brought into view.
+  const card = useRef<HTMLFormElement>(null);
+  useEffect(() => { card.current?.scrollIntoView({ block: "end" }); }, [info, open]);
 
   const list = document.querySelector(".lumi-messages");
   const place = (node: ReactElement) => (list ? createPortal(node, list) : node);
@@ -85,7 +88,7 @@ export function PlatformSetup() {
   };
 
   return place(
-    <form className="lumi-msg lumi-msg--lumi vault-login" autoComplete="off" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+    <form ref={card} className="lumi-msg lumi-msg--lumi vault-login" autoComplete="off" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
       <span className="lumi-local__mark">From the app, not from the AI</span>
       <div className="vault-login__title">{missing.length > 0 ? "Lumi needs a platform key" : "Platform key"}</div>
       {missing.length > 0 && <ul className="vault-login__note">{missing.map((m) => <li key={m}>{m}</li>)}</ul>}
@@ -98,11 +101,11 @@ export function PlatformSetup() {
         platform accepts it, and it is never sent to Lumi, the chat or a log.
       </div>
       <label>Platform key <input ref={box} className="lumi-textarea" type="password" autoComplete="off" autoCapitalize="none" spellCheck={false} disabled={busy} /></label>
-      {info && <div className="vault-login__info" role="status">{info}</div>}
       <div className="vault-login__buttons">
         <button type="button" className="lumi-btn" onClick={() => { if (box.current) box.current.value = ""; setOpen(false); }} disabled={busy}>Close</button>
         <button type="submit" className="lumi-btn lumi-btn--accent" disabled={busy}>{busy ? "Checking…" : "Check and save"}</button>
       </div>
+      {info && <div className="vault-login__info" role="status">{info}</div>}
     </form>,
   );
 }

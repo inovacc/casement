@@ -22,6 +22,7 @@ import { openVaultBank, openVaultLogin, VaultLogin, type Bank } from "./vault-lo
 import { ActionPicker, pickSources, type Offer } from "./action-picker";
 import { agentLines } from "./agent";
 import { jobNotes } from "./jobs";
+import { dropNotes } from "./drop";
 import { DIAGNOSE_ACT_USAGE, parseAct, splitCommand } from "./diagnose";
 import { parseSchedule, SCHEDULE_USAGE } from "./schedule";
 import { appNames, completeApp, pickTarget, type AppRow } from "./sites";
@@ -109,6 +110,8 @@ const host: PanelHost = {
     const offAgent = agentLines(host, listener);
     // What the application ran by itself (`src/jobs.ts`, `src-tauri/src/app_state.rs`): each job that ends, and the ones that ended while the panel was away.
     const offJobs = jobNotes(listener);
+    // A file dropped on the panel (`src/drop.ts`): a recording starts `/kb video`, minutes or a transcript `/kb add file`.
+    const offDrop = dropNotes(listener);
     // The vault at a sign-in page (`src-tauri/src/vault/fill.rs`): it filled the form, or the page has no login saved and one can be. A host and an entry name, never a value.
     // A bank's page loaded and the vault holds nothing for that bank: the form is offered by itself.
     const offBank = subscribe<Bank>("vault-bank-offer", (bank) => openVaultBank(bank));
@@ -118,6 +121,7 @@ const host: PanelHost = {
     return () => {
       offAgent();
       offJobs();
+      offDrop();
       offBank();
       offVault();
       offRuntimes();

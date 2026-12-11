@@ -609,7 +609,9 @@ fn page_builder(app: &AppHandle, id: u32, profile: &str, url: Url) -> Result<Web
     let dir = apps::profiles_root(app)?.join(profile);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let reporter = app.clone();
-    let builder = WebviewBuilder::new(format!("page-{id}"), WebviewUrl::External(url));
+    // The page handles its own drag and drop (a file dropped on an upload area, an element moved): on Windows Tauri takes
+    // WebView2's handler unless it is turned off (`tauri-2.12.7/src/webview/mod.rs:1050`).
+    let builder = WebviewBuilder::new(format!("page-{id}"), WebviewUrl::External(url)).disable_drag_drop_handler();
     #[cfg(windows)]
     let builder = if profile == "jira" {
         if let Some(extension_root) = crate::jira_rovo::enabled_extension_root(app)? {
@@ -1115,6 +1117,7 @@ fn sign_in_window(app: &AppHandle, id: u32, features: tauri::webview::NewWindowF
     let blank = Url::parse("about:blank").map_err(|e| e.to_string())?;
     let window = tauri::WebviewWindowBuilder::new(app, format!("signin-{id}-{n}"), WebviewUrl::External(blank))
         .window_features(features)
+        .disable_drag_drop_handler()
         .title("Sign in")
         .on_permission_request(crate::watchers::browser_layer(app.clone()))
         .on_navigation(|url: &Url| matches!(url.scheme(), "https" | "about"))
