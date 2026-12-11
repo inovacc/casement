@@ -53,6 +53,7 @@ jobs:
           token: ${{ secrets.RELEASES_REPO_TOKEN }}
           submodules: recursive
           fetch-depth: 0
+          persist-credentials: false
 
       # The Taskfile's commands (cp, mkdir, rm, sha256sum) come from Git for Windows' own utilities.
       - name: Put Git's utilities on the path
