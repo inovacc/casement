@@ -169,6 +169,15 @@ static REFUSED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// The failure code a turn ends in when the platform refuses its route for this key.
 pub(crate) const ROUTE_FORBIDDEN: &str = "platform.route_forbidden";
 
+/// Whether a turn that failed with `code` on a route Casement chose goes on to the next listed route. `route_forbidden` is the
+/// platform refusing the route for this key (spec/20 section 4.1.1 step 9). `internal_error` is taken the same way, a distance
+/// from the spec recorded in docs/BUGS.md B-route-answers-internal-error: observed on 2026-12-11 with `/platform discover`, every
+/// listed chat route declares `endpoint /v1/chat/completions` while the binding sends infer to the native path
+/// (`binding.rs:111`), and on this operator's key `chat-5` answered `internal_error` on every turn while `kb-media` answers.
+pub(crate) fn passes_over(code: &str) -> bool {
+    code == ROUTE_FORBIDDEN || code == "platform.internal_error"
+}
+
 /// The first of `routes` that is not in `refused`.
 fn first_not_refused(routes: &[String], refused: &[String]) -> Option<String> {
     routes.iter().find(|r| !refused.contains(r)).cloned()
@@ -213,6 +222,15 @@ mod tests {
         assert!(!may_ask(t0 + Duration::from_secs(1)));
         assert!(!may_ask(t0 + RETRY_AFTER - Duration::from_millis(1)));
         assert!(may_ask(t0 + RETRY_AFTER));
+    }
+
+    #[test]
+    fn only_a_refusal_or_an_internal_error_passes_over_a_route() {
+        assert!(passes_over("platform.route_forbidden"));
+        assert!(passes_over("platform.internal_error"));
+        for other in ["platform.invalid_credentials", "platform.unreachable", "turn.cancelled", "", "route_forbidden"] {
+            assert!(!passes_over(other), "{other}");
+        }
     }
 
     #[test]
