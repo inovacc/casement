@@ -460,12 +460,7 @@ pub(crate) fn take_page(app: &AppHandle, application: &str, job: &str, start: Op
             Url::parse(start).map_err(|e| e.to_string())?
         }
     };
-    let (tab, page) = open_background(app, application, url)?;
-    with(app, |i| {
-        if let Some(t) = i.tabs.iter_mut().find(|t| t.id == tab) {
-            t.busy = Some((job.to_owned(), std::time::Instant::now()));
-        }
-    })?;
+    let (tab, page) = open_background_for(app, application, url, Some(job))?;
     Ok((page, Lease { app: app.clone(), tab }, true))
 }
 
@@ -1067,6 +1062,12 @@ pub(crate) fn ensure_app(app: &AppHandle, id: &str) -> Result<(), String> {
 /// each consult of `chatgpt_consult.rs` works in its own ChatGPT temporary chat (operator, 2026-11-27: "más de una pestaña
 /// con chat temporario para atender la demanda"). Answers the tab's id and its page; [`tab_close`] ends it.
 pub(crate) fn open_background(app: &AppHandle, id: &str, url: Url) -> Result<(u32, Webview), String> {
+    open_background_for(app, id, url, None)
+}
+
+/// [`open_background`], the tab marked busy with `job` from the moment it exists, so no other job can take it before its own does
+/// (Codex on PR 46).
+fn open_background_for(app: &AppHandle, id: &str, url: Url, job: Option<&str>) -> Result<(u32, Webview), String> {
     let def = apps::find(id).ok_or_else(|| format!("Unknown application: {id}"))?;
     let tab = with(app, |i| {
         let fresh = i.fresh();
@@ -1075,6 +1076,7 @@ pub(crate) fn open_background(app: &AppHandle, id: &str, url: Url) -> Result<(u3
         t.profile = Some(def.profile.to_owned());
         t.url = url.as_str().to_owned();
         t.retitle();
+        t.busy = job.map(|job| (job.to_owned(), std::time::Instant::now()));
         i.tabs.push(t);
         fresh
     })?;
