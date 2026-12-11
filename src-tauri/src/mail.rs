@@ -1754,6 +1754,11 @@ pub(crate) async fn mail_run(args: String, app: AppHandle) -> String {
         "" => format!("{}\n{}", archive(&broker), counts(&broker)),
         "attachments" | "adjuntos" => attachments(&broker, &attachments_root(), rest),
         "source" | "sources" | "fuente" | "fuentes" => source(&broker, &sources_root(), rest),
+        "page" | "pagina" | "página" => match rest.split_once(char::is_whitespace) {
+            Some((sub, query)) if sub.eq_ignore_ascii_case("check") => crate::gmail_page::check(&app, query).await,
+            _ if rest.eq_ignore_ascii_case("check") => crate::gmail_page::check(&app, "").await,
+            _ => crate::gmail_page::list(&app, rest).await,
+        },
         "search" | "buscar" => {
             let meaning = if rest.trim().is_empty() { None } else { crate::meaning::query(rest).ok().flatten() };
             search(&broker, rest, 30, meaning)

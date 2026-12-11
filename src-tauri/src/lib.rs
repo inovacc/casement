@@ -34,6 +34,7 @@ mod dossier;
 mod engine;
 mod extensions;
 mod first_start;
+mod gmail_page;
 mod google_command;
 mod guard;
 #[cfg(windows)]

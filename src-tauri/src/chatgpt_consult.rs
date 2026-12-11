@@ -129,9 +129,12 @@ fn temporary(page: &Webview) -> Result<(), String> {
     }
 }
 
-/// How many answers the chat shows.
+/// How many answers the chat shows. An answer body with no text is not one: a finished 30955-character answer was followed by
+/// an empty `[data-response-body]` (live page, 2026-12-11), and taking the last body read it as no answer at all.
 pub(crate) fn answers(page: &Webview) -> Result<u64, String> {
-    Ok(eval(page, "({n:document.querySelectorAll('[data-response-body]').length})")?["n"].as_u64().unwrap_or(0))
+    Ok(eval(page, "({n:[...document.querySelectorAll('[data-response-body]')].filter(e=>e.textContent.trim()).length})")?["n"]
+        .as_u64()
+        .unwrap_or(0))
 }
 
 /// Puts `text` in ChatGPT's editor and presses "Send", only in a temporary chat. Answers how many answers there were before.
@@ -157,7 +160,7 @@ pub(crate) fn answer(page: &Webview, before: u64) -> Result<String, String> {
     let deadline = Instant::now() + ANSWER;
     loop {
         std::thread::sleep(Duration::from_secs(2));
-        let state = eval(page, "({n:document.querySelectorAll('[data-response-body]').length,busy:[...document.querySelectorAll('button')].some(b=>b.getAttribute('aria-label')==='Stop'),last:(([...document.querySelectorAll('[data-response-body]')].pop()||{}).innerText||'').trim()})")?;
+        let state = eval(page, "({n:[...document.querySelectorAll('[data-response-body]')].filter(e=>e.textContent.trim()).length,busy:[...document.querySelectorAll('button')].some(b=>b.getAttribute('aria-label')==='Stop'),last:((x=>x?(x.innerText||x.textContent):'')([...document.querySelectorAll('[data-response-body]')].filter(e=>e.textContent.trim()).pop())).trim()})")?;
         let n = state["n"].as_u64().unwrap_or(0);
         let busy = state["busy"].as_bool().unwrap_or(true);
         let last = state["last"].as_str().unwrap_or_default();
@@ -418,7 +421,7 @@ pub(crate) fn once_text(root: &std::path::Path, name: &str) -> Result<String, St
 
 /// The last answer the ChatGPT tab shows, whole, kept in `<name>.answer.md`.
 fn keep_last(page: &Webview, name: &str) -> Result<String, String> {
-    let v = eval(page, "({t:(([...document.querySelectorAll('[data-response-body]')].pop()||{}).innerText||'').trim()})")?;
+    let v = eval(page, "({t:((x=>x?(x.innerText||x.textContent):'')([...document.querySelectorAll('[data-response-body]')].filter(e=>e.textContent.trim()).pop())).trim()})")?;
     let text = v["t"].as_str().unwrap_or_default();
     if text.is_empty() {
         return Err("the ChatGPT tab shows no answer".into());

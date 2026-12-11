@@ -844,8 +844,10 @@ fn chatgpt_page(app: &AppHandle) -> Result<Webview, Fail> {
     Ok(page)
 }
 
-/// The sidebar's project ids, read up to ten times a second apart until the sidebar shows some.
-const IDS_JS: &str = r#"({ids:(()=>{const out=[];for(const a of document.querySelectorAll('a[href*="/g/g-p-"]')){const m=/\/g\/(g-p-[A-Za-z0-9-]+)/.exec(a.getAttribute('href')||'');if(m)out.push(m[1]);if(out.length>=200)break}return out})()})"#;
+/// The project of the page that is open, then the sidebar's project ids, read up to ten times a second apart until there are
+/// some. A project with no chat yet has no link in the sidebar (a project made in the page answered `project-not-found`,
+/// 2026-12-11); the page open on it, `/g/g-p-<id>/project`, gives its id (proven in the live page the same day).
+const IDS_JS: &str = r#"({ids:(()=>{const out=[];const here=/^\/g\/(g-p-[A-Za-z0-9-]+)/.exec(location.pathname);if(here)out.push(here[1]);for(const a of document.querySelectorAll('a[href*="/g/g-p-"]')){const m=/\/g\/(g-p-[A-Za-z0-9-]+)/.exec(a.getAttribute('href')||'');if(m)out.push(m[1]);if(out.length>=200)break}return out})()})"#;
 /// The page's path, whether the message box is there and its title.
 const POLL_JS: &str = r#"({p:location.pathname,e:!!document.querySelector('form .ProseMirror[contenteditable="true"]'),t:String(document.title||'').slice(0,300)})"#;
 /// The characters the message box holds, spaces (`\s`) not counted, or -1 with no box; their FNV-1a hash `h`; and the page's path.
@@ -860,9 +862,9 @@ const SEND_JS: &str = r#"({r:(()=>{const b=[...document.querySelectorAll('form b
 /// What the last answer of the chat holds (observed 2026-12-10: a delivered file is two buttons in the last
 /// `[data-response-body]`, `Open preview of <file name>` and `Download file`): how many answers, how many buttons whose
 /// `aria-label` is exactly `Download file`, and the file name after `Open preview of ` (16 characters).
-const CARD_JS: &str = r#"(()=>{const all=[...document.querySelectorAll('[data-response-body]')];const last=all[all.length-1];if(!last)return {bodies:0,downloads:0,name:''};const bs=[...last.querySelectorAll('button')];const dl=bs.filter(b=>b.getAttribute('aria-label')==='Download file').length;const pv=bs.map(b=>b.getAttribute('aria-label')||'').find(a=>a.startsWith('Open preview of '));return {bodies:all.length,downloads:dl,name:pv?pv.slice(16):''}})()"#;
+const CARD_JS: &str = r#"(()=>{const all=[...document.querySelectorAll('[data-response-body]')].filter(e=>e.textContent.trim()||e.querySelector('button'));const last=all[all.length-1];if(!last)return {bodies:0,downloads:0,name:''};const bs=[...last.querySelectorAll('button')];const dl=bs.filter(b=>b.getAttribute('aria-label')==='Download file').length;const pv=bs.map(b=>b.getAttribute('aria-label')||'').find(a=>a.startsWith('Open preview of '));return {bodies:all.length,downloads:dl,name:pv?pv.slice(16):''}})()"#;
 /// Presses the last answer's `Download file` button when it is still the only one there (checked in the same expression).
-const DOWNLOAD_JS: &str = r#"(()=>{const all=[...document.querySelectorAll('[data-response-body]')];const last=all[all.length-1];if(!last)return {r:'changed'};const dl=[...last.querySelectorAll('button')].filter(b=>b.getAttribute('aria-label')==='Download file');if(dl.length!==1)return {r:'changed'};dl[0].click();return {r:'clicked'}})()"#;
+const DOWNLOAD_JS: &str = r#"(()=>{const all=[...document.querySelectorAll('[data-response-body]')].filter(e=>e.textContent.trim()||e.querySelector('button'));const last=all[all.length-1];if(!last)return {r:'changed'};const dl=[...last.querySelectorAll('button')].filter(b=>b.getAttribute('aria-label')==='Download file');if(dl.length!==1)return {r:'changed'};dl[0].click();return {r:'clicked'}})()"#;
 
 fn sidebar_ids(page: &Webview, name: &str) -> Vec<String> {
     for _ in 0..10 {
