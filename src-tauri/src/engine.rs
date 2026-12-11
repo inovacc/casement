@@ -405,19 +405,25 @@ pub fn run(app: AppHandle, jobs: Receiver<Job>) {
             steps: &mut steps,
             waiting: &mut waiting,
         };
-        let session = current.get();
+        let mut session = current.get();
         // A route Casement chose (none written in `platform.json`) that the platform refuses for this key is not chosen again
         // (spec/20 section 4.1.1 step 9), and the same question goes at once to the next listed route that is not refused, so
         // the person does not pay one failed question per refused route. Seen on 2026-12-11 on another machine: chat-5 was
         // refused on infer's native path while the same key listed ten routes. The walk ends at an answer, at any other code,
         // or when no route is left; each try is one request the person's question already asked for.
+        // Codex review, PR 35: a try that ran a tool is never repeated (the tool would run twice), and every try goes to the
+        // session the first one opened. That session keeps each try as it happened: the question, the refused answer with its
+        // code, then the question again under the next route.
         let chosen = cfg.routes.infer.as_deref().is_none_or(str::is_empty);
         let (answer, failed) = loop {
             let input = SendInput::panel(session, &job.text, Screen::new("/", None, None));
+            let mut tools_ran = false;
             let (answer, failed) = match engine.send(&mut deps, input) {
                 Sent::Refused { code } => (failure(&code), Some(code)),
                 Sent::Done(result) => {
                     current.set(Some(result.session.id));
+                    session = Some(result.session.id);
+                    tools_ran = result.path.contains(&lumi::turn::TurnState::Dispatching);
                     match &result.error_code {
                         Some(code) => (failure(code), Some(code.clone())),
                         // The answer's stored traces, each failed one with its code, so the panel can say why a step failed (R-13.16).
@@ -432,7 +438,7 @@ pub fn run(app: AppHandle, jobs: Receiver<Job>) {
                     }
                 }
             };
-            if !(chosen && failed.as_deref().is_some_and(crate::platform_setup::passes_over)) {
+            if tools_ran || !(chosen && failed.as_deref().is_some_and(crate::platform_setup::passes_over)) {
                 break (answer, failed);
             }
             let Some(refused) = infer.take() else { break (answer, failed) };
