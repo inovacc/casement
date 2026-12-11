@@ -292,10 +292,9 @@ tasks:
       - sh: 'test -f "{{.PORTABLE}}/Casement_{{.VERSION}}_windows_x64-portable.zip"'
         msg: 'No portable zip for {{.VERSION}}: run task package:portable VERSION={{.VERSION}} first'
     cmds:
-      - cmd: sha256sum -b Casement_{{.VERSION}}_x64-setup.exe > Casement_{{.VERSION}}_x64-setup.exe.sha256
-        dir: '{{.NSIS}}'
-      - cmd: sha256sum -b Casement_{{.VERSION}}_windows_x64-portable.zip > Casement_{{.VERSION}}_windows_x64-portable.zip.sha256
-        dir: '{{.PORTABLE}}'
+      # dir: does not expand ${CARGO_TARGET_DIR}, so each command changes folder itself.
+      - cd "{{.NSIS}}" && sha256sum -b Casement_{{.VERSION}}_x64-setup.exe > Casement_{{.VERSION}}_x64-setup.exe.sha256
+      - cd "{{.PORTABLE}}" && sha256sum -b Casement_{{.VERSION}}_windows_x64-portable.zip > Casement_{{.VERSION}}_windows_x64-portable.zip.sha256
 
   # The GitHub release v<VERSION> with every release file. Installed copies read latest.json from the latest release.
   release:publish:
