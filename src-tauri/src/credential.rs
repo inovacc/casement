@@ -436,17 +436,27 @@ pub(crate) fn command_line(mut args: impl Iterator<Item = String>) -> Option<i32
                     return Some(1);
                 }
             };
-            match PlatformCredential::new().store(&key) {
-                Ok(()) if PlatformCredential::new().secret().is_some_and(|s| *s == *key) => {
-                    eprintln!("casement {IMPORT_ARG}: the key was stored under {TARGET} and reads back the same");
+            // The setup card's path (`platform_setup.rs`): checked with the platform first, stored only when it accepts it.
+            let said = |what: &str| eprintln!("casement {IMPORT_ARG}: {what}");
+            match crate::platform_setup::configure(None, &key) {
+                crate::platform_setup::SetupResult::Stored => {
+                    said(&format!("the platform accepted the key; it was stored under {TARGET} and reads back the same"));
                     Some(0)
                 }
-                Ok(()) => {
-                    eprintln!("casement {IMPORT_ARG}: the key was written under {TARGET} but does not read back the same");
+                crate::platform_setup::SetupResult::Rejected => {
+                    said("the platform refused the key; nothing was stored");
                     Some(1)
                 }
-                Err(e) => {
-                    eprintln!("casement {IMPORT_ARG}: the Credential Manager refused it ({e:?})");
+                crate::platform_setup::SetupResult::Malformed => {
+                    said("the input is not a key (a space or a control character inside, or over 512 bytes); nothing was stored");
+                    Some(1)
+                }
+                crate::platform_setup::SetupResult::Unreachable => {
+                    said("the platform could not be reached or its answer could not be read; nothing was stored");
+                    Some(1)
+                }
+                crate::platform_setup::SetupResult::StoreFailed => {
+                    said(&format!("the platform accepted the key, but the Credential Manager did not store it under {TARGET} or gave it back different"));
                     Some(1)
                 }
             }

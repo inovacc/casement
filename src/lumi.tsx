@@ -28,6 +28,8 @@ import { appNames, completeApp, pickTarget, type AppRow } from "./sites";
 import { parseAccount } from "./accounts";
 import { LOCK_USAGE, parseLock } from "./lock";
 import { LockForm, openLockForm } from "./lock-form";
+import { openPlatformSetup, PlatformSetup, READY } from "./setup-form";
+import { useEffect, useState } from "react";
 import { LumiPanel, type HostCommand, type NoteEvent, type PanelHost, type ProgressEvent, type TurnAnswer } from "lumi";
 
 /** Subscribes to a Tauri event for the panel; the returned function unsubscribes, also when called before `listen` resolves. */
@@ -47,6 +49,8 @@ function subscribe<T>(name: string, listener: (payload: T) => void): () => void 
 let debugOn = false;
 
 const host: PanelHost = {
+  // `/setup` (spec/13 R-13.31): the card that takes the platform key (`setup-form.tsx`).
+  openSetup: () => openPlatformSetup(),
   send: async (text) => {
     if (debugOn) console.debug("[Lumi debug] turn started", { characters: text.length });
     const answer = await invoke<TurnAnswer>("lumi_send", { text });
@@ -919,9 +923,21 @@ const labels: Record<string, string> = { page_read: "Reading the open page" };
 // The panel shows the Light or the Dark mode of the person's choice, and follows a change at once (R-13.48).
 void startTheme();
 
+/** The panel reads its status once when it mounts; it is mounted again when the setup card stores the key, so Lumi is ready without a restart. */
+function Panel() {
+  const [round, setRound] = useState(0);
+  useEffect(() => {
+    const on = () => setRound((r) => r + 1);
+    window.addEventListener(READY, on);
+    return () => window.removeEventListener(READY, on);
+  }, []);
+  return <LumiPanel key={round} host={host} flags={{ "q-26-26": true }} locale="en" context="Browser: the open page" toolLabel={(id) => labels[id] ?? id} />;
+}
+
 createRoot(document.getElementById("root")!).render(
   <>
-    <LumiPanel host={host} flags={{ "q-26-26": true }} locale="en" context="Browser: the open page" toolLabel={(id) => labels[id] ?? id} />
+    <Panel />
+    <PlatformSetup />
     <VaultLogin />
     <LockForm />
     <ActionPicker />

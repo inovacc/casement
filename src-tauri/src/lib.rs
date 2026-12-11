@@ -78,6 +78,7 @@ mod peers_host;
 mod peers_lumi;
 mod platform_command;
 mod platform_config;
+mod platform_setup;
 mod postings;
 mod preferences;
 mod progress;
@@ -183,13 +184,12 @@ struct PlatformStatus {
 
 /// The panel's `PanelHost.status`, and the doctor's read: whether the platform credential and the inference route are in place.
 #[tauri::command]
-fn lumi_platform_status(app: AppHandle, adoption: State<'_, PlatformAdoption>) -> PlatformStatus {
-    let route = platform_config::path(&app)
-        .ok()
-        .map(|f| platform_config::read(&f))
-        .and_then(|c| c.routes.infer)
-        .filter(|r| !r.is_empty())
-        .map(|_| "infer");
+async fn lumi_platform_status(app: AppHandle) -> PlatformStatus {
+    // The route written in `platform.json`, else the one `/v1/models` lists for the stored key, asked off the UI thread
+    // when it was never read (`platform_setup.rs`).
+    let asking = app.clone();
+    let route = tauri::async_runtime::spawn_blocking(move || platform_setup::route(&asking)).await.ok().flatten().map(|_| "infer");
+    let adoption = app.state::<PlatformAdoption>();
     PlatformStatus {
         credential: credential::PlatformCredential::new().state().word(),
         adopted_from: adoption.credential.product().map(str::to_owned),
@@ -606,6 +606,7 @@ pub fn run() {
             #[cfg(windows)]
             hand_lumi::lumi_learn_replay,
             lumi_platform_status,
+            platform_setup::lumi_platform_setup,
             platform_run,
             // The vault's and the profiles' commands answer "not ready" until the start's two works have put their state in place.
             first_start::first_start_status,

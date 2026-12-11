@@ -355,7 +355,8 @@ pub fn run(app: AppHandle, jobs: Receiver<Job>) {
 
     for job in jobs {
         let cfg = platform_file.as_deref().map(platform_config::read).unwrap_or_default();
-        let infer = cfg.routes.infer.clone().filter(|r| !r.is_empty());
+        // The route the person wrote, else the first one `/v1/models` lists for the stored key (`platform_setup.rs`).
+        let infer = cfg.routes.infer.clone().filter(|r| !r.is_empty()).or_else(|| crate::platform_setup::route(&app));
         if let Err(code) = readiness(&credentials, infer.is_some()) {
             let _ = job.reply.send(failure(code));
             continue;
