@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Casement",
-  "version": "0.3.5",
+  "version": "0.3.6",
   "identifier": "dev.inovacc.casement",
   "build": {
     "beforeDevCommand": "cargo build -j2 --locked -p casement-worker && pnpm build:watchers && pnpm dev",
