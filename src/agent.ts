@@ -6,7 +6,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { NoteEvent, PanelHost } from "lumi";
 
-type Line = { id: number; text: string };
+type Line = { id: number };
 
 /** The answer to one line, as text. */
 export async function answerLine(host: PanelHost, text: string): Promise<string> {
@@ -36,7 +36,11 @@ export function agentLines(host: PanelHost, note: (event: NoteEvent) => void): (
   let off: (() => void) | undefined;
   let closed = false;
   let chain: Promise<void> = Promise.resolve();
-  const run = async ({ id, text }: Line) => {
+  const run = async (id: number) => {
+    // The line is kept on the Rust side until answered (`agent_lumi.rs`); taking it there gives its text once, so a line
+    // that reaches this panel twice (its event and the start-up read below) runs once.
+    const text = await invoke<string | null>("agent_take", { id }).catch(() => null);
+    if (text === null) return;
     let reply: string;
     try {
       reply = await answerLine(host, text);
@@ -62,11 +66,19 @@ export function agentLines(host: PanelHost, note: (event: NoteEvent) => void): (
       },
     });
   };
-  void listen<Line>("agent-line", (ev) => {
-    chain = chain.then(() => run(ev.payload));
-  }).then((unlisten) => {
-    if (closed) unlisten();
-    else off = unlisten;
+  const queue = (id: number) => {
+    chain = chain.then(() => run(id));
+  };
+  void listen<Line>("agent-line", (ev) => queue(ev.payload.id)).then(async (unlisten) => {
+    if (closed) {
+      unlisten();
+      return;
+    }
+    off = unlisten;
+    // The lines handed in while no panel was listening (a remount, the page still loading): read once the listener is in
+    // place, so none falls between the two (BUGS B-agent-line-reply-file-missing).
+    const waiting = await invoke<number[]>("agent_waiting").catch(() => []);
+    if (!closed) waiting.forEach(queue);
   });
   return () => {
     closed = true;

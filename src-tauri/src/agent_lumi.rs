@@ -9,9 +9,10 @@
 //! panel's box, 17.9 s for a 115-character line.
 
 use serde_json::json;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::time::Instant;
 use tauri::{AppHandle, Emitter, Manager, State, Webview};
 
 /// `--lumi <line>`: the line for Lumi.
@@ -25,18 +26,63 @@ pub(crate) fn folder() -> std::path::PathBuf {
 /// The longest line taken, in bytes.
 const LINE_MAX: usize = 4096;
 
-/// The answers still owed: the line's number and its file's name.
+/// One line handed in and not yet answered. Kept here, not only in the panel's event, so a line that arrives while the panel
+/// is not listening (a remount, a page still loading) still runs once it listens, and its state can be read without the
+/// panel (BUGS B-agent-line-reply-file-missing).
+struct Line {
+    text: String,
+    reply: Option<String>,
+    at: Instant,
+    /// When the panel took it to run; `None` while it waits.
+    taken: Option<Instant>,
+    /// Answered [`LOST_TO_A_RESTART`] because a new panel started while it ran; kept so the earlier panel's answer, if it
+    /// still comes, replaces that notice.
+    lost: bool,
+}
+
+/// The lines still owed an answer, by number.
 #[derive(Default)]
 pub(crate) struct Pending {
     next: AtomicU64,
-    replies: Mutex<HashMap<u64, String>>,
+    lines: Mutex<BTreeMap<u64, Line>>,
 }
 
-/// A reply name is 1 to 40 of `a-z`, `0-9` and `-`, starting with a letter or a digit: it cannot name a folder or another drive.
+/// The most lines kept unanswered; past it the oldest is dropped, so a panel that never answers cannot grow the table.
+const KEPT_MAX: usize = 200;
+
+/// `/agent status`: answered here, from this table, even while a turn holds the panel.
+pub(crate) const STATUS_LINE: &str = "/agent status";
+
+/// A reply name is 1 to 40 of `a-z`, `0-9`, `-` and `_`, starting with a letter or a digit: it cannot name a folder or another
+/// drive. `_` was refused until 2026-12-11 and the refusal reached no one: the Planchet session's `sso_check` and `adp_open`
+/// never ran and left no file.
 pub(crate) fn valid_name(name: &str) -> bool {
     (1..=40).contains(&name.len())
-        && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        && name.as_bytes()[0] != b'-'
+        && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+        && name.as_bytes()[0].is_ascii_alphanumeric()
+}
+
+/// The state of the lines owed an answer, one per line: number, reply name, waiting or running, and for how long.
+fn status_text(lines: &BTreeMap<u64, Line>, now: Instant) -> String {
+    if lines.is_empty() {
+        return "No agent line is waiting or running.".into();
+    }
+    let rows: Vec<String> = lines
+        .iter()
+        .map(|(id, l)| {
+            let reply = l.reply.as_deref().unwrap_or("(no reply file)");
+            let state = match l.taken {
+                Some(t) if l.lost => {
+                    format!("taken {} s ago by a panel that restarted; told to send it again", now.saturating_duration_since(t).as_secs())
+                }
+                Some(t) => format!("running for {} s", now.saturating_duration_since(t).as_secs()),
+                None => format!("waiting for the panel for {} s", now.saturating_duration_since(l.at).as_secs()),
+            };
+            let words: String = l.text.chars().take(60).collect();
+            format!("{id} {reply}: {state}; {words}")
+        })
+        .collect();
+    format!("{} agent line(s) owed an answer:\n{}", lines.len(), rows.join("\n"))
 }
 
 /// Why a line of `len` bytes is refused: empty or over [`LINE_MAX`].
@@ -86,29 +132,99 @@ pub(crate) fn deliver(app: &AppHandle, line: &str, reply: Option<&str>) -> Resul
         return Err(refusal);
     }
     if reply.is_some_and(|name| !valid_name(name)) {
-        return Err("the reply name takes a-z, 0-9 and -, 40 at most".into());
+        return Err("the reply name takes a-z, 0-9, - and _, 40 at most".into());
     }
     let pending = app.state::<Pending>();
-    let id = pending.next.fetch_add(1, Ordering::SeqCst) + 1;
     if let Some(name) = reply {
         // An answer of an earlier line with this name is not read as this one's.
         let _ = std::fs::remove_file(folder().join(format!("{name}.txt")));
-        pending.replies.lock().map_err(|_| "the reply table is unavailable".to_owned())?.insert(id, name.to_owned());
     }
-    app.emit_to("lumi", "agent-line", json!({ "id": id, "text": line })).map_err(|e| e.to_string())
+    let mut lines = pending.lines.lock().map_err(|_| "the line table is unavailable".to_owned())?;
+    // Answered here, not by the panel, on purpose: it must answer while a turn holds the panel. It only reads this table.
+    if line.trim().eq_ignore_ascii_case(STATUS_LINE) {
+        let text = status_text(&lines, Instant::now());
+        drop(lines);
+        return match reply {
+            Some(name) => write_reply(name, &text),
+            None => Ok(()),
+        };
+    }
+    let id = pending.next.fetch_add(1, Ordering::SeqCst) + 1;
+    lines.insert(id, Line { text: line.to_owned(), reply: reply.map(str::to_owned), at: Instant::now(), taken: None, lost: false });
+    let mut dropped = Vec::new();
+    while lines.len() > KEPT_MAX {
+        if let Some((_, old)) = lines.pop_first() {
+            dropped.extend(old.reply);
+        }
+    }
+    drop(lines);
+    // A line dropped to keep the table bounded is told so, so its caller does not wait with no end (Codex review, PR 41).
+    for name in dropped {
+        let _ = write_reply(&name, &format!("dropped: more than {KEPT_MAX} agent lines were owed an answer; send it again."));
+    }
+    // A failed event is not a failed line: the line stays in the table and the panel reads it when it starts listening
+    // (`agent_waiting`), so the caller is not told it failed when it will still run (Codex review, PR 41).
+    if let Err(e) = app.emit_to("lumi", "agent-line", json!({ "id": id })) {
+        eprintln!("casement --lumi: line {id} kept for the panel; its event failed: {e}");
+    }
+    Ok(())
+}
+
+/// What a line taken by a panel that is gone is answered: run it again by sending it again, never twice by itself.
+const LOST_TO_A_RESTART: &str = "the Lumi panel restarted while this line was running; it may or may not have finished. Send it again.";
+
+/// The panel takes line `id` to run it: its text, once. `None` when it was taken already or is no longer owed, so a line
+/// reaching two listeners (the event and the start-up read) runs once.
+#[tauri::command]
+pub(crate) fn agent_take(webview: Webview, id: u64, pending: State<'_, Pending>) -> Result<Option<String>, String> {
+    if webview.label() != "lumi" {
+        return Err("Only Lumi takes an agent line.".into());
+    }
+    let mut lines = pending.lines.lock().map_err(|_| "the line table is unavailable".to_owned())?;
+    Ok(lines.get_mut(&id).filter(|l| l.taken.is_none()).map(|l| {
+        l.taken = Some(Instant::now());
+        l.text.clone()
+    }))
+}
+
+/// The numbers of the lines handed in and not yet taken, oldest first: read by a panel when it starts listening. A panel that
+/// starts listening is a new one, so a line an earlier panel took and has not answered is answered [`LOST_TO_A_RESTART`]
+/// (Codex review, PR 41): it is not run a second time by itself, and its caller does not wait with no end. The line is kept,
+/// marked lost, so when the earlier panel was only remounted and still finishes it, that answer replaces the notice.
+#[tauri::command]
+pub(crate) fn agent_waiting(webview: Webview, pending: State<'_, Pending>) -> Result<Vec<u64>, String> {
+    if webview.label() != "lumi" {
+        return Err("Only Lumi reads the agent lines.".into());
+    }
+    let mut lines = pending.lines.lock().map_err(|_| "the line table is unavailable".to_owned())?;
+    let mut lost_names = Vec::new();
+    for line in lines.values_mut().filter(|l| l.taken.is_some() && !l.lost) {
+        line.lost = true;
+        lost_names.extend(line.reply.clone());
+    }
+    let waiting = lines.iter().filter(|(_, l)| l.taken.is_none()).map(|(id, _)| *id).collect();
+    drop(lines);
+    for name in lost_names {
+        let _ = write_reply(&name, LOST_TO_A_RESTART);
+    }
+    Ok(waiting)
 }
 
 /// The panel's answer to line `id`: written whole to the reply file, through a temporary file so a reader never sees half of it.
+/// The row is taken out first, so a second answer to the same line writes nothing, and the file is written with no lock held.
 #[tauri::command]
 pub(crate) fn agent_reply(webview: Webview, id: u64, text: String, pending: State<'_, Pending>) -> Result<(), String> {
     if webview.label() != "lumi" {
         return Err("Only Lumi answers an agent line.".into());
     }
-    let mut replies = pending.replies.lock().map_err(|_| "the reply table is unavailable".to_owned())?;
-    let Some(name) = replies.get(&id).cloned() else { return Ok(()) };
-    write_reply(&name, &text)?;
-    replies.remove(&id);
-    Ok(())
+    let Some(line) = pending.lines.lock().map_err(|_| "the line table is unavailable".to_owned())?.remove(&id) else {
+        return Ok(());
+    };
+    let Some(name) = line.reply.clone() else { return Ok(()) };
+    // A write that fails puts the row back, so the panel's retry writes it and is not told it was saved (Codex re-check, PR 41).
+    write_reply(&name, &text).inspect_err(|_| {
+        pending.lines.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(id, line);
+    })
 }
 
 #[cfg(test)]
@@ -120,14 +236,30 @@ mod tests {
         assert!(valid_name("a"));
         assert!(valid_name("selfcheck-01"));
         assert!(valid_name(&"a".repeat(40)));
+        assert!(valid_name("sso_check"));
         assert!(!valid_name(&"a".repeat(41)));
         assert!(!valid_name(""));
         assert!(!valid_name("-a"));
+        assert!(!valid_name("_a"));
         assert!(!valid_name("A"));
         assert!(!valid_name("a.txt"));
         assert!(!valid_name(r"..\a"));
         assert!(!valid_name("a/b"));
         assert!(!valid_name("c:a"));
+    }
+
+    #[test]
+    fn the_status_says_each_line_waiting_or_running_and_for_how_long() {
+        let now = Instant::now();
+        let at = now.checked_sub(std::time::Duration::from_secs(30)).unwrap_or(now);
+        let mut lines = BTreeMap::new();
+        assert_eq!(status_text(&lines, now), "No agent line is waiting or running.");
+        lines.insert(1, Line { text: "hola".into(), reply: Some("ping1".into()), at, taken: None, lost: false });
+        lines.insert(2, Line { text: "/kb list".into(), reply: None, at, taken: Some(at), lost: false });
+        let text = status_text(&lines, now);
+        assert!(text.starts_with("2 agent line(s) owed an answer:"), "{text}");
+        assert!(text.contains("1 ping1: waiting for the panel for 30 s; hola"), "{text}");
+        assert!(text.contains("2 (no reply file): running for 30 s; /kb list"), "{text}");
     }
 
     #[test]
