@@ -1,11 +1,13 @@
-//! `/kb add file <path>`: the pure part of keeping a file of meeting minutes (`.txt`, `.md`) or a meeting transcript (`.vtt`, `.srt`)
-//! as one knowledge item (`knowledge.rs` stores it). Reading the file, turning its content into the item's text, the title, the date
-//! the file's name carries, the `file:` address and the reply sentences are here; the database and the Tauri command are not.
+//! `/kb add file <path>`: the pure part of keeping a file of meeting minutes (`.txt`, `.md`, `.docx`) or a meeting transcript
+//! (`.vtt`, `.srt`) as one knowledge item (`knowledge.rs` stores it). Reading the file, turning its content into the item's text, the
+//! title, the date the file's name carries, the `file:` address and the reply sentences are here; the database and the Tauri command
+//! are not.
 //!
 //! The text of a file is untrusted: it is decoded through the shared crate `intake` (legacy encodings, BOM, mojibake report), stripped
-//! of control characters and cut. Nothing here logs or prints a file's content; counts and sizes only.
+//! of control characters and cut. Nothing here logs or prints a file's content; counts and sizes only. A Word file (`.docx`, a ZIP) is
+//! not decoded: only its entry `word/document.xml` is read, with bounded sizes, and its paragraphs become lines (`docx_text`).
 //!
-//! NOT built yet: documents (`.docx`, `.pdf`), a folder at once, local video and audio. A cue that holds several voices keeps the
+//! NOT built yet: `.pdf` and the older `.doc`, a folder at once, local video and audio. A cue that holds several voices keeps the
 //! first voice for the whole cue; a `Name: ` prefix is read as a speaker when it is 1 to 4 words that start with a capital letter.
 
 use chrono::NaiveDate;
@@ -17,6 +19,14 @@ use std::path::Path;
 pub(crate) const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
 /// How many bytes are read at most: one past the limit, so a file that grew after its size was checked is still refused.
 const READ_LIMIT: u64 = MAX_FILE_BYTES + 1;
+/// The largest `.docx` file that is read, in bytes (32 MiB): a Word file holds its pictures, which are never read.
+pub(crate) const MAX_DOCX_BYTES: u64 = 32 * 1024 * 1024;
+/// How many bytes of a `.docx` file are read at most: one past the limit.
+const DOCX_READ_LIMIT: u64 = MAX_DOCX_BYTES + 1;
+/// The most bytes of `word/document.xml` that are unpacked (16 MiB), whatever the archive declares.
+const MAX_DOCX_XML: u64 = 16 * 1024 * 1024;
+/// The longest entity name between `&` and `;` that is looked at.
+const MAX_ENTITY: usize = 10;
 /// Unlabelled cues closer than this (milliseconds) belong to the same paragraph.
 const PAUSE_MS: u64 = 3_000;
 /// The most characters of a speaker's name taken from a voice tag.
@@ -28,22 +38,24 @@ const MAX_NAME_SHOWN: usize = 200;
 /// The most characters of a title shown in a reply.
 const MAX_TITLE_SHOWN: usize = 300;
 
-const UNSUPPORTED: &str = "Only .txt, .md, .vtt and .srt files can be kept for now; video and documents come later.";
+const UNSUPPORTED: &str = "Only .txt, .md, .docx, .vtt and .srt files can be kept for now; video and other documents come later.";
 
 /// The kind of file, from its extension.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Format {
     Text,
     Markdown,
+    /// A Word document: a ZIP whose text is in `word/document.xml`.
+    Docx,
     Vtt,
     Srt,
 }
 
 impl Format {
-    /// The item's kind: minutes for text, transcript for captions.
+    /// The item's kind: minutes for text and Word files, transcript for captions.
     pub(crate) fn kind(self) -> &'static str {
         match self {
-            Self::Text | Self::Markdown => "minutes",
+            Self::Text | Self::Markdown | Self::Docx => "minutes",
             Self::Vtt | Self::Srt => "transcript",
         }
     }
@@ -59,6 +71,7 @@ pub(crate) fn format_of(path: &Path) -> Result<Format, String> {
     match ext.as_deref() {
         Some("txt") => Ok(Format::Text),
         Some("md") => Ok(Format::Markdown),
+        Some("docx") => Ok(Format::Docx),
         Some("vtt") => Ok(Format::Vtt),
         Some("srt") => Ok(Format::Srt),
         _ => Err(UNSUPPORTED.to_owned()),
@@ -115,6 +128,17 @@ pub(crate) fn check_size(len: u64) -> Result<(), String> {
     Ok(())
 }
 
+/// A Word file of `len` bytes is acceptable: not empty, at most [`MAX_DOCX_BYTES`].
+pub(crate) fn check_docx_size(len: u64) -> Result<(), String> {
+    if len == 0 {
+        return Err("The file is empty; nothing was kept.".to_owned());
+    }
+    if len > MAX_DOCX_BYTES {
+        return Err(format!("The Word file holds {len} bytes; the most is {MAX_DOCX_BYTES}; nothing was kept."));
+    }
+    Ok(())
+}
+
 /// What reading a file gave.
 #[derive(Debug)]
 pub(crate) struct FileRead {
@@ -140,8 +164,9 @@ pub(crate) fn on_local_drive(path: &Path) -> bool {
     path.is_absolute()
 }
 
-/// Reads `path`: an absolute path of an existing regular file with an accepted extension, 1 byte to 8 MiB (the size is checked from
-/// the metadata before reading), decoded through `intake`. A refusal never quotes the path.
+/// Reads `path`: an absolute path of an existing regular file with an accepted extension, 1 byte to 8 MiB (32 MiB for a `.docx`; the
+/// size is checked from the metadata before reading), decoded through `intake`, or for a `.docx` its text taken by [`docx_text`].
+/// A refusal never quotes the path.
 pub(crate) fn read_file(path: &Path) -> Result<FileRead, String> {
     if !path.is_absolute() {
         return Err("The path must be an absolute path to a file; nothing was kept.".to_owned());
@@ -159,14 +184,148 @@ pub(crate) fn read_file(path: &Path) -> Result<FileRead, String> {
     if !meta.is_file() {
         return Err("The path is not a regular file; nothing was kept.".to_owned());
     }
-    check_size(meta.len())?;
+    let docx = format == Format::Docx;
+    let size_ok = |len: u64| if docx { check_docx_size(len) } else { check_size(len) };
+    size_ok(meta.len())?;
+    let limit = if docx { DOCX_READ_LIMIT } else { READ_LIMIT };
     let mut bytes: Vec<u8> = Vec::new();
-    std::fs::File::open(path).map_err(|_| unreadable())?.take(READ_LIMIT).read_to_end(&mut bytes).map_err(|_| unreadable())?;
-    check_size(u64::try_from(bytes.len()).unwrap_or(u64::MAX))?;
-    let decoded = intake::from_bytes(&bytes, crate::refine::SEED_LANGUAGE);
+    std::fs::File::open(path).map_err(|_| unreadable())?.take(limit).read_to_end(&mut bytes).map_err(|_| unreadable())?;
+    size_ok(u64::try_from(bytes.len()).unwrap_or(u64::MAX))?;
+    let (text, replacement_chars) = if docx {
+        (normalise_newlines(&docx_text(&bytes)?), 0)
+    } else {
+        let decoded = intake::from_bytes(&bytes, crate::refine::SEED_LANGUAGE);
+        (normalise_newlines(&decoded.text), decoded.report.replacement_chars)
+    };
     let modified =
         meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).and_then(|d| i64::try_from(d.as_secs()).ok());
-    Ok(FileRead { format, text: normalise_newlines(&decoded.text), replacement_chars: decoded.report.replacement_chars, modified })
+    Ok(FileRead { format, text, replacement_chars, modified })
+}
+
+/// The text of a Word file's bytes: only the ZIP entry `word/document.xml` is opened (never the pictures under `word/media/`). It is
+/// refused when it is not a ZIP, when the entry is missing, when the entry declares more than [`MAX_DOCX_XML`] bytes, or when more than
+/// that comes out of it (the header is not trusted). The XML becomes lines through [`word_xml_text`].
+pub(crate) fn docx_text(bytes: &[u8]) -> Result<String, String> {
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes))
+        .map_err(|_| "The file is not a readable Word document; nothing was kept.".to_owned())?;
+    let member = match zip.by_name("word/document.xml") {
+        Ok(member) => member,
+        Err(zip::result::ZipError::FileNotFound) => return Err("The Word file holds no document text; nothing was kept.".to_owned()),
+        Err(_) => return Err("The file is not a readable Word document; nothing was kept.".to_owned()),
+    };
+    let too_big = || format!("The Word file's text is over {MAX_DOCX_XML} bytes; nothing was kept.");
+    if member.size() > MAX_DOCX_XML {
+        return Err(too_big());
+    }
+    let mut xml: Vec<u8> = Vec::new();
+    member
+        .take(MAX_DOCX_XML + 1)
+        .read_to_end(&mut xml)
+        .map_err(|_| "The Word file's text could not be unpacked; nothing was kept.".to_owned())?;
+    if u64::try_from(xml.len()).unwrap_or(u64::MAX) > MAX_DOCX_XML {
+        return Err(too_big());
+    }
+    Ok(word_xml_text(&String::from_utf8_lossy(&xml)))
+}
+
+/// The entity `&<name>;` as a character: the five named by XML, or a decimal (`#233`) or hexadecimal (`#xE9`) number of a character.
+fn entity(name: &str) -> Option<char> {
+    match name {
+        "amp" => Some('&'),
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        "quot" => Some('"'),
+        "apos" => Some('\''),
+        _ => {
+            let number = name.strip_prefix('#')?;
+            let digits_of = |s: &str, radix: u32| !s.is_empty() && s.chars().all(|c| c.is_digit(radix));
+            let code = match number.strip_prefix(['x', 'X']) {
+                Some(hex) if digits_of(hex, 16) => u32::from_str_radix(hex, 16).ok()?,
+                Some(_) => return None,
+                None if digits_of(number, 10) => number.parse::<u32>().ok()?,
+                None => return None,
+            };
+            char::from_u32(code)
+        }
+    }
+}
+
+/// Appends `text` to `out` with its entities decoded; an entity that is unknown or has no closing `;` stays as written.
+fn push_decoded(out: &mut String, text: &str) {
+    let mut rest = text;
+    while let Some(amp) = rest.find('&') {
+        let (head, tail) = rest.split_at(amp);
+        out.push_str(head);
+        let after = tail.get(1..).unwrap_or("");
+        // The `;` is looked for in the next MAX_ENTITY + 1 bytes only, so a long run of `&` with no `;` stays linear (Codex review of
+        // pull request 25).
+        let window = after.get(..after.len().min(MAX_ENTITY.saturating_add(1))).unwrap_or(after);
+        let decoded = window.find(';').filter(|end| *end <= MAX_ENTITY).and_then(|end| {
+            let name = after.get(..end)?;
+            entity(name).map(|c| (c, end))
+        });
+        match decoded {
+            Some((c, end)) => {
+                out.push(c);
+                rest = after.get(end.saturating_add(1)..).unwrap_or("");
+            }
+            None => {
+                out.push('&');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+}
+
+/// The text of a `word/document.xml`: what is inside `<w:t>` elements, entities decoded; `<w:tab/>` (a tab character, not a tab stop
+/// definition, which has attributes) as a tab; `<w:br/>` and `</w:p>` as a new line; every other tag, and every text outside `<w:t>`,
+/// dropped. Spaces at the end of a line are trimmed and a run of blank lines becomes one blank line.
+pub(crate) fn word_xml_text(xml: &str) -> String {
+    let mut out = String::new();
+    let mut in_text = false;
+    let mut rest = xml;
+    while let Some(open) = rest.find('<') {
+        let (head, tail) = rest.split_at(open);
+        if in_text {
+            push_decoded(&mut out, head);
+        }
+        let Some(close) = tail.find('>') else {
+            rest = "";
+            break;
+        };
+        let tag = tail.get(1..close).unwrap_or("");
+        rest = tail.get(close.saturating_add(1)..).unwrap_or("");
+        let closing = tag.starts_with('/');
+        let self_closing = tag.ends_with('/');
+        let name = tag.trim_start_matches('/').split(|c: char| c.is_whitespace() || c == '/').next().unwrap_or("");
+        match (name, closing) {
+            ("w:t", true) => in_text = false,
+            ("w:t", false) => in_text = !self_closing,
+            ("w:tab", false) if tag.trim_end_matches('/').trim() == "w:tab" => out.push('\t'),
+            ("w:br", false) => out.push('\n'),
+            ("w:p", true) => out.push('\n'),
+            _ => {}
+        }
+    }
+    if in_text {
+        push_decoded(&mut out, rest);
+    }
+    let mut lines: Vec<&str> = Vec::new();
+    let mut blank = 0usize;
+    for line in out.split('\n') {
+        let line = line.trim_end_matches([' ', '\t']);
+        if line.is_empty() {
+            blank = blank.saturating_add(1);
+            if blank > 1 {
+                continue;
+            }
+        } else {
+            blank = 0;
+        }
+        lines.push(line);
+    }
+    lines.join("\n")
 }
 
 /// `text` with every line ending (`\r\n`, a lone `\r`) as `\n` and a leading byte order mark removed.
@@ -898,15 +1057,142 @@ mod tests {
 
     #[test]
     fn the_extension_decides_the_format() {
-        for (name, format) in [("a.txt", Format::Text), ("a.MD", Format::Markdown), ("a.Vtt", Format::Vtt), ("dir/a.b.srt", Format::Srt)] {
+        for (name, format) in [
+            ("a.txt", Format::Text),
+            ("a.MD", Format::Markdown),
+            ("a.Vtt", Format::Vtt),
+            ("dir/a.b.srt", Format::Srt),
+            ("a.docx", Format::Docx),
+            ("a.DOCX", Format::Docx),
+            ("dir/a - Anotações do Gemini.DocX", Format::Docx),
+        ] {
             assert_eq!(format_of(Path::new(name)).unwrap(), format, "{name}");
         }
         assert_eq!(Format::Markdown.kind(), "minutes");
+        assert_eq!(Format::Docx.kind(), "minutes");
         assert_eq!(Format::Srt.kind(), "transcript");
-        for bad in ["a.pdf", "a.docx", "a.mp4", "a", "a.", ".txt", "a.txt.exe", "a.vtt "] {
+        for bad in ["a.pdf", "a.doc", "a.docx.exe", "a.mp4", "a", "a.", ".txt", "a.txt.exe", "a.vtt "] {
             let e = format_of(Path::new(bad)).unwrap_err();
-            assert!(e.contains(".txt, .md, .vtt and .srt") && e.contains("video and documents come later"), "{bad}: {e}");
+            assert!(e.contains(".txt, .md, .docx, .vtt and .srt") && e.contains("video and other documents come later"), "{bad}: {e}");
         }
+    }
+
+    /// A ZIP built in memory from `(name, content)` entries.
+    fn zip_of(entries: &[(&str, Vec<u8>)]) -> Vec<u8> {
+        use std::io::Write;
+        let mut bytes = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut bytes));
+            let options = zip::write::SimpleFileOptions::default();
+            for (name, data) in entries {
+                zip.start_file(*name, options).unwrap();
+                zip.write_all(data).unwrap();
+            }
+            zip.finish().unwrap();
+        }
+        bytes
+    }
+
+    #[test]
+    fn word_paragraphs_become_lines_and_runs_are_joined() {
+        let two = "<w:document><w:body><w:p><w:r><w:t>Hello</w:t></w:r></w:p><w:p><w:r><w:t>World</w:t></w:r></w:p></w:body></w:document>";
+        assert_eq!(word_xml_text(two), "Hello\nWorld\n");
+        let runs = r#"<w:p><w:r><w:t xml:space="preserve">Hello </w:t></w:r><w:r><w:t>big</w:t></w:r><w:r><w:t xml:space="preserve"> world</w:t></w:r></w:p>"#;
+        assert_eq!(word_xml_text(runs), "Hello big world\n");
+        assert_eq!(word_xml_text("<w:p><w:r><w:t>a</w:t><w:tab/><w:t>b</w:t><w:br/><w:t>c</w:t></w:r></w:p>"), "a\tb\nc\n");
+        assert_eq!(
+            word_xml_text(r#"<w:p><w:pPr><w:tabs><w:tab w:val="left" w:pos="720"/></w:tabs></w:pPr><w:r><w:t>x</w:t></w:r></w:p>"#),
+            "x\n"
+        );
+        assert_eq!(word_xml_text(r#"<w:p><w:r><w:br w:type="page"/><w:t>y</w:t></w:r></w:p>"#), "\ny\n");
+    }
+
+    #[test]
+    fn word_text_outside_w_t_is_dropped_and_blank_runs_are_collapsed() {
+        assert_eq!(word_xml_text("<w:p>outside<w:r><w:t>in</w:t></w:r>tail</w:p>"), "in\n");
+        assert_eq!(word_xml_text("<w:p><w:instrText>FIELD</w:instrText><w:delText>gone</w:delText><w:t/>x</w:p>"), "");
+        assert_eq!(word_xml_text("<w:p><w:t>x   </w:t></w:p>"), "x\n");
+        let gaps = "<w:p><w:t>a</w:t></w:p><w:p></w:p><w:p></w:p><w:p></w:p><w:p><w:t>b</w:t></w:p>";
+        assert_eq!(word_xml_text(gaps), "a\n\nb\n");
+        assert_eq!(word_xml_text(""), "");
+        assert_eq!(word_xml_text("no tags at all"), "");
+        assert_eq!(word_xml_text("<w:p><w:t>cut"), "cut");
+        assert_eq!(word_xml_text("<w:p><w:t>kept</w:t><w:t"), "kept");
+    }
+
+    #[test]
+    fn word_entities_are_decoded_and_unknown_ones_stay() {
+        let xml = "<w:t>a &amp; b &lt;c&gt; &quot;d&quot; &apos;e&apos; &#233; &#x2014; &#XE9; &nbsp; &#xZZ; &#; &</w:t>";
+        assert_eq!(word_xml_text(xml), "a & b <c> \"d\" 'e' \u{e9} \u{2014} \u{e9} &nbsp; &#xZZ; &#; &");
+        // A long run of `&` with no `;` stays as written (and is scanned in linear time); an entity just past the window is kept.
+        let run = "&".repeat(200_000);
+        let mut out = String::new();
+        push_decoded(&mut out, &run);
+        assert_eq!(out, run);
+        let mut out = String::new();
+        push_decoded(&mut out, &format!("&{};", "a".repeat(MAX_ENTITY + 1)));
+        assert_eq!(out, format!("&{};", "a".repeat(MAX_ENTITY + 1)));
+        assert_eq!(word_xml_text("<w:t>&amp;lt;</w:t>"), "&lt;");
+        assert_eq!(word_xml_text("<w:t>&#1114112; &#99999999999;</w:t>"), "&#1114112; &#99999999999;");
+        assert_eq!(word_xml_text("<w:t>caf\u{e9} &averyverylongname;</w:t>"), "caf\u{e9} &averyverylongname;");
+    }
+
+    #[test]
+    fn a_word_file_is_unpacked_from_its_document_entry_only() {
+        let xml = "<w:p><w:r><w:t>Resumo</w:t></w:r></w:p><w:p><w:r><w:t>Pr\u{f3}ximas etapas</w:t></w:r></w:p>";
+        let good = zip_of(&[
+            ("word/media/image1.png", b"\x89PNG".to_vec()),
+            ("word/document.xml", xml.as_bytes().to_vec()),
+            ("word/other.xml", b"<w:t>x</w:t>".to_vec()),
+        ]);
+        assert_eq!(docx_text(&good).unwrap(), "Resumo\nPr\u{f3}ximas etapas\n");
+        let none = zip_of(&[("word/styles.xml", b"<w:t>x</w:t>".to_vec()), ("word/media/a.png", b"x".to_vec())]);
+        assert_eq!(docx_text(&none).unwrap_err(), "The Word file holds no document text; nothing was kept.");
+        assert!(docx_text(b"this is not a zip file at all").unwrap_err().contains("not a readable Word document"));
+        assert!(docx_text(b"").unwrap_err().contains("not a readable Word document"));
+        let empty = zip_of(&[("word/document.xml", Vec::new())]);
+        assert_eq!(docx_text(&empty).unwrap(), "");
+    }
+
+    #[test]
+    fn a_word_document_entry_over_the_limit_is_refused_by_its_real_size() {
+        let at_limit = vec![b' '; usize::try_from(MAX_DOCX_XML).unwrap()];
+        assert_eq!(docx_text(&zip_of(&[("word/document.xml", at_limit)])).unwrap(), "");
+        let past = vec![b' '; usize::try_from(MAX_DOCX_XML).unwrap() + 1];
+        let refused = docx_text(&zip_of(&[("word/document.xml", past)])).unwrap_err();
+        assert!(refused.contains("16777216"), "{refused}");
+    }
+
+    #[test]
+    fn the_word_file_size_limit_at_the_edge() {
+        assert!(check_docx_size(0).unwrap_err().contains("empty"));
+        assert!(check_docx_size(1).is_ok());
+        assert!(check_docx_size(MAX_DOCX_BYTES).is_ok());
+        assert_eq!(MAX_DOCX_BYTES, 33_554_432);
+        let e = check_docx_size(MAX_DOCX_BYTES + 1).unwrap_err();
+        assert!(e.contains("33554433") && e.contains("33554432") && e.contains("Word file"), "{e}");
+        assert_eq!(DOCX_READ_LIMIT, MAX_DOCX_BYTES + 1);
+    }
+
+    #[test]
+    fn a_word_file_is_read_as_minutes_and_gets_the_meet_title() {
+        let xml = "<w:p><w:r><w:t>Notes</w:t></w:r></w:p><w:p><w:r><w:t>Decision: ship</w:t></w:r></w:p>";
+        let path = temp_path("Weekly - 2026_09_17 16_16 GMT-03_00 - Anota\u{e7}\u{f5}es do Gemini.docx");
+        std::fs::write(&path, zip_of(&[("word/document.xml", xml.as_bytes().to_vec())])).unwrap();
+        let read = read_file(&path);
+        std::fs::remove_file(&path).unwrap();
+        let read = read.unwrap();
+        assert_eq!((read.format, read.replacement_chars, read.text.as_str()), (Format::Docx, 0, "Notes\nDecision: ship\n"));
+        assert!(read.modified.is_some());
+        let named = abs("Weekly - 2026_09_17 16_16 GMT-03_00 - Anota\u{e7}\u{f5}es do Gemini.docx");
+        let p = prepare(&named, Format::Docx, &read.text, read.modified, 9, 400_000, 300).unwrap();
+        assert_eq!((p.kind, p.title.as_str(), p.body.as_str(), p.stats), ("minutes", "Weekly", "Notes\nDecision: ship", None));
+        assert_eq!(p.at, item_time(NaiveDate::from_ymd_opt(2026, 9, 17), None, 0));
+        let bad = temp_path("broken.docx");
+        std::fs::write(&bad, b"not a zip").unwrap();
+        let refused = read_file(&bad);
+        std::fs::remove_file(&bad).unwrap();
+        assert!(refused.unwrap_err().contains("not a readable Word document"));
     }
 
     #[test]
@@ -955,7 +1241,7 @@ mod tests {
     #[test]
     fn reading_refuses_what_is_not_an_absolute_existing_regular_file_of_the_right_size() {
         assert!(read_file(Path::new("relative.txt")).unwrap_err().contains("absolute"));
-        assert!(read_file(&abs("casement-kbfiles-none.pdf")).unwrap_err().contains("video and documents"));
+        assert!(read_file(&abs("casement-kbfiles-none.pdf")).unwrap_err().contains("video and other documents"));
         assert!(read_file(&abs("casement-kbfiles-missing.txt")).unwrap_err().contains("does not exist"));
         let dir = temp_path("dir.txt");
         std::fs::create_dir(&dir).unwrap();

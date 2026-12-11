@@ -58,7 +58,8 @@ const MAIL_SOURCE: &str = "mail";
 const MEETING_SOURCE: &str = "meeting";
 /// The audit name of the write of a file.
 const FILE_KEPT: &str = "kb_item.file_kept";
-const FILE_ADD_USAGE: &str = "Usage: /kb add file <path> [#tag ...] (the path may be in double quotes; .txt, .md, .vtt and .srt files)";
+const FILE_ADD_USAGE: &str =
+    "Usage: /kb add file <path> [#tag ...] (the path may be in double quotes; .txt, .md, .docx, .vtt and .srt files)";
 
 const KB_USAGE: &str = "Use `/kb add [@<app>[:<account>]] [#tag ...]`, `/kb add file <path> [#tag ...]`, `/kb about <words> [#tag ...] [@source]`, `/kb list [#tag ...] [@source]`, `/kb sync calendar [days-back] [days-ahead]`, `/kb sync jira [days-back]`, `/kb video <YouTube address> [language]` or `/kb status [video id]`.";
 const ADD_USAGE: &str = "Usage: /kb add [@<app>[:<account>]] [#tag ...] or /kb add file <path> [#tag ...]";
