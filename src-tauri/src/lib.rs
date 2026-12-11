@@ -595,6 +595,8 @@ pub fn run() {
             hand_lumi::lumi_hand_action,
             hand_lumi::lumi_page_type,
             agent_lumi::agent_reply,
+            agent_lumi::agent_take,
+            agent_lumi::agent_waiting,
             #[cfg(windows)]
             hand_lumi::lumi_page_click,
             #[cfg(windows)]
