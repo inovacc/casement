@@ -14,7 +14,9 @@ use tauri::AppHandle;
 /// The most sub-tasks and linked issues read for one story.
 const RELATED_MAX: usize = 12;
 /// The most characters of each related issue's text in the seed.
-const RELATED_CHARS: usize = 3_000;
+const RELATED_CHARS: usize = 2_500;
+/// The most characters of the story's own text (its description and comments have no limit in Jira).
+const STORY_CHARS: usize = 20_000;
 /// The characters kept for the knowledge part; the seed as a whole stays under `/refine`'s limit.
 const SEED_BUDGET: usize = 58_000;
 
@@ -62,7 +64,8 @@ pub(crate) fn seed(key: &str, story: &str, related: &[String], knowledge: &str) 
          3. Open questions and who in the context could answer them.\n\
          4. The sources each statement comes from, and what the sources not consulted could change.\n\
          Use only this context; anything not in it is marked as an assumption.\n\n\
-         ## Story {key}\n{story}\n"
+         ## Story {key}\n{story}\n",
+        story = cut(story, STORY_CHARS)
     );
     if !related.is_empty() {
         out.push_str("\n## Sub-tasks and linked issues\n");
@@ -80,7 +83,8 @@ pub(crate) fn seed(key: &str, story: &str, related: &[String], knowledge: &str) 
     let room = SEED_BUDGET.saturating_sub(out.chars().count()).saturating_sub(200);
     out.push_str("\n## What Casement's knowledge base holds about it (meetings, minutes, videos, mail, calendar, Jira)\n");
     out.push_str(&cut(knowledge, room));
-    out
+    // The parts are capped one by one; this keeps the whole under the budget whatever their sum (Codex review, PR 30).
+    cut(&out, SEED_BUDGET - 64)
 }
 
 fn fetch(page: &tauri::Webview, key: &str) -> Result<Value, String> {
@@ -198,5 +202,14 @@ mod tests {
         assert!(s.contains("[… cut at"));
         let small = seed("ABC-1", "Key: ABC-1", &[], "nothing");
         assert!(!small.contains("## Sub-tasks") && small.ends_with("nothing"));
+    }
+
+    #[test]
+    fn a_huge_story_and_related_issues_stay_under_the_refine_limit() {
+        let huge = "y".repeat(300_000);
+        let related: Vec<String> = (0..RELATED_MAX).map(|_| huge.clone()).collect();
+        let s = seed("ABC-1", &huge, &related, &huge);
+        assert!(s.chars().count() <= SEED_BUDGET, "{}", s.chars().count());
+        assert!(s.contains("## Story ABC-1"));
     }
 }
