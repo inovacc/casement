@@ -862,9 +862,9 @@ const SEND_JS: &str = r#"({r:(()=>{const b=[...document.querySelectorAll('form b
 /// What the last answer of the chat holds (observed 2026-12-10: a delivered file is two buttons in the last
 /// `[data-response-body]`, `Open preview of <file name>` and `Download file`): how many answers, how many buttons whose
 /// `aria-label` is exactly `Download file`, and the file name after `Open preview of ` (16 characters).
-const CARD_JS: &str = r#"(()=>{const all=[...document.querySelectorAll('[data-response-body]')];const last=all[all.length-1];if(!last)return {bodies:0,downloads:0,name:''};const bs=[...last.querySelectorAll('button')];const dl=bs.filter(b=>b.getAttribute('aria-label')==='Download file').length;const pv=bs.map(b=>b.getAttribute('aria-label')||'').find(a=>a.startsWith('Open preview of '));return {bodies:all.length,downloads:dl,name:pv?pv.slice(16):''}})()"#;
+const CARD_JS: &str = r#"(()=>{const all=[...document.querySelectorAll('[data-response-body]')].filter(e=>e.textContent.trim()||e.querySelector('button'));const last=all[all.length-1];if(!last)return {bodies:0,downloads:0,name:''};const bs=[...last.querySelectorAll('button')];const dl=bs.filter(b=>b.getAttribute('aria-label')==='Download file').length;const pv=bs.map(b=>b.getAttribute('aria-label')||'').find(a=>a.startsWith('Open preview of '));return {bodies:all.length,downloads:dl,name:pv?pv.slice(16):''}})()"#;
 /// Presses the last answer's `Download file` button when it is still the only one there (checked in the same expression).
-const DOWNLOAD_JS: &str = r#"(()=>{const all=[...document.querySelectorAll('[data-response-body]')];const last=all[all.length-1];if(!last)return {r:'changed'};const dl=[...last.querySelectorAll('button')].filter(b=>b.getAttribute('aria-label')==='Download file');if(dl.length!==1)return {r:'changed'};dl[0].click();return {r:'clicked'}})()"#;
+const DOWNLOAD_JS: &str = r#"(()=>{const all=[...document.querySelectorAll('[data-response-body]')].filter(e=>e.textContent.trim()||e.querySelector('button'));const last=all[all.length-1];if(!last)return {r:'changed'};const dl=[...last.querySelectorAll('button')].filter(b=>b.getAttribute('aria-label')==='Download file');if(dl.length!==1)return {r:'changed'};dl[0].click();return {r:'clicked'}})()"#;
 
 fn sidebar_ids(page: &Webview, name: &str) -> Vec<String> {
     for _ in 0..10 {
