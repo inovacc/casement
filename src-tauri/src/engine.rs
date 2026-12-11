@@ -269,6 +269,22 @@ pub(crate) fn words() -> Words {
 }
 
 /// The panel's answer shape (`TurnAnswer` in `core/web/panel/src/host.ts`).
+/// Points the engine's `infer` at `route`: the earlier application `engine.rs:1155-1169`: the route's name is the model, the wire
+/// is the binding's path for the route, the credential goes in the binding's header, the operation id in its own.
+fn point_route<S: lumi::records::Store>(engine: &mut Engine<S>, cfg: &lumi::platform::Config, route: Option<&str>) {
+    let r = &mut engine.config_mut().route;
+    r.credential_state = CredentialState::Configured;
+    r.model = route.unwrap_or("none").to_owned();
+    r.route = route.map(str::to_owned);
+    let base = cfg.base_address.clone().filter(|a| !a.is_empty()).unwrap_or_else(|| InovaCc.default_base().to_owned());
+    let mut wire = Wire::new(&base, &InovaCc.path(WireOperation::Infer, route).unwrap_or_default());
+    wire.headers.push(("content-type".into(), "application/json".into()));
+    wire.operation_id_header = InovaCc.operation_id_header().map(str::to_owned);
+    let (name, prefix) = InovaCc.credential_header();
+    wire.credential_header = Some((name.to_owned(), prefix.to_owned()));
+    r.wire = wire;
+}
+
 fn failure(code: &str) -> Value {
     json!({"kind": "failure", "code": code})
 }
@@ -361,21 +377,8 @@ pub fn run(app: AppHandle, jobs: Receiver<Job>) {
             let _ = job.reply.send(failure(code));
             continue;
         }
-        {
-            // the earlier application `engine.rs:1155-1169`: the route's name is the model, the wire is the binding's path for the route, the credential
-            // goes in the binding's header, the operation id in its own.
-            let r = &mut engine.config_mut().route;
-            r.credential_state = CredentialState::Configured;
-            r.model = infer.clone().unwrap_or_else(|| "none".into());
-            r.route = infer.clone();
-            let base = cfg.base_address.clone().filter(|a| !a.is_empty()).unwrap_or_else(|| InovaCc.default_base().to_owned());
-            let mut wire = Wire::new(&base, &InovaCc.path(WireOperation::Infer, infer.as_deref()).unwrap_or_default());
-            wire.headers.push(("content-type".into(), "application/json".into()));
-            wire.operation_id_header = InovaCc.operation_id_header().map(str::to_owned);
-            let (name, prefix) = InovaCc.credential_header();
-            wire.credential_header = Some((name.to_owned(), prefix.to_owned()));
-            r.wire = wire;
-        }
+        let mut infer = infer;
+        point_route(&mut engine, &cfg, infer.as_deref());
         // One episode per turn, stored before anything is sent; its steps are recorded under it. Not stored, the turn does not start.
         let Ok(episode) = store.open_episode("turn", "person", "turn", chrono::Utc::now()) else {
             let _ = job.reply.send(failure(history::STEP_UNRECORDED));
@@ -402,34 +405,51 @@ pub fn run(app: AppHandle, jobs: Receiver<Job>) {
             steps: &mut steps,
             waiting: &mut waiting,
         };
-        let session = current.get();
-        let input = SendInput::panel(session, &job.text, Screen::new("/", None, None));
-        let (answer, failed) = match engine.send(&mut deps, input) {
-            Sent::Refused { code } => (failure(&code), Some(code)),
-            Sent::Done(result) => {
-                current.set(Some(result.session.id));
-                match &result.error_code {
-                    Some(code) => (failure(code), Some(code.clone())),
-                    // The answer's stored traces, each failed one with its code, so the panel can say why a step failed (R-13.16).
-                    None => {
-                        let traces: Vec<Value> = result
-                            .answer
-                            .as_ref()
-                            .map(|m| m.tool_traces.iter().map(crate::conversations::trace).collect())
-                            .unwrap_or_default();
-                        (json!({"kind": "text", "text": result.text, "traces": traces}), None)
+        let mut session = current.get();
+        // A route Casement chose (none written in `platform.json`) that the platform refuses for this key is not chosen again
+        // (spec/20 section 4.1.1 step 9), and the same question goes at once to the next listed route that is not refused, so
+        // the person does not pay one failed question per refused route. Seen on 2026-12-11 on another machine: chat-5 was
+        // refused on infer's native path while the same key listed ten routes. The walk ends at an answer, at any other code,
+        // or when no route is left; each try is one request the person's question already asked for.
+        // Codex review, PR 35: a try that ran a tool is never repeated (the tool would run twice), and every try goes to the
+        // session the first one opened. That session keeps each try as it happened: the question, the refused answer with its
+        // code, then the question again under the next route.
+        let chosen = cfg.routes.infer.as_deref().is_none_or(str::is_empty);
+        let (answer, failed) = loop {
+            let input = SendInput::panel(session, &job.text, Screen::new("/", None, None));
+            let mut tools_ran = false;
+            let (answer, failed) = match engine.send(&mut deps, input) {
+                Sent::Refused { code } => (failure(&code), Some(code)),
+                Sent::Done(result) => {
+                    current.set(Some(result.session.id));
+                    session = Some(result.session.id);
+                    tools_ran = result.path.contains(&lumi::turn::TurnState::Dispatching);
+                    match &result.error_code {
+                        Some(code) => (failure(code), Some(code.clone())),
+                        // The answer's stored traces, each failed one with its code, so the panel can say why a step failed (R-13.16).
+                        None => {
+                            let traces: Vec<Value> = result
+                                .answer
+                                .as_ref()
+                                .map(|m| m.tool_traces.iter().map(crate::conversations::trace).collect())
+                                .unwrap_or_default();
+                            (json!({"kind": "text", "text": result.text, "traces": traces}), None)
+                        }
                     }
                 }
+            };
+            if tools_ran || !(chosen && failed.as_deref().is_some_and(crate::platform_setup::passes_over)) {
+                break (answer, failed);
+            }
+            let Some(refused) = infer.take() else { break (answer, failed) };
+            crate::platform_setup::refuse(&refused);
+            infer = crate::platform_setup::route(&app);
+            match infer.as_deref() {
+                Some(next) if next != refused => point_route(&mut engine, &cfg, Some(next)),
+                _ => break (answer, failed),
             }
         };
         // The episode's end: `done`, or `failed` with the code the turn answered. A write that fails leaves it with no end.
-        // A route Casement chose (none written in `platform.json`) that the platform refused for this key is not chosen again:
-        // the next turn takes the next listed route (spec/20 section 4.1.1 step 9).
-        if failed.as_deref() == Some(crate::platform_setup::ROUTE_FORBIDDEN) && cfg.routes.infer.as_deref().is_none_or(str::is_empty) {
-            if let Some(route) = infer.as_deref() {
-                crate::platform_setup::refuse(route);
-            }
-        }
         let outcome = if failed.is_some() { "failed" } else { "done" };
         let _ = store.close_episode(&episode, outcome, failed.as_deref(), current.get(), chrono::Utc::now());
         let _ = job.reply.send(answer);

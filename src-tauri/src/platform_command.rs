@@ -61,7 +61,26 @@ fn discover_shape(app: &AppHandle) -> Result<String, String> {
                     .map(|a| format!("yes, routes [{}]", a.routes.join(", ")))
                     .unwrap_or_else(|| "no".into());
                 let ids = crate::platform_setup::routes_of(&body).map(|r| format!("; data ids [{}]", r.join(", "))).unwrap_or_default();
-                format!("HTTP {status}; fields: {keys}; first data row fields: {first}; read as discover: {parsed}{ids}")
+                // Each row's id with its owner and endpoint (names the platform publishes, never the key): which path a route serves.
+                let rows: Vec<String> = json
+                    .get("data")
+                    .and_then(|d| d.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|r| {
+                                let field = |k: &str| r.get(k).map(|v| v.as_str().map(str::to_owned).unwrap_or_else(|| v.to_string()));
+                                Some(format!(
+                                    "{} (owned_by {}, endpoint {})",
+                                    field("id")?,
+                                    field("owned_by").unwrap_or_default(),
+                                    field("endpoint").unwrap_or_default()
+                                ))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let rows = if rows.is_empty() { String::new() } else { format!("; rows: {}", rows.join("; ")) };
+                format!("HTTP {status}; fields: {keys}; first data row fields: {first}; read as discover: {parsed}{ids}{rows}")
             }
         };
         lines.push(format!("{path}: {line}"));
