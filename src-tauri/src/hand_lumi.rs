@@ -115,7 +115,7 @@ pub(crate) fn entry(app: AppHandle) -> Entry {
         let hand = state.0.lock().map_err(|_| ToolError::reason("desktop.unavailable", "The desktop hand's state is unavailable"))?;
         let Some(hand) = hand.as_ref().cloned() else { return Err(ToolError::reason("learning.disabled", "enable session debug with /debug on first")); };
         let mut output = run_recipe(&app, args["recipe"].as_str().unwrap_or_default())?;
-        if let Value::Object(map) = &mut output.json { map.insert("hand_state".into(), hand.state()); }
+        if let Value::Object(map) = &mut output.json { map.insert("hand".into(), json!({"motus": hand.version})); }
         Ok(output)
     })).untrusted(true)
 }
@@ -170,7 +170,7 @@ fn run_recipe(app: &AppHandle, recipe: &str) -> Result<ReadOutput, ToolError> {
 }
 
 #[derive(Default)]
-pub(crate) struct DebugState(Mutex<Option<Arc<hand::Hand>>>, Mutex<HashMap<String, LearnedRecipe>>);
+pub(crate) struct DebugState(Mutex<Option<Arc<crate::motus_bin::Motus>>>, Mutex<HashMap<String, LearnedRecipe>>);
 
 #[tauri::command]
 pub(crate) fn lumi_debug_status(webview: Webview, state: State<'_, DebugState>) -> Result<bool, String> {
@@ -181,17 +181,32 @@ pub(crate) fn lumi_debug_status(webview: Webview, state: State<'_, DebugState>) 
 }
 
 #[tauri::command]
-pub(crate) fn lumi_debug_mode(webview: Webview, enabled: Option<bool>, state: State<'_, DebugState>) -> Result<bool, String> {
+pub(crate) async fn lumi_debug_mode(
+    app: AppHandle,
+    webview: Webview,
+    enabled: Option<bool>,
+    state: State<'_, DebugState>,
+) -> Result<bool, String> {
     if webview.label() != "lumi" {
         return Err("Session debug is controlled only from Lumi.".into());
     }
-    let mut hand = state.0.lock().map_err(|_| "Debug mode state is unavailable".to_owned())?;
-    if enabled == Some(true) && hand.is_none() {
-        *hand = Some(Arc::new(hand::Hand::start().map_err(|e| format!("The desktop hand could not start: {e}"))?));
+    let running = state.0.lock().map(|hand| hand.is_some()).map_err(|_| "Debug mode state is unavailable".to_owned())?;
+    if enabled == Some(true) && !running {
+        // Motus runs as its own program: the latest release, downloaded and checked, then its server.
+        let root = app.path().app_local_data_dir().map_err(|e| e.to_string())?.join("tools").join("motus");
+        let motus = tauri::async_runtime::spawn_blocking(move || {
+            let motus = crate::motus_bin::ensure(&root)?;
+            motus.serve()?;
+            Ok::<_, String>(motus)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("The desktop hand could not start: {e}"))?;
+        *state.0.lock().map_err(|_| "Debug mode state is unavailable".to_owned())? = Some(Arc::new(motus));
     } else if enabled == Some(false) {
-        *hand = None;
+        *state.0.lock().map_err(|_| "Debug mode state is unavailable".to_owned())? = None;
     }
-    Ok(hand.is_some())
+    Ok(state.0.lock().map(|hand| hand.is_some()).unwrap_or(false))
 }
 
 /// One operator-entered desktop-hand action from the Lumi debug console.
@@ -212,43 +227,11 @@ pub(crate) async fn lumi_hand_action(
         .as_ref()
         .cloned()
         .ok_or_else(|| "Enable session debug first with /debug on.".to_owned())?;
-    let number =
-        |key: &str| arguments[key].as_i64().and_then(|n| i32::try_from(n).ok()).ok_or_else(|| "Invalid command arguments.".to_owned());
-    match action.as_str() {
-        "state" => Ok(hand.state()),
-        "click" => Ok(hand.click(number("x")?, number("y")?, hand::Button::Left, None).await),
-        "key" => {
-            let combo = arguments["combo"]
-                .as_str()
-                .filter(|v| !v.is_empty() && v.len() <= 64)
-                .ok_or_else(|| "Invalid command arguments.".to_owned())?;
-            Ok(hand.key(combo, None).await)
-        }
-        "type" => {
-            let text = arguments["text"]
-                .as_str()
-                .filter(|v| !v.is_empty() && v.len() <= 1024)
-                .ok_or_else(|| "Invalid command arguments.".to_owned())?;
-            crate::composer_screen(text)?;
-            Ok(hand.type_text(text, None).await)
-        }
-        "scroll" => {
-            let dx = number("dx")?;
-            let dy = number("dy")?;
-            if dx.unsigned_abs() > 40 || dy.unsigned_abs() > 40 {
-                return Err("Scroll is limited to 40 notches per axis.".into());
-            }
-            Ok(hand.scroll(number("x")?, number("y")?, dx, dy, None).await)
-        }
-        "wait" => {
-            let ms = arguments["milliseconds"]
-                .as_u64()
-                .filter(|n| *n <= 10_000)
-                .ok_or_else(|| "Wait is limited to 10000 milliseconds.".to_owned())?;
-            Ok(hand.wait(ms).await)
-        }
-        _ => Err("Use state, click, key, type, scroll or wait.".into()),
+    let (tool, args) = crate::motus_bin::action(&action, &arguments)?;
+    if let Some(text) = args["text"].as_str() {
+        crate::composer_screen(text)?;
     }
+    tauri::async_runtime::spawn_blocking(move || hand.tool(tool, &args)).await.map_err(|e| e.to_string())?
 }
 
 /// Performs one explicit page-native click on a unique non-submit button in the selected page.

@@ -61,6 +61,7 @@ mod mail_lumi;
 mod map_command;
 mod meaning;
 mod measure;
+mod motus_bin;
 mod observer;
 mod outbound;
 mod pack_host;

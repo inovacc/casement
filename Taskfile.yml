@@ -120,6 +120,11 @@ tasks:
     cmds:
       - '"${CARGO_TARGET_DIR:-target}/debug/casement{{exeExt}}" {{.CLI_ARGS}}'
 
+  run:release:
+    desc: Start the release build of task build:release, frontend inside it, compiling nothing (no task ui:dev needed)
+    cmds:
+      - '"${CARGO_TARGET_DIR:-target}/release/casement{{exeExt}}" {{.CLI_ARGS}}'
+
   # The copy the installer of task package put on this computer (per user, under %LOCALAPPDATA%\Casement): the release
   # build with its worker beside it, the frontend inside it, no task ui:dev needed.
   run:installed:
