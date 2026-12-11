@@ -361,6 +361,46 @@ impl Drop for Busy {
     }
 }
 
+/// One line to the shell's standard error and to `schedule.log`, in the folder of `supervisor.log` (operator, 2026-12-11: what
+/// the scheduler read and decided must be checked in the logs; BUGS `B-no-log-for-lumi-or-the-agent-channel`). The state itself
+/// stays in the database; this is its trace. A log that cannot be written stops nothing.
+pub(crate) fn log(app: &AppHandle, line: &str) {
+    use std::io::Write;
+    let line = format!("{} schedule: {line}", Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+    let _ = writeln!(std::io::stderr(), "{line}");
+    let Ok(folder) = app.path().app_local_data_dir().map(|d| d.join("logs")) else { return };
+    let _ = std::fs::create_dir_all(&folder);
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(folder.join("schedule.log")) {
+        let _ = writeln!(file, "{line}");
+    }
+}
+
+/// What the database says of `job` at `now`, in one line: its command, whether it is on, its latest run (start, end and the
+/// first line of its result), whether it is due and when next.
+fn state_line(job: &Job, now: DateTime<Utc>, started_this_run: bool) -> String {
+    let result = job.last_result.as_deref().and_then(|r| r.lines().next()).unwrap_or("none");
+    let result: String = result.chars().take(120).collect();
+    let due_now = job.enabled
+        && allowed(&job.application, &job.command)
+        && due(now, job.last_started_at(), job.every_minutes, job.at_start, started_this_run);
+    let next = next_due(now, job.last_started_at(), job.every_minutes)
+        .map_or_else(|| "none".to_owned(), |t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
+    format!(
+        "job {} @{} {}: {}, at start {}, every {} min; last start {}, last end {}, last result \"{}\"; due now {}, next {}",
+        job.id,
+        job.application,
+        job.command,
+        if job.enabled { "on" } else { "off" },
+        if job.at_start { "yes" } else { "no" },
+        job.every_minutes.map_or_else(|| "-".to_owned(), |m| m.to_string()),
+        job.last_started.as_deref().unwrap_or("never"),
+        job.last_ended.as_deref().unwrap_or("never"),
+        result,
+        if due_now { "yes" } else { "no" },
+        next,
+    )
+}
+
 /// Runs one job now, by the path the start job has always used; `false` for a job that is not on the list, or whose previous
 /// run is still going. The run records itself (`app_state::note_ran_unattended`).
 fn run_job(app: &AppHandle, application: &str, command: &str) -> bool {
@@ -376,11 +416,14 @@ fn run_job(app: &AppHandle, application: &str, command: &str) -> bool {
 }
 
 fn jobs_of(app: &AppHandle) -> Option<Vec<Job>> {
-    let broker = app.try_state::<Arc<Broker>>()?;
+    let Some(broker) = app.try_state::<Arc<Broker>>() else {
+        log(app, "the database is not available; no job read");
+        return None;
+    };
     match jobs(&broker) {
         Ok(rows) => Some(rows),
         Err(e) => {
-            eprintln!("schedule: {e}");
+            log(app, &format!("the jobs could not be read: {e}"));
             None
         }
     }
@@ -395,12 +438,26 @@ pub(crate) fn start(app: &AppHandle) {
     let spawned = std::thread::Builder::new().name("schedule-at-start".to_owned()).spawn(move || {
         std::thread::sleep(crate::instagram::START_DELAY);
         let Some(rows) = jobs_of(&at_start) else { return };
-        for job in pick_due(&rows, Utc::now(), false).into_iter().filter(|j| j.at_start) {
-            run_job(&at_start, &job.application, &job.command);
+        let now = Utc::now();
+        log(&at_start, &format!("start: {} job(s) read from the database", rows.len()));
+        for job in &rows {
+            log(&at_start, &state_line(job, now, false));
+        }
+        for job in pick_due(&rows, now, false).into_iter().filter(|j| j.at_start) {
+            log(&at_start, &format!("job {}: running at start", job.id));
+            let ran = run_job(&at_start, &job.application, &job.command);
+            log(
+                &at_start,
+                &format!(
+                    "job {}: {}",
+                    job.id,
+                    if ran { "ended" } else { "not run (not on the allowed list, or its previous run is still going)" }
+                ),
+            );
         }
     });
     if let Err(e) = spawned {
-        eprintln!("schedule: the start thread did not start: {e}");
+        log(app, &format!("the start thread did not start: {e}"));
     }
     let timer = app.clone();
     let spawned = std::thread::Builder::new().name("schedule-tick".to_owned()).spawn(move || {
@@ -414,12 +471,22 @@ pub(crate) fn start(app: &AppHandle) {
                     continue;
                 }
                 attempted.insert(job.id, Instant::now());
-                run_job(&timer, &job.application, &job.command);
+                log(&timer, &state_line(job, Utc::now(), true));
+                log(&timer, &format!("job {}: running, its interval has passed", job.id));
+                let ran = run_job(&timer, &job.application, &job.command);
+                log(
+                    &timer,
+                    &format!(
+                        "job {}: {}",
+                        job.id,
+                        if ran { "ended" } else { "not run (not on the allowed list, or its previous run is still going)" }
+                    ),
+                );
             }
         }
     });
     if let Err(e) = spawned {
-        eprintln!("schedule: the timer thread did not start: {e}");
+        log(app, &format!("the timer thread did not start: {e}"));
     }
 }
 
@@ -456,6 +523,35 @@ mod tests {
 
     fn utc() -> chrono::FixedOffset {
         chrono::FixedOffset::east_opt(0).unwrap()
+    }
+
+    #[test]
+    fn the_state_line_says_what_the_database_holds_and_whether_the_job_is_due() {
+        let job = Job {
+            id: 1,
+            application: "instagram".into(),
+            command: "collect-at-start".into(),
+            every_minutes: Some(720),
+            at_start: true,
+            enabled: true,
+            last_started: Some("2026-12-09T10:00:00Z".into()),
+            last_ended: Some("2026-12-09T10:02:00Z".into()),
+            last_result: Some("1. read 18, 17 new\n2. media".into()),
+        };
+        let line = state_line(&job, t(21, 59, 59), true);
+        assert!(line.contains("last start 2026-12-09T10:00:00Z") && line.contains("last result \"1. read 18, 17 new\""), "{line}");
+        assert!(line.contains("due now no") && line.contains("next 2026-12-09T22:00:00Z"), "one second short of the interval: {line}");
+        assert!(state_line(&job, t(22, 0, 0), true).contains("due now yes"));
+        assert!(state_line(&job, t(11, 0, 0), false).contains("due now yes"), "an at-start job is due until it ran in this run");
+        let never = Job { last_started: None, last_ended: None, last_result: None, enabled: false, ..job };
+        let line = state_line(&never, t(11, 0, 0), true);
+        assert!(
+            line.contains(": off,")
+                && line.contains("last start never")
+                && line.contains("last result \"none\"")
+                && line.contains("due now no"),
+            "{line}"
+        );
     }
 
     #[test]

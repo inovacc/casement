@@ -846,23 +846,27 @@ fn may_run_again(last: Option<(&str, &str)>, now: chrono::DateTime<chrono::Utc>)
 /// scheduler calls this function for both, after [`START_DELAY`] at start.
 pub(crate) fn collect_job(app: &AppHandle) {
     if !crate::app_state::was_signed_in(app, "instagram") {
+        crate::schedule::log(app, "instagram collect: not run, Instagram was never signed in on this machine");
         return;
     }
     if let Err(why) = crate::app_state::start_job_may_run(app, "instagram", "collect-at-start", may_run_again) {
-        eprintln!("instagram at start: not run, {why}");
+        crate::schedule::log(app, &format!("instagram collect: not run, {why}"));
         return;
     }
     if COLLECTING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        crate::schedule::log(app, "instagram collect: not run, a collect is already going");
         return;
     }
-    if !RELEASING.load(std::sync::atomic::Ordering::SeqCst) {
+    if RELEASING.load(std::sync::atomic::Ordering::SeqCst) {
+        crate::schedule::log(app, "instagram collect: not run, a release of saved posts is going");
+    } else {
         let started = crate::app_state::stamp_now();
         let read = saved_run(app, true);
         let media = media_run(app);
         let release = release_run(app, true, usize::MAX);
         let result = format!("1. {read}\n2. {media}\n3. {release}");
         crate::app_state::note_ran_unattended(app, "instagram", "collect-at-start", &started, &result);
-        eprintln!("instagram at start: {result}");
+        crate::schedule::log(app, &format!("instagram collect: {}", result.replace('\n', " | ")));
     }
     COLLECTING.store(false, std::sync::atomic::Ordering::SeqCst);
 }
