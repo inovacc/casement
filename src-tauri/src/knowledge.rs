@@ -58,9 +58,10 @@ const MAIL_SOURCE: &str = "mail";
 const MEETING_SOURCE: &str = "meeting";
 /// The audit name of the write of a file.
 const FILE_KEPT: &str = "kb_item.file_kept";
-const FILE_ADD_USAGE: &str = "Usage: /kb add file <path> [#tag ...] (the path may be in double quotes; .txt, .md, .vtt and .srt files)";
+const FILE_ADD_USAGE: &str =
+    "Usage: /kb add file <path> [#tag ...] (the path may be in double quotes; .txt, .md, .docx, .vtt and .srt files)";
 
-const KB_USAGE: &str = "Use `/kb add [@<app>[:<account>]] [#tag ...]`, `/kb add file <path> [#tag ...]`, `/kb about <words> [#tag ...] [@source]`, `/kb list [#tag ...] [@source]`, `/kb sync calendar [days-back] [days-ahead]`, `/kb video <YouTube address> [language]` or `/kb status [video id]`.";
+const KB_USAGE: &str = "Use `/kb add [@<app>[:<account>]] [#tag ...]`, `/kb add file <path> [#tag ...]`, `/kb about <words> [#tag ...] [@source]`, `/kb list [#tag ...] [@source]`, `/kb sync calendar [days-back] [days-ahead]`, `/kb sync jira [days-back]`, `/kb video <YouTube address> [language]` or `/kb status [video id]`.";
 const ADD_USAGE: &str = "Usage: /kb add [@<app>[:<account>]] [#tag ...] or /kb add file <path> [#tag ...]";
 const ABOUT_USAGE: &str = "Usage: /kb about <words> [#tag ...] [@source]";
 const LIST_USAGE: &str = "Usage: /kb list [#tag ...] [@source]";
@@ -589,8 +590,29 @@ fn outcome(stored: Stored) -> kb_files::Outcome {
 fn add_file(app: &AppHandle, path_text: &str, tags: &[String]) -> Result<String, String> {
     let path = std::path::Path::new(path_text);
     let read = kb_files::read_file(path)?;
+    keep_prepared(app, path, read.format, &read.text, read.modified, tags, read.replacement_chars)
+}
+
+/// Keeps the knowledge base the platform made from a recording (`kb.md`, `text`) as one item of the source `meeting`, named after the
+/// recording `recording` and addressed by its `file:` address. Called from `video_kb.rs` (`run_local`) when a job on a local recording
+/// ends well; the recording itself is only named, never read. Blocking.
+pub(crate) fn keep_meeting(app: &AppHandle, recording: &std::path::Path, text: &str, modified: Option<i64>) -> Result<String, String> {
+    keep_prepared(app, recording, kb_files::Format::Markdown, text, modified, &[], 0)
+}
+
+/// What `add_file` and `keep_meeting` share: prepares the item of `path` from the decoded `text`, writes it through the broker with its
+/// `tags` and answers the sentence of what was kept.
+fn keep_prepared(
+    app: &AppHandle,
+    path: &std::path::Path,
+    format: kb_files::Format,
+    text: &str,
+    modified: Option<i64>,
+    tags: &[String],
+    replacement_chars: usize,
+) -> Result<String, String> {
     let now = Utc::now().timestamp();
-    let prepared = kb_files::prepare(path, read.format, &read.text, read.modified, now, MAX_TEXT, MAX_TITLE)?;
+    let prepared = kb_files::prepare(path, format, text, modified, now, MAX_TEXT, MAX_TITLE)?;
     let item = file_item(&prepared, now)?;
     let Some(broker) = app.try_state::<Arc<Broker>>() else {
         return Err("The database is not available; nothing was kept.".to_owned());
@@ -604,7 +626,7 @@ fn add_file(app: &AppHandle, path_text: &str, tags: &[String]) -> Result<String,
         })
         .map_err(|_| "The database refused the item; nothing was kept.".to_owned())?;
     let file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    Ok(kb_files::kept_text(outcome(stored), &prepared, &file_name, tags, read.replacement_chars))
+    Ok(kb_files::kept_text(outcome(stored), &prepared, &file_name, tags, replacement_chars))
 }
 
 /// The source of a calendar item, and the source word that selects the calendar alone (`/kb about <words> @calendar`).
@@ -621,7 +643,7 @@ const CALENDAR_CEILING: usize = 2_000;
 const DEFAULT_BACK: u32 = 90;
 const DEFAULT_AHEAD: u32 = 60;
 const MAX_DAYS: u32 = 730;
-const SYNC_USAGE: &str = "Usage: /kb sync calendar [days-back] [days-ahead]";
+const SYNC_USAGE: &str = "Usage: /kb sync calendar [days-back] [days-ahead] or /kb sync jira [days-back]";
 
 /// One number of days: a whole number from 0 to 730.
 fn parse_days(word: &str) -> Result<u32, String> {
@@ -779,6 +801,217 @@ fn sync_calendar(app: &AppHandle, back: u32, ahead: u32, offset: FixedOffset) ->
     Ok(calendar_text(events.len(), skipped, &day(from.timestamp(), offset), &day(to.timestamp(), offset), &tally, more))
 }
 
+/// The source of a Jira item, and the source word that selects Jira alone (`/kb about <words> @jira`).
+const JIRA_SOURCE: &str = "jira";
+/// The kind of an item that is a Jira issue.
+const KIND_ISSUE: &str = "issue";
+/// The audit name of the Jira write.
+const JIRA_SYNCED: &str = "kb_item.jira_synced";
+/// The most characters of an issue's description.
+const MAX_ISSUE_BODY: usize = 20_000;
+/// The most issues one `/kb sync jira` reads.
+const JIRA_CEILING: usize = 2_000;
+/// The issues one page of the site's search answers (`maxResults`).
+const JIRA_PAGE: usize = 100;
+/// Days back when none is typed.
+const DEFAULT_JIRA_BACK: u32 = 365;
+const JIRA_USAGE: &str = "Usage: /kb sync jira [days-back]";
+/// The fields asked of the site's search.
+const JIRA_FIELDS: &str = "summary,description,status,project,updated,issuetype";
+/// The sentence when no Jira page of an Atlassian site is open.
+const JIRA_NOT_OPEN: &str =
+    "Open Jira in Casement (`/app jira`) and go to the Atlassian site first: the issues are read by its signed-in page.";
+
+/// The days back of `/kb sync jira [days-back]` (365 when not typed; 0 to 730). `rest` is what follows the word `sync`, the word
+/// `jira` first.
+fn parse_jira_sync(rest: &str) -> Result<u32, String> {
+    let mut words = rest.split_whitespace();
+    if !words.next().is_some_and(|w| w.eq_ignore_ascii_case(JIRA_SOURCE)) {
+        return Err(SYNC_USAGE.to_owned());
+    }
+    let back = words.next().map_or(Ok(DEFAULT_JIRA_BACK), parse_days)?;
+    if words.next().is_some() {
+        return Err(JIRA_USAGE.to_owned());
+    }
+    Ok(back)
+}
+
+/// The line that reads one page of the site's issue search from inside the signed-in page: the issues updated in the last `days`
+/// days, newest first, `JIRA_PAGE` at a time, from the page `token` names (none for the first). The JQL and the token are written
+/// as JSON strings, so a quote or a backslash in either cannot leave the string. The line answers the page's body, or
+/// `{ refused: <status> }` when the site did not answer 200.
+fn jira_page_line(days: u32, token: Option<&str>) -> String {
+    let jql = serde_json::to_string(&format!("updated >= -{days}d order by updated desc")).unwrap_or_default();
+    let mut params = format!("jql: {jql}, maxResults: \"{JIRA_PAGE}\", fields: \"{JIRA_FIELDS}\"");
+    if let Some(token) = token {
+        params.push_str(&format!(", nextPageToken: {}", serde_json::to_string(token).unwrap_or_default()));
+    }
+    format!("fetch(\"/rest/api/2/search/jql?\" + new URLSearchParams({{ {params} }})).then(r => r.ok ? r.json() : {{ refused: r.status }})")
+}
+
+/// One issue the site returned, its text cleaned and its time read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct JiraIssue {
+    key: String,
+    summary: String,
+    description: Option<String>,
+    status: String,
+    project: String,
+    issuetype: String,
+    /// `fields.updated` as unix seconds.
+    updated: i64,
+}
+
+/// One page of the search: its issues, the token of the next page (none on the last), and how many issues were skipped.
+#[derive(Debug, PartialEq, Eq)]
+struct JiraPage {
+    issues: Vec<JiraIssue>,
+    next: Option<String>,
+    skipped: usize,
+}
+
+/// The page `value` (the body of one search answer) as issues. An issue with no key of the form `ABC-12`, no summary or a time that
+/// does not parse is skipped and counted. `{ refused: <status> }` is an error naming the status.
+fn parse_jira_page(value: &Value) -> Result<JiraPage, String> {
+    if let Some(status) = value.get("refused") {
+        let status = status.as_u64().map_or_else(|| "an unknown status".to_owned(), |n| n.to_string());
+        return Err(format!("The Jira site refused the search (status {status})."));
+    }
+    let Some(list) = value.get("issues").and_then(Value::as_array) else {
+        return Err("The Jira site answered something other than a list of issues.".to_owned());
+    };
+    let text = |v: &Value| v.as_str().map(|s| display(s, MAX_TITLE)).unwrap_or_default();
+    let mut issues = Vec::new();
+    let mut skipped = 0usize;
+    for raw in list {
+        let fields = &raw["fields"];
+        let key = raw["key"].as_str().unwrap_or_default().trim().to_owned();
+        let summary = text(&fields["summary"]);
+        let updated = fields["updated"]
+            .as_str()
+            .and_then(|t| DateTime::parse_from_str(t.trim(), "%Y-%m-%dT%H:%M:%S%.f%z").ok())
+            .map(|t| t.timestamp());
+        let (true, false, Some(updated)) = (crate::jira_record::is_key(&key), summary.is_empty(), updated) else {
+            skipped = skipped.saturating_add(1);
+            continue;
+        };
+        issues.push(JiraIssue {
+            key,
+            summary,
+            description: fields["description"].as_str().map(str::to_owned),
+            status: text(&fields["status"]["name"]),
+            project: text(&fields["project"]["key"]),
+            issuetype: text(&fields["issuetype"]["name"]),
+            updated,
+        });
+    }
+    let next = value.get("nextPageToken").and_then(Value::as_str).filter(|t| !t.is_empty()).map(str::to_owned);
+    Ok(JiraPage { issues, next, skipped })
+}
+
+/// An issue as an item: the key is the item's key (a second sync of the same issue replaces it, `UNIQUE(source, key)`), the title is
+/// `<KEY> · <summary>`, the body is a line `project · type · status` and the description cut to 20000 characters, the address is the
+/// issue's page on `site`, the time is its last update.
+fn issue_item(site: &str, i: &JiraIssue, now: i64) -> NewItem {
+    let header: Vec<&str> = [i.project.as_str(), i.issuetype.as_str(), i.status.as_str()].into_iter().filter(|w| !w.is_empty()).collect();
+    let mut body = header.join(" · ");
+    let description = clean_text(i.description.as_deref().unwrap_or_default());
+    let description = description.trim();
+    if !description.is_empty() {
+        if !body.is_empty() {
+            body.push_str("\n\n");
+        }
+        body.push_str(&kb_files::cut_chars(description, MAX_ISSUE_BODY).0);
+    }
+    NewItem {
+        source: JIRA_SOURCE.to_owned(),
+        kind: KIND_ISSUE.to_owned(),
+        key: i.key.clone(),
+        title: clean_title(&format!("{} · {}", i.key, i.summary)),
+        url: clean_url(&format!("{}/browse/{}", site.trim_end_matches('/'), i.key)).unwrap_or_default(),
+        at: i.updated,
+        hash: sha256_hex(&body),
+        body,
+        added_at: now,
+    }
+}
+
+/// The reply of `/kb sync jira`.
+fn jira_text(read: usize, skipped: usize, host: &str, days: u32, tally: &Tally, more: bool) -> String {
+    let mut text = format!(
+        "Jira: {read} issues of {host} updated in the last {days} days: {} added, {} updated, {} unchanged.",
+        tally.added, tally.updated, tally.unchanged
+    );
+    if skipped > 0 {
+        text.push_str(&format!(" {skipped} had no usable key, summary or time and were not kept."));
+    }
+    if more {
+        text.push_str(&format!(" There were more than {JIRA_CEILING}; the rest was not read."));
+    }
+    text
+}
+
+/// `/kb sync jira`: reads, through the signed-in Jira page, the issues of its Atlassian site updated in the last `days` days and keeps
+/// them. Blocking.
+fn sync_jira(app: &AppHandle, days: u32) -> Result<String, String> {
+    let page = crate::tabs::page_of(app, &["jira"]).ok_or_else(|| JIRA_NOT_OPEN.to_owned())?;
+    let url = page.url().map_err(|e| e.to_string())?;
+    let host = url.host_str().filter(|h| h.ends_with(".atlassian.net")).map(str::to_owned).ok_or_else(|| JIRA_NOT_OPEN.to_owned())?;
+    let site = url.origin().ascii_serialization();
+    let mut issues: Vec<JiraIssue> = Vec::new();
+    let (mut skipped, mut more) = (0usize, false);
+    let mut token: Option<String> = None;
+    // A token Jira gave twice would read the same page again (Codex review of pull request 24): the sync stops and keeps nothing.
+    let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut ended = false;
+    for _ in 0..=JIRA_CEILING.div_ceil(JIRA_PAGE) {
+        let answer = crate::tabs::run_in(&page, &jira_page_line(days, token.as_deref()))?;
+        if let Some(why) = answer.get("error").and_then(Value::as_str) {
+            return Err(format!("The Jira page could not run the search: {}", display(why, LINE_MAX)));
+        }
+        let got = parse_jira_page(&answer["value"])?;
+        skipped = skipped.saturating_add(got.skipped);
+        let empty = got.issues.is_empty();
+        issues.extend(got.issues);
+        token = got.next;
+        if let Some(next) = &token {
+            if !seen.insert(next.clone()) {
+                return Err("Jira gave the same page token twice, so the search would read one page again; nothing was kept.".to_owned());
+            }
+        }
+        if issues.len() >= JIRA_CEILING {
+            more = issues.len() > JIRA_CEILING || token.is_some();
+            issues.truncate(JIRA_CEILING);
+            ended = true;
+            break;
+        }
+        if token.is_none() || empty {
+            // An empty page that still names a next one ends the read cut, not complete.
+            more = token.is_some();
+            ended = true;
+            break;
+        }
+    }
+    // The page bound reached with a token still given: the read is cut, and the answer says so.
+    if !ended {
+        more = true;
+    }
+    let now = Utc::now().timestamp();
+    let items: Vec<NewItem> = issues.iter().map(|i| issue_item(&site, i, now)).collect();
+    let Some(broker) = app.try_state::<Arc<Broker>>() else {
+        return Err("The database is not available; nothing was kept.".to_owned());
+    };
+    let stamp = crate::app_state::stamp_now();
+    let tally = broker
+        .shell_write(crate::app_state::DOMAIN, &format!("kb-{stamp}"), JIRA_SYNCED, |conn| {
+            let tally = sync_items(conn, &items)?;
+            let written = tally.added.saturating_add(tally.updated);
+            Ok((tally, u64::try_from(written).unwrap_or(u64::MAX)))
+        })
+        .map_err(|_| "The database refused the issues; nothing was kept.".to_owned())?;
+    Ok(jira_text(items.len(), skipped, &host, days, &tally, more))
+}
+
 /// `/kb about`: the knowledge items and the kept messages, in one reply. A failure of the mail store is told in fixed words.
 fn about(broker: &Broker, filters: &Filters, offset: FixedOffset) -> Result<String, String> {
     let words = query_words(&filters.words.join(" "));
@@ -826,6 +1059,10 @@ pub(crate) async fn kb_knowledge(args: String, app: AppHandle) -> Result<String,
             tauri::async_runtime::spawn_blocking(move || add(&app, &view, &app_word, &typed)).await.map_err(|e| e.to_string())?
         }
         "sync" => {
+            if rest.split_whitespace().next().is_some_and(|w| w.eq_ignore_ascii_case(JIRA_SOURCE)) {
+                let days = parse_jira_sync(&rest)?;
+                return tauri::async_runtime::spawn_blocking(move || sync_jira(&app, days)).await.map_err(|e| e.to_string())?;
+            }
             let (back, ahead) = parse_sync(&rest)?;
             tauri::async_runtime::spawn_blocking(move || sync_calendar(&app, back, ahead, offset)).await.map_err(|e| e.to_string())?
         }
@@ -1238,6 +1475,112 @@ mod tests {
         let (from, to) = calendar_window(now, 2, 3).unwrap();
         assert_eq!((from.timestamp(), to.timestamp()), (8 * 86_400, 13 * 86_400));
         assert!(calendar_window(DateTime::<Utc>::MAX_UTC, 0, 730).is_none());
+    }
+
+    #[test]
+    fn the_days_of_a_jira_sync_are_read_and_bounded() {
+        assert_eq!(parse_jira_sync("jira").unwrap(), 365);
+        assert_eq!(parse_jira_sync("Jira 0").unwrap(), 0);
+        assert_eq!(parse_jira_sync("jira 730").unwrap(), 730);
+        assert!(parse_jira_sync("jira 731").unwrap_err().contains("0 to 730"));
+        assert!(parse_jira_sync("jira abc").unwrap_err().contains("0 to 730"));
+        assert_eq!(parse_jira_sync("jira 1 2").unwrap_err(), JIRA_USAGE);
+        assert_eq!(parse_jira_sync("mail").unwrap_err(), SYNC_USAGE);
+        assert!(SYNC_USAGE.contains("/kb sync jira"));
+    }
+
+    #[test]
+    fn the_jira_page_line_escapes_what_it_carries() {
+        let first = jira_page_line(365, None);
+        assert!(first.contains("jql: \"updated >= -365d order by updated desc\""), "{first}");
+        assert!(
+            first.contains("maxResults: \"100\"") && first.contains("fields: \"summary,description,status,project,updated,issuetype\"")
+        );
+        assert!(!first.contains("nextPageToken") && first.ends_with("{ refused: r.status })"), "{first}");
+        let next = jira_page_line(7, Some("a\"b\\c"));
+        assert!(next.contains("nextPageToken: \"a\\\"b\\\\c\""), "{next}");
+    }
+
+    fn jira_value() -> Value {
+        serde_json::json!({
+            "issues": [
+                { "key": "INV-80", "fields": { "summary": "Atualizar contratos", "description": "h3. Texto\nlinha", "status": { "name": "Tarefas pendentes" },
+                  "project": { "key": "INV" }, "issuetype": { "name": "História" }, "updated": "2026-12-01T10:20:30.000-0300" } },
+                { "key": "INV-81", "fields": { "summary": "Sem descricao", "description": null, "status": { "name": "Done" },
+                  "project": { "key": "INV" }, "issuetype": { "name": "Task" }, "updated": "2026-12-02T00:00:00.000+0000" } },
+                { "key": "nope", "fields": { "summary": "bad key", "updated": "2026-12-02T00:00:00.000+0000" } },
+                { "key": "INV-82", "fields": { "summary": "bad time", "updated": "yesterday" } },
+                { "key": "INV-83", "fields": { "summary": "  ", "updated": "2026-12-02T00:00:00.000+0000" } }
+            ],
+            "nextPageToken": "tok1",
+            "isLast": false
+        })
+    }
+
+    #[test]
+    fn a_jira_page_is_read_and_its_bad_issues_are_counted() {
+        let page = parse_jira_page(&jira_value()).unwrap();
+        assert_eq!((page.issues.len(), page.skipped, page.next.as_deref()), (2, 3, Some("tok1")));
+        let first = &page.issues[0];
+        assert_eq!(
+            (first.key.as_str(), first.summary.as_str(), first.status.as_str()),
+            ("INV-80", "Atualizar contratos", "Tarefas pendentes")
+        );
+        assert_eq!((first.project.as_str(), first.issuetype.as_str(), first.updated), ("INV", "História", 1_796_131_230));
+        assert_eq!(first.description.as_deref(), Some("h3. Texto\nlinha"));
+        assert_eq!(page.issues[1].description, None);
+        // the last page has no token; an empty token is none
+        let last = parse_jira_page(&serde_json::json!({ "issues": [], "isLast": true })).unwrap();
+        assert_eq!((last.issues.len(), last.next), (0, None));
+        let empty = parse_jira_page(&serde_json::json!({ "issues": [], "nextPageToken": "" })).unwrap();
+        assert_eq!(empty.next, None);
+        // a refused page and an answer that is not a search
+        assert!(parse_jira_page(&serde_json::json!({ "refused": 400 })).unwrap_err().contains("400"));
+        assert!(parse_jira_page(&serde_json::json!({ "errorMessages": ["x"] })).is_err());
+        assert!(parse_jira_page(&Value::Null).is_err());
+    }
+
+    #[test]
+    fn a_jira_issue_becomes_an_item_that_a_second_sync_replaces() {
+        let issues = parse_jira_page(&jira_value()).unwrap().issues;
+        let it = issue_item("https://x.atlassian.net", &issues[0], 500);
+        assert_eq!((it.source.as_str(), it.kind.as_str(), it.key.as_str()), ("jira", "issue", "INV-80"));
+        assert_eq!(it.title, "INV-80 · Atualizar contratos");
+        assert_eq!(it.url, "https://x.atlassian.net/browse/INV-80");
+        assert_eq!((it.at, it.added_at), (1_796_131_230, 500));
+        assert_eq!(it.body, "INV · História · Tarefas pendentes\n\nh3. Texto\nlinha");
+        assert_eq!(it.hash, sha256_hex(&it.body));
+        // no description: the header line alone; a description over the cap is cut
+        assert_eq!(issue_item("https://x.atlassian.net/", &issues[1], 1).body, "INV · Task · Done");
+        let mut long = issues[0].clone();
+        long.description = Some("d".repeat(MAX_ISSUE_BODY * 2));
+        assert_eq!(
+            issue_item("https://x.atlassian.net", &long, 1).body.chars().count(),
+            "INV · História · Tarefas pendentes\n\n".chars().count() + MAX_ISSUE_BODY
+        );
+        // twice: added, then unchanged; a new summary updates the same row, and `@jira` finds it
+        let conn = memory();
+        let items: Vec<NewItem> = issues.iter().map(|i| issue_item("https://x.atlassian.net", i, 10)).collect();
+        assert_eq!(sync_items(&conn, &items).unwrap(), Tally { added: 2, updated: 0, unchanged: 0 });
+        assert_eq!(sync_items(&conn, &items).unwrap(), Tally { added: 0, updated: 0, unchanged: 2 });
+        let mut renamed = issues.clone();
+        renamed[0].summary = "Contratos renovados".to_owned();
+        let again: Vec<NewItem> = renamed.iter().map(|i| issue_item("https://x.atlassian.net", i, 20)).collect();
+        assert_eq!(sync_items(&conn, &again).unwrap(), Tally { added: 0, updated: 1, unchanged: 1 });
+        let found = find_items(&conn, &words("renovados"), &[], Some(JIRA_SOURCE)).unwrap().0;
+        assert_eq!((found.len(), found[0].title.as_str()), (1, "INV-80 · Contratos renovados"));
+        assert!(valid_source("jira").is_ok());
+    }
+
+    #[test]
+    fn the_jira_reply() {
+        let tally = Tally { added: 3, updated: 1, unchanged: 2 };
+        assert_eq!(
+            jira_text(6, 0, "x.atlassian.net", 365, &tally, false),
+            "Jira: 6 issues of x.atlassian.net updated in the last 365 days: 3 added, 1 updated, 2 unchanged."
+        );
+        let long = jira_text(6, 2, "x.atlassian.net", 30, &tally, true);
+        assert!(long.contains("2 had no usable key") && long.contains("more than 2000"), "{long}");
     }
 
     #[test]
