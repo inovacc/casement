@@ -358,7 +358,8 @@ fn read_until_settled(app: &AppHandle, wanted: &str, page: u32, stale: Option<&s
         // no result shows the list with no row (sampled every 200 ms in the live page, 2026-12-11). An empty answer needs the list.
         // The previous page's rows can still be on screen just after the address changed (seen: the new counter over the old rows).
         // Gmail's counter starts at the page's first row ("201–300 of many" on page 3); a counter that does not is another page's.
-        if !shown.counter.is_empty() && first_row(&shown.counter) != Some(u64::from(page - 1) * 100 + 1) {
+        // Rows with no counter are not taken either: every list with rows showed its counter, so such rows are not settled (Codex, PR 44).
+        if (!shown.counter.is_empty() || !shown.rows.is_empty()) && first_row(&shown.counter) != Some(u64::from(page - 1) * 100 + 1) {
             same = 0;
             last = Some(shown);
             continue;

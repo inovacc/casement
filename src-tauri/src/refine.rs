@@ -844,8 +844,10 @@ fn chatgpt_page(app: &AppHandle) -> Result<Webview, Fail> {
     Ok(page)
 }
 
-/// The sidebar's project ids, read up to ten times a second apart until the sidebar shows some.
-const IDS_JS: &str = r#"({ids:(()=>{const out=[];for(const a of document.querySelectorAll('a[href*="/g/g-p-"]')){const m=/\/g\/(g-p-[A-Za-z0-9-]+)/.exec(a.getAttribute('href')||'');if(m)out.push(m[1]);if(out.length>=200)break}return out})()})"#;
+/// The project of the page that is open, then the sidebar's project ids, read up to ten times a second apart until there are
+/// some. A project with no chat yet has no link in the sidebar (a project made in the page answered `project-not-found`,
+/// 2026-12-11); the page open on it, `/g/g-p-<id>/project`, gives its id (proven in the live page the same day).
+const IDS_JS: &str = r#"({ids:(()=>{const out=[];const here=/^\/g\/(g-p-[A-Za-z0-9-]+)/.exec(location.pathname);if(here)out.push(here[1]);for(const a of document.querySelectorAll('a[href*="/g/g-p-"]')){const m=/\/g\/(g-p-[A-Za-z0-9-]+)/.exec(a.getAttribute('href')||'');if(m)out.push(m[1]);if(out.length>=200)break}return out})()})"#;
 /// The page's path, whether the message box is there and its title.
 const POLL_JS: &str = r#"({p:location.pathname,e:!!document.querySelector('form .ProseMirror[contenteditable="true"]'),t:String(document.title||'').slice(0,300)})"#;
 /// The characters the message box holds, spaces (`\s`) not counted, or -1 with no box; their FNV-1a hash `h`; and the page's path.
