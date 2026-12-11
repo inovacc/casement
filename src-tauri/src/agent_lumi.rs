@@ -223,9 +223,7 @@ pub(crate) fn agent_reply(webview: Webview, id: u64, text: String, pending: Stat
     let Some(name) = line.reply.clone() else { return Ok(()) };
     // A write that fails puts the row back, so the panel's retry writes it and is not told it was saved (Codex re-check, PR 41).
     write_reply(&name, &text).inspect_err(|_| {
-        if let Ok(mut lines) = pending.lines.lock() {
-            lines.insert(id, line);
-        }
+        pending.lines.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(id, line);
     })
 }
 
