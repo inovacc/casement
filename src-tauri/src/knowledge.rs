@@ -819,7 +819,7 @@ const JIRA_USAGE: &str = "Usage: /kb sync jira [days-back]";
 /// The fields asked of the site's search.
 const JIRA_FIELDS: &str = "summary,description,status,project,updated,issuetype";
 /// The sentence when no Jira page of an Atlassian site is open.
-const JIRA_NOT_OPEN: &str =
+pub(crate) const JIRA_NOT_OPEN: &str =
     "Open Jira in Casement (`/app jira`) and go to the Atlassian site first: the issues are read by its signed-in page.";
 
 /// The days back of `/kb sync jira [days-back]` (365 when not typed; 0 to 730). `rest` is what follows the word `sync`, the word
@@ -1010,6 +1010,28 @@ fn sync_jira(app: &AppHandle, days: u32) -> Result<String, String> {
         })
         .map_err(|_| "The database refused the issues; nothing was kept.".to_owned())?;
     Ok(jira_text(items.len(), skipped, &host, days, &tally, more))
+}
+
+/// `/kb about <words>` over every source, for a caller on its own thread (`refine_story.rs`): the same answer the panel shows.
+pub(crate) fn about_for(app: &AppHandle, words: &str) -> Result<String, String> {
+    let filters = Filters { words: words.split_whitespace().map(str::to_owned).collect(), ..Filters::default() };
+    let offset = *chrono::Local::now().offset();
+    tauri::async_runtime::block_on(crate::app_state::blocking(app.clone(), move |broker| about(broker, &filters, offset)))
+}
+
+/// The link of the newest synced Jira item (`/kb sync jira`), for a caller on its own thread: its site is where the issue API answers.
+pub(crate) fn newest_jira_link(app: &AppHandle) -> Option<String> {
+    let read = crate::app_state::blocking(app.clone(), |broker| {
+        broker.shell_read(crate::app_state::DOMAIN, |c| {
+            c.query_row(
+                "SELECT url FROM kb_item WHERE source = ?1 AND url <> '' ORDER BY added_at DESC, id DESC LIMIT 1",
+                [JIRA_SOURCE],
+                |r| r.get::<_, String>(0),
+            )
+            .map_err(|e| e.to_string())
+        })
+    });
+    tauri::async_runtime::block_on(read).ok()
 }
 
 /// `/kb about`: the knowledge items and the kept messages, in one reply. A failure of the mail store is told in fixed words.
