@@ -416,17 +416,13 @@ fn run_local(
     Ok(record)
 }
 
-/// The sentence for a job that is already running or kept under `id`, from its `job.json`; `None` when a new job may start.
+/// The sentence for a job already kept under `id`, from its `job.json`; `None` when a new job may start. Asked with the id's
+/// [`Claim`] held, so no thread of this process runs it: a record still `running` was left by a process that ended mid-job (a
+/// release build aborts on panic, `Cargo.toml` `panic = "abort"`; Codex review of pull request 23), and the job starts again.
 fn already(id: &str) -> Option<String> {
     let dir = folder(id);
     let v = std::fs::read_to_string(dir.join("job.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok())?;
-    match v["state"].as_str() {
-        Some("running") => {
-            Some(format!("The knowledge base of {id} is already being made (stage: {}).", v["stage"].as_str().unwrap_or("?")))
-        }
-        Some("done") => Some(format!("The knowledge base of {id} is already kept in {}.", dir.join("kb").display())),
-        _ => None,
-    }
+    (v["state"].as_str() == Some("done")).then(|| format!("The knowledge base of {id} is already kept in {}.", dir.join("kb").display()))
 }
 
 /// `/kb video <address | path> [language]`: starts the job on a thread of its own and answers at once. A local recording is checked
@@ -436,10 +432,10 @@ fn start(app: &AppHandle, target: Target) -> Result<String, String> {
         Target::YouTube { address, lang } => {
             let id = ytdlp::youtube_misc::extract_id(&address)
                 .map_err(|_| "That is not a YouTube video address. Only YouTube is brought so far (BACKLOG B-102).".to_owned())?;
+            let Some(claim) = Claim::take(&id) else { return Ok(being_made(&id)) };
             if let Some(said) = already(&id) {
                 return Ok(said);
             }
-            let Some(claim) = Claim::take(&id) else { return Ok(being_made(&id)) };
             let thread_id = id.clone();
             spawn_job(app, claim, true, move |app| run(app, &thread_id, &address, lang.as_deref()))?;
             Ok(format!("Making the knowledge base of {id} on the platform. `/kb status {id}` says where it is."))
@@ -447,10 +443,10 @@ fn start(app: &AppHandle, target: Target) -> Result<String, String> {
         Target::Local { path, lang } => {
             let (size, modified, content_type) = local_file(&path)?;
             let id = local_id(&path, size, modified);
+            let Some(claim) = Claim::take(&id) else { return Ok(being_made(&id)) };
             if let Some(said) = already(&id) {
                 return Ok(said);
             }
-            let Some(claim) = Claim::take(&id) else { return Ok(being_made(&id)) };
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let thread_id = id.clone();
             spawn_job(app, claim, false, move |app| run_local(app, &thread_id, &path, size, modified, content_type, lang.as_deref()))?;
