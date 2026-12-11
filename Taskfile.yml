@@ -276,3 +276,40 @@ tasks:
         msg: 'No Casement_{{.VERSION}}_x64-setup.exe.sig under the nsis folder: run task package first'
     cmds:
       - '"${CARGO_TARGET_DIR:-target}/release/casement{{exeExt}}" release-manifest --version {{.VERSION}} --signature "{{.NSIS}}/Casement_{{.VERSION}}_x64-setup.exe.sig" --out "{{.NSIS}}/latest.json"{{if .NOTES}} --notes "{{.NOTES}}"{{end}}'
+
+  # The .sha256 file beside each release file, in sha256sum's binary form ("<hash> *<name>"), as the releases until
+  # 0.2.2 carry them (written by hand then).
+  package:checksums:
+    desc: Write the .sha256 beside the installer and the portable zip (run task package, package:portable and package:manifest first; task package:checksums VERSION=0.3.0)
+    requires:
+      vars: [VERSION]
+    vars:
+      NSIS: '${CARGO_TARGET_DIR:-target}/release/bundle/nsis'
+      PORTABLE: '${CARGO_TARGET_DIR:-target}/release/bundle/portable'
+    preconditions:
+      - sh: 'test -f "{{.NSIS}}/Casement_{{.VERSION}}_x64-setup.exe"'
+        msg: 'No Casement_{{.VERSION}}_x64-setup.exe under the nsis folder: run task package first'
+      - sh: 'test -f "{{.PORTABLE}}/Casement_{{.VERSION}}_windows_x64-portable.zip"'
+        msg: 'No portable zip for {{.VERSION}}: run task package:portable VERSION={{.VERSION}} first'
+    cmds:
+      # dir: does not expand ${CARGO_TARGET_DIR}, so each command changes folder itself.
+      - cd "{{.NSIS}}" && sha256sum -b Casement_{{.VERSION}}_x64-setup.exe > Casement_{{.VERSION}}_x64-setup.exe.sha256
+      - cd "{{.PORTABLE}}" && sha256sum -b Casement_{{.VERSION}}_windows_x64-portable.zip > Casement_{{.VERSION}}_windows_x64-portable.zip.sha256
+
+  # The GitHub release v<VERSION> with every release file. Installed copies read latest.json from the latest release.
+  release:publish:
+    desc: Create the GitHub release v<VERSION> of inovacc/casement with the installer, its .sig, the portable zip, the .sha256 files and latest.json (task release:publish VERSION=0.3.0 NOTES_FILE=<notes.md>)
+    requires:
+      vars: [VERSION, NOTES_FILE]
+    vars:
+      NSIS: '${CARGO_TARGET_DIR:-target}/release/bundle/nsis'
+      PORTABLE: '${CARGO_TARGET_DIR:-target}/release/bundle/portable'
+    preconditions:
+      - sh: 'test -f "{{.NSIS}}/latest.json" && test -f "{{.NSIS}}/Casement_{{.VERSION}}_x64-setup.exe.sha256" && test -f "{{.PORTABLE}}/Casement_{{.VERSION}}_windows_x64-portable.zip.sha256"'
+        msg: 'Release files missing: run task package, package:portable, package:manifest and package:checksums with VERSION={{.VERSION}} first'
+    cmds:
+      - >-
+        gh release create v{{.VERSION}} -R inovacc/casement --target main --title "Casement {{.VERSION}}" --notes-file "{{.NOTES_FILE}}"
+        "{{.NSIS}}/Casement_{{.VERSION}}_x64-setup.exe" "{{.NSIS}}/Casement_{{.VERSION}}_x64-setup.exe.sig"
+        "{{.NSIS}}/Casement_{{.VERSION}}_x64-setup.exe.sha256" "{{.NSIS}}/latest.json"
+        "{{.PORTABLE}}/Casement_{{.VERSION}}_windows_x64-portable.zip" "{{.PORTABLE}}/Casement_{{.VERSION}}_windows_x64-portable.zip.sha256"
