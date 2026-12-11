@@ -156,7 +156,29 @@ pub(crate) fn route(app: &AppHandle) -> Option<String> {
     if ROUTES.lock().unwrap_or_else(|e| e.into_inner()).is_none() && may_ask(std::time::Instant::now()) {
         refresh(app);
     }
-    ROUTES.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|r| r.first().cloned())
+    let refused = REFUSED.lock().unwrap_or_else(|e| e.into_inner());
+    ROUTES.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|r| first_not_refused(r, &refused))
+}
+
+/// The routes the platform refused for this key on a turn (`platform.route_forbidden`), so they are not chosen again
+/// (spec/20 section 4.1.1 step 9). Seen on 2026-12-11 on a new installation: the first listed route was refused on every turn.
+static REFUSED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// The failure code a turn ends in when the platform refuses its route for this key.
+pub(crate) const ROUTE_FORBIDDEN: &str = "platform.route_forbidden";
+
+/// The first of `routes` that is not in `refused`.
+fn first_not_refused(routes: &[String], refused: &[String]) -> Option<String> {
+    routes.iter().find(|r| !refused.contains(r)).cloned()
+}
+
+/// Records that the platform refused `route` for this key. A route written in `platform.json` is the person's choice and
+/// is never marked; the caller passes only a route this module chose.
+pub(crate) fn refuse(route: &str) {
+    let mut refused = REFUSED.lock().unwrap_or_else(|e| e.into_inner());
+    if !refused.iter().any(|r| r == route) {
+        refused.push(route.to_owned());
+    }
 }
 
 /// `lumi_platform_setup`: the card's submission. The network call runs off the UI thread.
@@ -189,6 +211,16 @@ mod tests {
         assert!(!may_ask(t0 + Duration::from_secs(1)));
         assert!(!may_ask(t0 + RETRY_AFTER - Duration::from_millis(1)));
         assert!(may_ask(t0 + RETRY_AFTER));
+    }
+
+    #[test]
+    fn a_refused_route_is_skipped_and_none_is_left_when_all_are() {
+        let routes: Vec<String> = ["chat-5", "chat-6", "decision"].map(String::from).to_vec();
+        assert_eq!(first_not_refused(&routes, &[]).as_deref(), Some("chat-5"));
+        assert_eq!(first_not_refused(&routes, &["chat-5".into()]).as_deref(), Some("chat-6"));
+        assert_eq!(first_not_refused(&routes, &["chat-5".into(), "chat-6".into()]).as_deref(), Some("decision"));
+        assert_eq!(first_not_refused(&routes, &routes), None);
+        assert_eq!(first_not_refused(&[], &[]), None);
     }
 
     #[test]

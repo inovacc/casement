@@ -423,6 +423,13 @@ pub fn run(app: AppHandle, jobs: Receiver<Job>) {
             }
         };
         // The episode's end: `done`, or `failed` with the code the turn answered. A write that fails leaves it with no end.
+        // A route Casement chose (none written in `platform.json`) that the platform refused for this key is not chosen again:
+        // the next turn takes the next listed route (spec/20 section 4.1.1 step 9).
+        if failed.as_deref() == Some(crate::platform_setup::ROUTE_FORBIDDEN) && cfg.routes.infer.as_deref().is_none_or(str::is_empty) {
+            if let Some(route) = infer.as_deref() {
+                crate::platform_setup::refuse(route);
+            }
+        }
         let outcome = if failed.is_some() { "failed" } else { "done" };
         let _ = store.close_episode(&episode, outcome, failed.as_deref(), current.get(), chrono::Utc::now());
         let _ = job.reply.send(answer);
