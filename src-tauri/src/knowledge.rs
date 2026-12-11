@@ -589,8 +589,29 @@ fn outcome(stored: Stored) -> kb_files::Outcome {
 fn add_file(app: &AppHandle, path_text: &str, tags: &[String]) -> Result<String, String> {
     let path = std::path::Path::new(path_text);
     let read = kb_files::read_file(path)?;
+    keep_prepared(app, path, read.format, &read.text, read.modified, tags, read.replacement_chars)
+}
+
+/// Keeps the knowledge base the platform made from a recording (`kb.md`, `text`) as one item of the source `meeting`, named after the
+/// recording `recording` and addressed by its `file:` address. Called from `video_kb.rs` (`run_local`) when a job on a local recording
+/// ends well; the recording itself is only named, never read. Blocking.
+pub(crate) fn keep_meeting(app: &AppHandle, recording: &std::path::Path, text: &str, modified: Option<i64>) -> Result<String, String> {
+    keep_prepared(app, recording, kb_files::Format::Markdown, text, modified, &[], 0)
+}
+
+/// What `add_file` and `keep_meeting` share: prepares the item of `path` from the decoded `text`, writes it through the broker with its
+/// `tags` and answers the sentence of what was kept.
+fn keep_prepared(
+    app: &AppHandle,
+    path: &std::path::Path,
+    format: kb_files::Format,
+    text: &str,
+    modified: Option<i64>,
+    tags: &[String],
+    replacement_chars: usize,
+) -> Result<String, String> {
     let now = Utc::now().timestamp();
-    let prepared = kb_files::prepare(path, read.format, &read.text, read.modified, now, MAX_TEXT, MAX_TITLE)?;
+    let prepared = kb_files::prepare(path, format, text, modified, now, MAX_TEXT, MAX_TITLE)?;
     let item = file_item(&prepared, now)?;
     let Some(broker) = app.try_state::<Arc<Broker>>() else {
         return Err("The database is not available; nothing was kept.".to_owned());
@@ -604,7 +625,7 @@ fn add_file(app: &AppHandle, path_text: &str, tags: &[String]) -> Result<String,
         })
         .map_err(|_| "The database refused the item; nothing was kept.".to_owned())?;
     let file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    Ok(kb_files::kept_text(outcome(stored), &prepared, &file_name, tags, read.replacement_chars))
+    Ok(kb_files::kept_text(outcome(stored), &prepared, &file_name, tags, replacement_chars))
 }
 
 /// The source of a calendar item, and the source word that selects the calendar alone (`/kb about <words> @calendar`).
