@@ -142,8 +142,13 @@ pub(crate) fn deliver(app: &AppHandle, line: &str, reply: Option<&str>) -> Resul
     let mut lines = pending.lines.lock().map_err(|_| "the line table is unavailable".to_owned())?;
     // Answered here, not by the panel, on purpose: it must answer while a turn holds the panel. It only reads this table.
     if line.trim().eq_ignore_ascii_case(STATUS_LINE) {
-        let text = status_text(&lines, Instant::now());
+        let mut text = status_text(&lines, Instant::now());
         drop(lines);
+        // The tabs jobs hold (BACKLOG B-136): which one is busy, with what, since when.
+        for busy in crate::tabs::busy_lines(app) {
+            text.push('\n');
+            text.push_str(&busy);
+        }
         return match reply {
             Some(name) => write_reply(name, &text),
             None => Ok(()),

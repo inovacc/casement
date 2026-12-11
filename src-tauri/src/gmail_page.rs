@@ -239,31 +239,32 @@ async fn walk(app: &AppHandle, query: &str, page: u32, mut keep: Keep) -> Result
     // their counter over page 1's rows. Going to the inbox first and then to the search gave each page its own rows, twice in a
     // row (live page, 2026-12-11). So the page goes to the inbox, waits for it, and then to the search; the inbox's rows are
     // remembered, since just after the move they can still show under the new address.
-    let view = (crate::tabs::active_app(app).as_deref() == Some("gmail")).then(|| crate::tabs::active_page(app)).flatten();
+    // The read holds its Gmail tab while it walks (BACKLOG B-136): a tab another job is working in is never taken; a free tab is
+    // moved as above, and a tab opened for this read starts at page 1 of the search.
+    let address = format!("https://mail.google.com/mail/u/0/{first}");
+    let address = tauri::Url::parse(&address).map_err(|e| format!("Gmail's address could not be made: {e}"))?;
+    let (view, lease, fresh) = crate::tabs::take_page(app, "gmail", &format!("mail page {query}"), Some(address))
+        .map_err(|why| format!("Gmail did not open: {why}"))?;
     let hash = serde_json::to_string(&first).unwrap_or_default();
-    let reader = app.clone();
-    let before = match view {
-        Some(view) => tauri::async_runtime::spawn_blocking(move || {
-            crate::tabs::run_in(&view, r##"(location.hash="#inbox", true)"##).ok()?;
-            let inbox = read_until_settled(&reader, "#inbox", 1, None, INBOX_WAIT).ok();
-            crate::tabs::run_in(&view, &format!("(location.hash={hash}, true)")).ok().map(|_| inbox)
+    let mover = view.clone();
+    let stale_first = if fresh {
+        None
+    } else {
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::tabs::run_in(&mover, r##"(location.hash="#inbox", true)"##).ok()?;
+            let inbox = read_until_settled(&mover, "#inbox", 1, None, INBOX_WAIT).ok();
+            crate::tabs::run_in(&mover, &format!("(location.hash={hash}, true)")).ok().map(|_| inbox)
         })
         .await
         .ok()
-        .flatten(),
-        None => None,
+        .flatten()
+        .ok_or("Gmail's tab could not be moved to the search.")?
+        .and_then(|shown| shown.rows.first().map(|r| r.thread.clone()))
     };
-    let moved = before.is_some();
-    let stale_first = before.flatten().and_then(|shown| shown.rows.first().map(|r| r.thread.clone()));
-    if !moved {
-        let address = format!("https://mail.google.com/mail/u/0/{first}");
-        crate::tabs::app_open("gmail".to_owned(), Some(address), None, app.clone())
-            .await
-            .map_err(|why| format!("Gmail did not open: {why}"))?;
-    }
-    let (app, asked) = (app.clone(), query.to_owned());
+    let asked = query.to_owned();
     tauri::async_runtime::spawn_blocking(move || {
-        let mut shown = read_until_settled(&app, &first, 1, stale_first.as_deref(), WAIT)?;
+        let _lease = lease;
+        let mut shown = read_until_settled(&view, &first, 1, stale_first.as_deref(), WAIT)?;
         keep(1, &shown);
         // A route moved by its address right after a page loaded kept the new counter over the old rows for good (seen twice on
         // page 3); Gmail's own "Next results" button showed the right rows each time. So pages are walked one at a time, as a
@@ -278,7 +279,6 @@ async fn walk(app: &AppHandle, query: &str, page: u32, mut keep: Keep) -> Result
             // A press Gmail took while busy left the page where it was (seen once on page 4); the page is pressed again, at most
             // three times, and only while its counter still shows the previous page, so a slow page is never pressed past.
             for _ in 0..3 {
-                let view = crate::tabs::page_of(&app, &["gmail"]).ok_or("Gmail's tab closed.")?;
                 let still_here = read_once(&view).is_none_or(|now| first_row(&now.counter) == first_row(&shown.counter));
                 if still_here {
                     let next = crate::tabs::run_in(&view, NEXT_JS)?;
@@ -291,7 +291,7 @@ async fn walk(app: &AppHandle, query: &str, page: u32, mut keep: Keep) -> Result
                         }
                     }
                 }
-                if let Ok(next) = read_until_settled(&app, &route(&asked, step), step, previous.as_deref(), STEP_WAIT) {
+                if let Ok(next) = read_until_settled(&view, &route(&asked, step), step, previous.as_deref(), STEP_WAIT) {
                     moved = Some(next);
                     break;
                 }
@@ -334,7 +334,13 @@ fn read_once(view: &tauri::Webview) -> Option<Shown> {
 
 /// Reads the page until it shows `wanted` and the same rows twice in a row (an empty list four times, two seconds), so rows a
 /// previous search left on screen are not taken for this one's.
-fn read_until_settled(app: &AppHandle, wanted: &str, page: u32, stale: Option<&str>, wait: std::time::Duration) -> Result<Shown, String> {
+fn read_until_settled(
+    view: &tauri::Webview,
+    wanted: &str,
+    page: u32,
+    stale: Option<&str>,
+    wait: std::time::Duration,
+) -> Result<Shown, String> {
     let start = std::time::Instant::now();
     let until = start + wait;
     let mut last: Option<Shown> = None;
@@ -347,7 +353,7 @@ fn read_until_settled(app: &AppHandle, wanted: &str, page: u32, stale: Option<&s
             });
         }
         std::thread::sleep(std::time::Duration::from_millis(500));
-        let Some(shown) = crate::tabs::page_of(app, &["gmail"]).and_then(|view| read_once(&view)) else { continue };
+        let Some(shown) = read_once(view) else { continue };
         if !shown.main || shown.hash.replace("%20", "+") != wanted {
             same = 0;
             last = Some(shown);
