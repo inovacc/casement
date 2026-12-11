@@ -130,6 +130,22 @@ pub(crate) fn refresh(app: &AppHandle) {
     }
 }
 
+/// How long a route read that got no answer waits before the next one, so an unreachable platform does not hold every turn
+/// for the request's timeout (Codex review, PR 31).
+const RETRY_AFTER: Duration = Duration::from_secs(60);
+/// When the platform was last asked for the routes without a stored answer.
+static LAST_ASKED: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
+/// Whether a route read may be sent at `now`: the first one, or one [`RETRY_AFTER`] after the last; it marks the try.
+fn may_ask(now: std::time::Instant) -> bool {
+    let mut last = LAST_ASKED.lock().unwrap_or_else(|e| e.into_inner());
+    let allowed = last.is_none_or(|t| now.saturating_duration_since(t) >= RETRY_AFTER);
+    if allowed {
+        *last = Some(now);
+    }
+    allowed
+}
+
 /// The route of `infer`: the one the person wrote in `platform.json`, else the first `/v1/models` listed for the stored key
 /// (asked now when it was never read).
 pub(crate) fn route(app: &AppHandle) -> Option<String> {
@@ -137,7 +153,7 @@ pub(crate) fn route(app: &AppHandle) -> Option<String> {
     if written.is_some() {
         return written;
     }
-    if ROUTES.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
+    if ROUTES.lock().unwrap_or_else(|e| e.into_inner()).is_none() && may_ask(std::time::Instant::now()) {
         refresh(app);
     }
     ROUTES.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|r| r.first().cloned())
@@ -164,6 +180,15 @@ mod tests {
         assert!(validate("ab\u{7}c").is_none());
         assert!(validate(&"k".repeat(KEY_MAX)).is_some());
         assert!(validate(&"k".repeat(KEY_MAX + 1)).is_none());
+    }
+
+    #[test]
+    fn a_route_read_without_answer_is_tried_again_only_after_the_wait() {
+        let t0 = std::time::Instant::now();
+        assert!(may_ask(t0));
+        assert!(!may_ask(t0 + Duration::from_secs(1)));
+        assert!(!may_ask(t0 + RETRY_AFTER - Duration::from_millis(1)));
+        assert!(may_ask(t0 + RETRY_AFTER));
     }
 
     #[test]
