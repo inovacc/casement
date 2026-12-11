@@ -148,6 +148,9 @@ fn may_ask(now: std::time::Instant) -> bool {
     allowed
 }
 
+/// Held while the routes are read, so concurrent callers share one read.
+static READING: Mutex<()> = Mutex::new(());
+
 /// The route of `infer`: the one the person wrote in `platform.json`, else the first `/v1/models` listed for the stored key
 /// (asked now when it was never read).
 pub(crate) fn route(app: &AppHandle) -> Option<String> {
@@ -155,8 +158,15 @@ pub(crate) fn route(app: &AppHandle) -> Option<String> {
     if written.is_some() {
         return written;
     }
-    if ROUTES.lock().unwrap_or_else(|e| e.into_inner()).is_none() && may_ask(std::time::Instant::now()) {
-        refresh(app);
+    // One read at a time, and a caller that finds one in flight waits for it instead of answering "no route". Seen on
+    // 2026-12-11 on another machine: at start the panel and the setup card both ask (src/lumi.tsx, src/setup-form.tsx);
+    // the second found the list unread inside `may_ask`'s window, answered no route, and the card asked again for a key
+    // that was stored and answering.
+    if ROUTES.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
+        let _reading = READING.lock().unwrap_or_else(|e| e.into_inner());
+        if ROUTES.lock().unwrap_or_else(|e| e.into_inner()).is_none() && may_ask(std::time::Instant::now()) {
+            refresh(app);
+        }
     }
     let refused = REFUSED.lock().unwrap_or_else(|e| e.into_inner());
     ROUTES.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|r| first_not_refused(r, &refused))
