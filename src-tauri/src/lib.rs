@@ -38,7 +38,6 @@ mod google_command;
 mod guard;
 #[cfg(windows)]
 mod hand_lumi;
-mod motus_bin;
 mod history;
 mod https;
 mod hunter;
@@ -62,6 +61,7 @@ mod mail_lumi;
 mod map_command;
 mod meaning;
 mod measure;
+mod motus_bin;
 mod observer;
 mod outbound;
 mod pack_host;

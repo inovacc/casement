@@ -62,7 +62,8 @@ pub(crate) fn ensure(root: &Path) -> Result<Motus, String> {
         Ok(body) => serde_json::from_slice::<Value>(&body).map_err(|e| format!("Motus's latest release is unreadable: {e}"))?,
         Err(e) => return kept(root).ok_or_else(|| format!("Motus could not be downloaded and none is kept: {e}")),
     };
-    let tag = release["tag_name"].as_str().filter(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-'));
+    let tag =
+        release["tag_name"].as_str().filter(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-'));
     let tag = tag.ok_or("Motus's latest release has no usable tag")?.to_owned();
     let dir = root.join(&tag);
     let exe = dir.join(EXE);
@@ -138,7 +139,8 @@ fn report(name: &str, output: &Output) -> Result<Value, String> {
 
 /// The Motus tool and arguments for one action of Lumi's debug console.
 pub(crate) fn action(action: &str, arguments: &Value) -> Result<(&'static str, Value), String> {
-    let int = |key: &str| arguments[key].as_i64().and_then(|n| i32::try_from(n).ok()).ok_or_else(|| "Invalid command arguments.".to_owned());
+    let int =
+        |key: &str| arguments[key].as_i64().and_then(|n| i32::try_from(n).ok()).ok_or_else(|| "Invalid command arguments.".to_owned());
     match action {
         "state" => Ok(("status", json!({}))),
         "click" => Ok(("mouse_click", json!({"x": int("x")?, "y": int("y")?}))),

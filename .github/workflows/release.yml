@@ -75,15 +75,6 @@ jobs:
           if (-not (Test-Path -LiteralPath (Join-Path $dir 'bin/avcodec-63.dll'))) { throw "No bin/avcodec-63.dll under $dir" }
           "FFMPEG_DIR=$dir" >> $env:GITHUB_ENV
 
-      # The token is in git's configuration only while the private crates are fetched; the build runs offline after.
-      - name: Fetch the private crates, then drop the token from git's configuration
-        shell: pwsh
-        env:
-          RELEASES_REPO_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
-        run: |
-          git config --global url."https://x-access-token:$($env:RELEASES_REPO_TOKEN)@github.com/".insteadOf "https://github.com/"
-          try { cargo fetch --locked } finally { git config --global --remove-section "url.https://x-access-token:$($env:RELEASES_REPO_TOKEN)@github.com/" }
-
       - name: Set Cargo target directory outside the checkout
         shell: pwsh
         run: |
@@ -132,7 +123,8 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_CASEMENT }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ''
-          CARGO_NET_OFFLINE: 'true'
+        # Online: ort-sys (ONNX Runtime, through fastembed) downloads its prebuilt library while it builds.
+        # Casement has no private git dependency, so no token is in git's configuration here.
         run: task package JOBS=4
 
       - name: Observe the packaged executable startup
