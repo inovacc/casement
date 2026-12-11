@@ -460,7 +460,34 @@ pub(crate) fn title_of(path: &Path, text: &str, max: usize) -> String {
         }
     }
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    collapse(&stem.replace(['_', '-'], " ")).chars().take(max).collect()
+    collapse(&meet_name(&stem).replace(['_', '-'], " ")).chars().take(max).collect()
+}
+
+/// The meeting's name in the name of a Google Meet recording or of its notes, `<name> - YYYY_MM_DD HH_MM GMT±HH_MM - <what>` (seen
+/// 2026-12-10: `… - 2026_09_17 16_16 GMT-03_00 - Recording`): the part before the time. Any other stem is returned whole.
+fn meet_name(stem: &str) -> &str {
+    let bytes = stem.as_bytes();
+    let mut from = 0;
+    while let Some(at) = stem.get(from..).and_then(|s| s.find(" - ")) {
+        let start = from + at;
+        let rest = &bytes[start + 3..];
+        let time = rest.len() >= 20
+            && digits(&rest[..4])
+            && rest[4] == b'_'
+            && digits(&rest[5..7])
+            && rest[7] == b'_'
+            && digits(&rest[8..10])
+            && rest[10] == b' '
+            && digits(&rest[11..13])
+            && rest[13] == b'_'
+            && digits(&rest[14..16])
+            && &rest[16..20] == b" GMT";
+        if time && start > 0 {
+            return &stem[..start];
+        }
+        from = start + 3;
+    }
+    stem
 }
 
 fn digits(bytes: &[u8]) -> bool {
@@ -484,8 +511,9 @@ fn ends_here(rest: &[u8], len: usize) -> bool {
     rest.get(len).is_none_or(|c| !c.is_ascii_digit())
 }
 
-/// A date in a file name (without its extension): `YYYY-MM-DD`, `YYYYMMDD` or `DD-MM-YYYY`, not part of a longer run of digits, a
-/// real day of 2000 to 2100. The earliest one found wins; `None` when there is none.
+/// A date in a file name (without its extension): `YYYY-MM-DD`, `YYYY_MM_DD` (the form of a Google Meet recording's name, seen
+/// 2026-12-10), `YYYYMMDD` or `DD-MM-YYYY`, not part of a longer run of digits, a real day of 2000 to 2100. The earliest one found
+/// wins; `None` when there is none.
 pub(crate) fn date_of(stem: &str) -> Option<NaiveDate> {
     let bytes = stem.as_bytes();
     for i in 0..bytes.len() {
@@ -494,8 +522,8 @@ pub(crate) fn date_of(stem: &str) -> Option<NaiveDate> {
         }
         let rest = &bytes[i..];
         let dashed_year_first = (rest.len() >= 10
-            && rest[4] == b'-'
-            && rest[7] == b'-'
+            && matches!(rest[4], b'-' | b'_')
+            && rest[7] == rest[4]
             && digits(&rest[..4])
             && digits(&rest[5..7])
             && digits(&rest[8..10])
@@ -829,6 +857,15 @@ mod tests {
         assert_eq!(title_of(Path::new(&format!("{}.vtt", "a".repeat(400))), "", 300).chars().count(), 300);
         assert_eq!(title_of(Path::new("x.md"), &format!("# {}", "b".repeat(400)), 300).chars().count(), 300);
         assert_eq!(title_of(Path::new(".txt"), "", 300), ".txt".chars().take(300).collect::<String>());
+        let meet = "Alinhamento - Validação do fluxo AS IS - 2026_09_17 16_16 GMT-03_00 - Recording";
+        assert_eq!(title_of(Path::new(&format!("{meet}.mp4")), "# Knowledge Base", 300), "Alinhamento Validação do fluxo AS IS");
+        assert_eq!(meet_name(meet), "Alinhamento - Validação do fluxo AS IS");
+        assert_eq!(meet_name("Daily - 2026_09_01 10_58 GMT-03_00 - Anotações do Gemini"), "Daily");
+        for whole in
+            ["", " - 2026_09_17 16_16 GMT-03_00 - Recording", "Daily - 2026_09_01 10_58", "Daily - 2026-09-01 10_58 GMT-03_00", "a - b"]
+        {
+            assert_eq!(meet_name(whole), whole, "{whole}");
+        }
     }
 
     #[test]
@@ -839,6 +876,9 @@ mod tests {
         assert_eq!(date_of("reunion 10-12-2026 final"), ymd(2026, 12, 10));
         assert_eq!(date_of("2026-02-29"), None);
         assert_eq!(date_of("2024-02-29"), ymd(2024, 2, 29));
+        assert_eq!(date_of("Alinhamento - 2026_09_17 16_16 GMT-03_00 - Recording"), ymd(2026, 9, 17));
+        assert_eq!(date_of("2026_09-17"), None);
+        assert_eq!(date_of("2026_02_30"), None);
         for none in
             ["2026-13-40", "31-02-2026", "no date", "", "v12345678", "120261210", "2026121", "1999-01-01", "2101-01-01", "2026-12-100"]
         {
