@@ -85,23 +85,48 @@ pub fn build(n: usize) -> Option<Page> {
             p.link("b1-help", "Help");
             p.link("b1-about", "About us");
             p.other("<p>");
-            p.element("b1-name", "textbox", "Your name", "<label for=\"b1-name\">Your name</label><input id=\"b1-name\" type=\"text\" data-truth-key=\"b1-name\">".into());
-            p.element("b1-email", "textbox", "Email address", "<input type=\"email\" aria-label=\"Email address\" data-truth-key=\"b1-email\">".into());
-            p.element("b1-agree", "checkbox", "I agree", "<label><input type=\"checkbox\" data-truth-key=\"b1-agree\"> I agree</label>".into());
+            p.element(
+                "b1-name",
+                "textbox",
+                "Your name",
+                "<label for=\"b1-name\">Your name</label><input id=\"b1-name\" type=\"text\" data-truth-key=\"b1-name\">".into(),
+            );
+            p.element(
+                "b1-email",
+                "textbox",
+                "Email address",
+                "<input type=\"email\" aria-label=\"Email address\" data-truth-key=\"b1-email\">".into(),
+            );
+            p.element(
+                "b1-agree",
+                "checkbox",
+                "I agree",
+                "<label><input type=\"checkbox\" data-truth-key=\"b1-agree\"> I agree</label>".into(),
+            );
             p.element(
                 "b1-colour",
                 "combobox",
                 "Colour",
                 "<label for=\"b1-colour\">Colour</label><select id=\"b1-colour\" data-truth-key=\"b1-colour\"><option>Red</option><option>Blue</option></select>".into(),
             );
-            p.element("b1-note", "textbox", "Note", "<label for=\"b1-note\">Note</label><textarea id=\"b1-note\" data-truth-key=\"b1-note\"></textarea>".into());
+            p.element(
+                "b1-note",
+                "textbox",
+                "Note",
+                "<label for=\"b1-note\">Note</label><textarea id=\"b1-note\" data-truth-key=\"b1-note\"></textarea>".into(),
+            );
             p.other("</p>");
         }
         2 => {
             p = Page::new("Pressable only by pointer");
             p.other("<p>Each box below is a <code>div</code> with a pointer cursor and a click handler, and no role.</p>");
             for (key, name) in [("b2-menu", "Open menu"), ("b2-more", "Show more"), ("b2-like", "Like this"), ("b2-share", "Share it")] {
-                p.element(key, "button", name, format!("<div style=\"{POINTER}\" onclick=\"void 0\" data-truth-key=\"{key}\">{name}</div>"));
+                p.element(
+                    key,
+                    "button",
+                    name,
+                    format!("<div style=\"{POINTER}\" onclick=\"void 0\" data-truth-key=\"{key}\">{name}</div>"),
+                );
             }
             p.button("b2-real", "A real button");
             p.link("b2-link", "A real link");
@@ -115,7 +140,12 @@ pub fn build(n: usize) -> Option<Page> {
                 ("b3-item", "menuitem", "Rename item"),
                 ("b3-link", "link", "Span link"),
             ] {
-                p.element(key, role, name, format!("<span role=\"{role}\" tabindex=\"0\" style=\"{POINTER}\" data-truth-key=\"{key}\">{name}</span>"));
+                p.element(
+                    key,
+                    role,
+                    name,
+                    format!("<span role=\"{role}\" tabindex=\"0\" style=\"{POINTER}\" data-truth-key=\"{key}\">{name}</span>"),
+                );
             }
             p.element(
                 "b3-check",
@@ -129,7 +159,9 @@ pub fn build(n: usize) -> Option<Page> {
             p.button("b4-light", "Outside button");
             p.other("<div><template shadowrootmode=\"open\"><button data-truth-key=\"b4-in1\">Inside one</button> <a href=\"#s\" data-truth-key=\"b4-in2\">Inside link</a><div><template shadowrootmode=\"open\"><button data-truth-key=\"b4-nested\">Nested inside</button></template></div></template></div>");
             // The keys above sit in a string the builder does not see, so they are declared here with their kinds and names.
-            for (key, kind, name) in [("b4-in1", "button", "Inside one"), ("b4-in2", "link", "Inside link"), ("b4-nested", "button", "Nested inside")] {
+            for (key, kind, name) in
+                [("b4-in1", "button", "Inside one"), ("b4-in2", "link", "Inside link"), ("b4-nested", "button", "Nested inside")]
+            {
                 p.truth.elements.push(TruthElement { key: key.into(), kind: kind.into(), name: name.into() });
             }
         }
@@ -147,7 +179,12 @@ pub fn build(n: usize) -> Option<Page> {
             p.button("b6-live1", "Live one");
             p.button("b6-live2", "Live two");
             p.link("b6-live3", "Live link");
-            p.element("b6-field", "textbox", "Open field", "<input type=\"text\" aria-label=\"Open field\" data-truth-key=\"b6-field\">".into());
+            p.element(
+                "b6-field",
+                "textbox",
+                "Open field",
+                "<input type=\"text\" aria-label=\"Open field\" data-truth-key=\"b6-field\">".into(),
+            );
             // Not pressable by a person: the truth lists none of these and none carries a key.
             p.other("<button disabled>Disabled save</button>");
             p.other("<button hidden>Hidden button</button>");

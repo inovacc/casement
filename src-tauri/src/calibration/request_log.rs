@@ -233,12 +233,7 @@ mod tests {
         let text = listed.text();
         assert!(!text.contains("value-that-must-not-be-logged"), "the cookie value leaked into the log: {text}");
         let rows: serde_json::Value = serde_json::from_str(&text).expect("the log is JSON");
-        let health = rows
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|r| r["path"] == "/__lab/health")
-            .expect("the health request was recorded");
+        let health = rows.as_array().unwrap().iter().find(|r| r["path"] == "/__lab/health").expect("the health request was recorded");
         let cookie = health["headers"]
             .as_array()
             .unwrap()

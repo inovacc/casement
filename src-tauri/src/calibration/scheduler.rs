@@ -53,10 +53,7 @@ pub fn bucket(now_ms: u64, every_minutes: u64) -> u64 {
 
 async fn ping(Query(p): Query<Params>) -> impl IntoResponse {
     let name = escape(&label(&p));
-    Html(format!(
-        "<!doctype html><title>scheduler ping {name}</title><h1>pong {name}</h1><p id=\"at\">{}</p>",
-        now_unix_ms()
-    ))
+    Html(format!("<!doctype html><title>scheduler ping {name}</title><h1>pong {name}</h1><p id=\"at\">{}</p>", now_unix_ms()))
 }
 
 async fn changing(Query(p): Query<Params>) -> impl IntoResponse {
@@ -71,12 +68,7 @@ async fn changing(Query(p): Query<Params>) -> impl IntoResponse {
 
 /// The label a logged request carried, if it was a scheduler page.
 fn logged_label(query: Option<&str>) -> String {
-    query
-        .unwrap_or("")
-        .split('&')
-        .find_map(|kv| kv.strip_prefix("name="))
-        .unwrap_or("default")
-        .to_string()
+    query.unwrap_or("").split('&').find_map(|kv| kv.strip_prefix("name=")).unwrap_or("default").to_string()
 }
 
 async fn hits(State(state): State<AppState>, Query(p): Query<Params>) -> impl IntoResponse {

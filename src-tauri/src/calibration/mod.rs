@@ -271,10 +271,9 @@ pub async fn calibrate_start(port: Option<u16>, lab: State<'_, Lab>) -> Result<S
     let mut slot = lab.0.lock().map_err(|_| "the calibration lab is unavailable".to_owned())?;
     if let Some(running) = slot.as_ref() {
         return match port {
-            Some(asked) if asked != running.port() => Err(format!(
-                "the calibration lab already runs on port {}: stop it before starting on {asked}",
-                running.port()
-            )),
+            Some(asked) if asked != running.port() => {
+                Err(format!("the calibration lab already runs on port {}: stop it before starting on {asked}", running.port()))
+            }
             _ => Ok(Started { url: running.url() }),
         };
     }
@@ -395,7 +394,16 @@ mod tests {
         let reply = testutil::send(addr, "GET", "/", &[], b"").await;
         assert_eq!(reply.status, 200);
         let html = reply.text();
-        for link in ["/__lab/actions", "/__lab/seen", "/__lab/gap", "/__lab/injection", "/__lab/detect", "/__lab/protected", "/__lab/api", "/__lab/captcha"] {
+        for link in [
+            "/__lab/actions",
+            "/__lab/seen",
+            "/__lab/gap",
+            "/__lab/injection",
+            "/__lab/detect",
+            "/__lab/protected",
+            "/__lab/api",
+            "/__lab/captcha",
+        ] {
             assert!(html.contains(link), "the index lacks {link}");
         }
         assert!(!html.contains("http://") && !html.contains("https://"), "the index loads nothing from outside");

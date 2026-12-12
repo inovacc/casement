@@ -108,12 +108,7 @@ impl LabStore {
 
 /// A run label is short and plain so it can sit in a URL and be read back from a log.
 pub fn run_label(raw: Option<&str>) -> String {
-    let s: String = raw
-        .unwrap_or("default")
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-        .take(40)
-        .collect();
+    let s: String = raw.unwrap_or("default").chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').take(40).collect();
     if s.is_empty() {
         "default".into()
     } else {
@@ -365,7 +360,8 @@ lab.send("natives_at_load", {wrapped: Object.keys(natives).filter((k) => !isNati
 
 async fn detect(Query(q): Query<RunQuery>) -> Html<String> {
     let _ = run_label(q.run.as_deref());
-    let body = "<p>The checks a bot-detection script runs, reported to the server.</p><button id=\"press\" type=\"button\">Press me</button>";
+    let body =
+        "<p>The checks a bot-detection script runs, reported to the server.</p><button id=\"press\" type=\"button\">Press me</button>";
     let script = r#"
 (async () => {
   const s = {};
@@ -851,9 +847,18 @@ mod tests {
         assert!(html.contains(r#"id="confirm""#) && html.contains("no pointer movement before the click"), "{html}");
         // A real pointer path, not stray movement: a bar of 3 let a scripted click through.
         assert!(html.contains("recent < 15"), "{html}");
-        let post = |detail: &str, trusted: bool| format!(r#"{{"run":"g1","page":"gap","kind":"gap_click","detail":{detail},"trusted":{trusted}}}"#);
+        let post = |detail: &str, trusted: bool| {
+            format!(r#"{{"run":"g1","page":"gap","kind":"gap_click","detail":{detail},"trusted":{trusted}}}"#)
+        };
         let json_type = [("content-type", "application/json")];
-        send(addr, "POST", "/__lab/event", &json_type, post(r#"{"accepted":false,"why":"no pointer movement before the click","moves":0}"#, true).as_bytes()).await;
+        send(
+            addr,
+            "POST",
+            "/__lab/event",
+            &json_type,
+            post(r#"{"accepted":false,"why":"no pointer movement before the click","moves":0}"#, true).as_bytes(),
+        )
+        .await;
         let rep = send(addr, "GET", "/__lab/report?run=g1", &[], b"").await.json();
         assert_eq!(rep["gap"]["confirmed"], false);
         assert_eq!(rep["gap"]["attempts"][0]["why"], "no pointer movement before the click");

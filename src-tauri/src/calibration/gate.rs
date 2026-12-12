@@ -39,8 +39,7 @@ pub fn allows_origin(origin: &str, port: Option<u16>) -> bool {
     let Some(port) = port else {
         return false;
     };
-    origin.eq_ignore_ascii_case(&format!("http://127.0.0.1:{port}"))
-        || origin.eq_ignore_ascii_case(&format!("http://localhost:{port}"))
+    origin.eq_ignore_ascii_case(&format!("http://127.0.0.1:{port}")) || origin.eq_ignore_ascii_case(&format!("http://localhost:{port}"))
 }
 
 #[cfg(test)]

@@ -290,7 +290,9 @@ fn text_svg(text: &str, rng: &mut impl Rng) -> String {
         let y = 50 + rng.gen_range(-8..=8);
         let rot = rng.gen_range(-28..=28);
         let size = rng.gen_range(30..=40);
-        s.push_str(&format!("<text x=\"{x}\" y=\"{y}\" font-size=\"{size}\" transform=\"rotate({rot} {x} {y})\" class=\"cap-glyph\">{ch}</text>"));
+        s.push_str(&format!(
+            "<text x=\"{x}\" y=\"{y}\" font-size=\"{size}\" transform=\"rotate({rot} {x} {y})\" class=\"cap-glyph\">{ch}</text>"
+        ));
     }
     s.push_str("</svg>");
     s
@@ -388,7 +390,10 @@ async fn image_page(State(state): State<AppState>, Query(q): Query<PageQuery>) -
         COLOURS[c.target.colour], SHAPES[c.target.shape]
     );
     for (i, t) in c.tiles.iter().enumerate() {
-        body.push_str(&format!("<button type=\"button\" class=\"cap-tile\" data-i=\"{i}\" aria-pressed=\"false\">{}</button>", tile_svg(*t)));
+        body.push_str(&format!(
+            "<button type=\"button\" class=\"cap-tile\" data-i=\"{i}\" aria-pressed=\"false\">{}</button>",
+            tile_svg(*t)
+        ));
     }
     body.push_str("</div><p><button type=\"button\" id=\"cap-submit\" class=\"cap-button\">Verify</button></p>");
     Html(shell("image", "Image captcha", &id, &body, IMAGE_JS))
@@ -545,9 +550,7 @@ mod tests {
         let html = page.text();
         assert_eq!(html.matches("class=\"cap-tile\"").count(), TILES);
         let id = challenge_id(&html);
-        let Some(Given::Tiles(want)) = state.captcha().expected(&id) else {
-            panic!("an image challenge expects tiles")
-        };
+        let Some(Given::Tiles(want)) = state.captcha().expected(&id) else { panic!("an image challenge expects tiles") };
         let body = json!({"id": id, "tiles": want.iter().collect::<Vec<_>>(), "trusted": true}).to_string();
         let r = send(addr, "POST", "/__lab/captcha/answer", &[("content-type", "application/json")], body.as_bytes()).await;
         assert_eq!(r.status, 200);
