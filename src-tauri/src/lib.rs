@@ -746,7 +746,6 @@ pub fn run() {
             app.manage(packs);
             // What Lumi sees of a page as it loads (`page_context.rs`): read by the shell itself, with the packs above.
             app.manage(page_context::Seen::default());
-            page_context::start(app.handle().clone());
             app.manage(broker);
             app.manage(supervisor);
             shell::tray(app.handle())?;
@@ -798,6 +797,10 @@ pub fn run() {
             // first moment a tab is made, and every one starts closed (nothing is unlocked at start).
             app.manage(lock::LockState::load(app.handle()));
             app.manage(tabs::Tabs::new());
+            // The page contexts' thread reads the tabs on its first tick (one second): started before they exist, a slow start (the
+            // tray, the toast identity, the measurement store) let that tick ask for them first, and the release build aborted
+            // ("state() called before manage() for casement_lib::tabs::Tabs", published 0.3.9 portable, 2026-12-12).
+            page_context::start(app.handle().clone());
             // The page log (`devtools.rs`): on in a development build; every page webview made from here on is tapped.
             app.manage(devtools::PageLog::start(app.path().app_data_dir()?.join("logs")));
             let lumi = window.add_child(

@@ -103,6 +103,10 @@ fn readers() -> Vec<&'static str> {
 }
 
 fn tick(app: &AppHandle) {
+    // Nothing to read before the tabs exist (a tick during the start must not ask for a state not yet managed).
+    if app.try_state::<crate::tabs::Tabs>().is_none() {
+        return;
+    }
     let (Some(seen), Some(host)) = (app.try_state::<Seen>(), app.try_state::<Arc<PackHost>>()) else { return };
     let applications = readers();
     let pages = OfTabs(app.clone());
