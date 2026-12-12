@@ -1061,7 +1061,10 @@ fn parse_chat_sync(rest: &str) -> Result<u32, String> {
 /// (it is written into an address), and its label.
 fn chat_group(value: &Value) -> Option<(String, String)> {
     let id = value.get("id").and_then(Value::as_str)?;
-    let (_, id) = id.split_once('/')?;
+    let (kind, id) = id.split_once('/')?;
+    if kind != "dm" && kind != "space" {
+        return None;
+    }
     if id.is_empty() || id.len() > 64 || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
         return None;
     }
@@ -1121,9 +1124,9 @@ fn chat_settled(page: &tauri::Webview, line: &str, tries: u32) -> Vec<Value> {
 }
 
 /// The reply of `/kb sync chat`: counts and conversations, never a message's text.
-fn chat_text(groups: usize, opened: usize, read: usize, days: u32, tally: &Tally, more: bool) -> String {
+fn chat_text(groups: usize, opened: usize, read: usize, kept: usize, days: u32, tally: &Tally, more: bool) -> String {
     let mut text = format!(
-        "Google Chat: {read} messages of the last {days} days in {opened} of {groups} conversations: {} added, {} updated, {} unchanged. Only the messages each conversation's page had drawn were read.",
+        "Google Chat: {opened} of {groups} conversations opened, {read} messages read, {kept} of the last {days} days kept: {} added, {} updated, {} unchanged. Only the messages each conversation's page had drawn were read.",
         tally.added, tally.updated, tally.unchanged
     );
     if more {
@@ -1147,15 +1150,26 @@ fn sync_chat(app: &AppHandle, days: u32) -> Result<String, String> {
     let now = Utc::now().timestamp();
     let since = now.saturating_sub(i64::from(days).saturating_mul(86_400));
     let mut items: Vec<NewItem> = Vec::new();
-    let (mut opened, mut more) = (0usize, groups.len() > CHAT_GROUPS);
+    let (mut opened, mut read, mut more) = (0usize, 0usize, groups.len() > CHAT_GROUPS);
     for (group, label) in groups.iter().take(CHAT_GROUPS) {
         let go = format!("(location.href={}, true)", serde_json::to_string(&format!("/app/chat/{group}")).unwrap_or_default());
         if crate::tabs::run_in(&page, &go).is_err() {
             continue;
         }
+        // The messages are taken only while the page is on this conversation: before the move ends the page still shows the one
+        // before, and a move that ended elsewhere (a sign-in page) answers none.
+        let read_here = format!(
+            "(location.pathname.endsWith({}) ? {CHAT_READ_JS} : [])",
+            serde_json::to_string(&format!("/{group}")).unwrap_or_default()
+        );
+        let drawn = chat_settled(&page, &read_here, 15);
+        if drawn.is_empty() {
+            continue;
+        }
         opened = opened.saturating_add(1);
-        for message in chat_settled(&page, CHAT_READ_JS, 15) {
-            if let Some(item) = chat_item(group, label, &message, since, now) {
+        read = read.saturating_add(drawn.len());
+        for message in &drawn {
+            if let Some(item) = chat_item(group, label, message, since, now) {
                 items.push(item);
             }
         }
@@ -1177,7 +1191,7 @@ fn sync_chat(app: &AppHandle, days: u32) -> Result<String, String> {
             Ok((tally, u64::try_from(written).unwrap_or(u64::MAX)))
         })
         .map_err(|_| "The database refused the messages; nothing was kept.".to_owned())?;
-    Ok(chat_text(groups.len(), opened, items.len(), days, &tally, more))
+    Ok(chat_text(groups.len(), opened, read, items.len(), days, &tally, more))
 }
 
 /// `/kb about <words>` over every source, for a caller on its own thread (`refine_story.rs`): the same answer the panel shows.
@@ -1713,6 +1727,7 @@ mod tests {
         assert_eq!(chat_group(&serde_json::json!({ "id": "dm/a/../b", "label": "x" })), None);
         assert_eq!(chat_group(&serde_json::json!({ "id": "dm/a\"b", "label": "x" })), None);
         assert_eq!(chat_group(&serde_json::json!({ "id": "nothing", "label": "x" })), None);
+        assert_eq!(chat_group(&serde_json::json!({ "id": "x/AAA", "label": "x" })), None, "only dm and space");
         assert_eq!(chat_group(&serde_json::json!({ "label": "x" })), None);
     }
 
@@ -1738,13 +1753,15 @@ mod tests {
     #[test]
     fn the_chat_reply_carries_counts_and_never_a_message() {
         let tally = Tally { added: 2, updated: 1, unchanged: 0 };
-        let text = chat_text(3, 2, 3, 30, &tally, false);
+        let text = chat_text(3, 2, 9, 3, 30, &tally, false);
         assert!(
-            text.starts_with("Google Chat: 3 messages of the last 30 days in 2 of 3 conversations: 2 added, 1 updated, 0 unchanged."),
+            text.starts_with(
+                "Google Chat: 2 of 3 conversations opened, 9 messages read, 3 of the last 30 days kept: 2 added, 1 updated, 0 unchanged."
+            ),
             "{text}"
         );
         assert!(!text.contains("limits"));
-        assert!(chat_text(60, 50, 2000, 30, &tally, true).contains("The limits (50 conversations, 2000 messages) were reached"));
+        assert!(chat_text(60, 50, 2500, 2000, 30, &tally, true).contains("The limits (50 conversations, 2000 messages) were reached"));
     }
 
     fn jira_value() -> Value {
