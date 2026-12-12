@@ -2,7 +2,7 @@
 //! (B-app-search-results-are-not-read-back, B-lumi-opens-gmail-outside-the-signed-in-app; Planchet session, 2026-12-11).
 //!
 //! Proven in the live page on 2026-12-11 through `/tab run @gmail` (Gmail in English, account u/0): the results are the visible
-//! `tr.zA` rows of `div[role=main]`, 100 to a page; each has the sender in `span[email]` (attributes `name` and `email`), the
+//! `tr.zA` rows of `div[role=main]`, 100 to a page here (the size is the account's setting); each has the sender in `span[email]` (attributes `name` and `email`), the
 //! subject in `span.bog`, the date in the `title` of `td.xW span[title]`, the thread in `data-legacy-thread-id`, and the class
 //! `zE` when unread. The counter ("1–100 of many") is the visible `span.Dj`. Text is read with `textContent`: a Gmail tab that is not
 //! on screen reports `visibilityState` hidden and gave an empty `innerText` for all 100 subjects (live, 2026-12-11). Page N is the route `#search/<query>/pN`; a search
@@ -24,9 +24,13 @@ const INBOX_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 /// How long one press of "Next results" may take to show the next page before it is pressed again.
 const STEP_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
 
-/// Presses Gmail's visible "Next results" button (English label; mouse down, up and click, as proven in the live page):
-/// "pressed", "last" when it is there but disabled (no further page), "none" when Gmail shows no such button.
-const NEXT_JS: &str = r#"(()=>{const b=[...document.querySelectorAll("div[role=main] [role=button][aria-label=\"Next results\"]")].find(x=>x.offsetParent!==null);if(!b)return "none";if(b.getAttribute("aria-disabled")==="true")return "last";["mousedown","mouseup","click"].forEach(t=>b.dispatchEvent(new MouseEvent(t,{bubbles:true})));return "pressed"})()"#;
+/// Presses Gmail's button for the next results (mouse down, up and click, as proven in the live page): "pressed", "last" when it
+/// is there but disabled (no further page), "none" when Gmail shows no such button. The button is found without its label, which
+/// is in the interface's language ("Next results", "Resultados siguientes"): it is the last visible labelled button of the group
+/// that holds the counter (live page, 2026-12-12: that group showed "Show more messages", "Previous results", "Next results", and
+/// pressing its last button moved "1–98 of many" to "101–200 of many" and then "201–299 of many"; a Gmail in Spanish showed the
+/// same two 20-pixel buttons beside "1–50 de muchas", docs/BUGS.md B-mail-page-next-does-not-move).
+const NEXT_JS: &str = r#"(()=>{const m=document.querySelector("div[role=main]");const c=m&&[...m.querySelectorAll("span.Dj")].find(s=>s.offsetParent!==null);if(!c)return "none";let a=c.parentElement,bs=[];for(let h=0;a&&a!==m&&h<8;h++,a=a.parentElement){bs=[...a.querySelectorAll("[role=button][aria-label]")].filter(b=>b.offsetParent!==null);if(bs.length>=2)break}if(bs.length<2)return "none";const b=bs[bs.length-1];if(b.getAttribute("aria-disabled")==="true")return "last";["mousedown","mouseup","click"].forEach(t=>b.dispatchEvent(new MouseEvent(t,{bubbles:true})));return "pressed"})()"#;
 
 /// How long rows equal to the ones shown before a move are taken as left over: two searches can start with the same thread
 /// (one day and two days), and past this the rows are taken as the new search's. Pages of one search never share a thread, so from
@@ -252,7 +256,7 @@ async fn walk(app: &AppHandle, query: &str, page: u32, mut keep: Keep) -> Result
     } else {
         tauri::async_runtime::spawn_blocking(move || {
             crate::tabs::run_in(&mover, r##"(location.hash="#inbox", true)"##).ok()?;
-            let inbox = read_until_settled(&mover, "#inbox", 1, None, INBOX_WAIT).ok();
+            let inbox = read_until_settled(&mover, "#inbox", None, None, INBOX_WAIT).ok();
             crate::tabs::run_in(&mover, &format!("(location.hash={hash}, true)")).ok().map(|_| inbox)
         })
         .await
@@ -264,7 +268,7 @@ async fn walk(app: &AppHandle, query: &str, page: u32, mut keep: Keep) -> Result
     let asked = query.to_owned();
     tauri::async_runtime::spawn_blocking(move || {
         let _lease = lease;
-        let mut shown = read_until_settled(&view, &first, 1, stale_first.as_deref(), WAIT)?;
+        let mut shown = read_until_settled(&view, &first, None, stale_first.as_deref(), WAIT)?;
         keep(1, &shown);
         // A route moved by its address right after a page loaded kept the new counter over the old rows for good (seen twice on
         // page 3); Gmail's own "Next results" button showed the right rows each time. So pages are walked one at a time, as a
@@ -291,7 +295,13 @@ async fn walk(app: &AppHandle, query: &str, page: u32, mut keep: Keep) -> Result
                         }
                     }
                 }
-                if let Ok(next) = read_until_settled(&view, &route(&asked, step), step, previous.as_deref(), STEP_WAIT) {
+                if let Ok(next) = read_until_settled(
+                    &view,
+                    &route(&asked, step),
+                    Some(first_row(&shown.counter).unwrap_or(1)),
+                    previous.as_deref(),
+                    STEP_WAIT,
+                ) {
                     moved = Some(next);
                     break;
                 }
@@ -303,6 +313,16 @@ async fn walk(app: &AppHandle, query: &str, page: u32, mut keep: Keep) -> Result
     })
     .await
     .unwrap_or_else(|why| Err(format!("The Gmail read stopped: {why}")))
+}
+
+/// Whether a counter's first row is where the page asked for starts: row 1 for the first page (`after` none), and for a later page
+/// a row past `after`, the first row of the page before. No counter is no place.
+fn in_place(first: Option<u64>, after: Option<u64>) -> bool {
+    match (first, after) {
+        (Some(first), None) => first == 1,
+        (Some(first), Some(after)) => first > after,
+        (None, _) => false,
+    }
 }
 
 /// The first number of Gmail's counter, its digit-group separators dropped: "9,801–9,900 of many" is 9801.
@@ -337,7 +357,7 @@ fn read_once(view: &tauri::Webview) -> Option<Shown> {
 fn read_until_settled(
     view: &tauri::Webview,
     wanted: &str,
-    page: u32,
+    after: Option<u64>,
     stale: Option<&str>,
     wait: std::time::Duration,
 ) -> Result<Shown, String> {
@@ -363,14 +383,16 @@ fn read_until_settled(
         // While Gmail loads a search its list is not on screen yet (no row, no visible `table[role=grid]`, no counter); a search with
         // no result shows the list with no row (sampled every 200 ms in the live page, 2026-12-11). An empty answer needs the list.
         // The previous page's rows can still be on screen just after the address changed (seen: the new counter over the old rows).
-        // Gmail's counter starts at the page's first row ("201–300 of many" on page 3); a counter that does not is another page's.
+        // Gmail's counter starts at the page's first row: 1 on the first page, and on a later page a row past the first row of
+        // the page before (`after`). The size of a page is the account's setting (100 here, 50 on another), and a page can show
+        // fewer rows than its size ("1–98 of many", then "101–200"), so the place is never computed from a size.
         // Rows with no counter are not taken either: every list with rows showed its counter, so such rows are not settled (Codex, PR 44).
-        if (!shown.counter.is_empty() || !shown.rows.is_empty()) && first_row(&shown.counter) != Some(u64::from(page - 1) * 100 + 1) {
+        if (!shown.counter.is_empty() || !shown.rows.is_empty()) && !in_place(first_row(&shown.counter), after) {
             same = 0;
             last = Some(shown);
             continue;
         }
-        if stale.is_some() && (page > 1 || start.elapsed() < STALE_FOR) && shown.rows.first().map(|r| r.thread.as_str()) == stale {
+        if stale.is_some() && (after.is_some() || start.elapsed() < STALE_FOR) && shown.rows.first().map(|r| r.thread.as_str()) == stale {
             same = 0;
             last = Some(shown);
             continue;
@@ -463,6 +485,25 @@ mod tests {
         assert!(api_cut.starts_with("Double check") && api_cut.ends_with("narrow the search."), "{api_cut}");
         let empty = compare("q", &[], 1, true, &[], false, &[], &[]);
         assert!(empty.contains("Gmail page: 0 conversations") && empty.ends_with("They agree."));
+    }
+
+    #[test]
+    fn a_page_is_in_place_by_its_counter_whatever_the_page_size_or_language() {
+        // The first page starts at row 1, in any language.
+        assert!(in_place(first_row("1–50 de muchas"), None));
+        assert!(in_place(first_row("1–98 of many"), None));
+        assert!(!in_place(first_row("51–100 de muchas"), None), "page 2's counter is not page 1");
+        // A later page starts past the first row of the page before: 50 rows a page, and 100 with a short first page.
+        assert!(in_place(first_row("51–100 de muchas"), Some(1)));
+        assert!(in_place(first_row("101–200 of many"), Some(1)));
+        assert!(!in_place(first_row("1–50 de muchas"), Some(1)), "the page before, still shown");
+        assert!(!in_place(first_row("51–100 de muchas"), Some(51)), "the edge: the same first row is the same page");
+        assert!(in_place(first_row("52–100 de muchas"), Some(51)), "one past the edge");
+        assert!(!in_place(first_row(""), None), "no counter");
+        assert!(!in_place(first_row(""), Some(1)));
+        // The last page is told by numbers alone.
+        assert!(is_last("1–49 de 49"));
+        assert!(!is_last("1–50 de muchas"));
     }
 
     #[test]
