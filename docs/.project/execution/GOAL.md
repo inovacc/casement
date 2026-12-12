@@ -1,5 +1,5 @@
 # Release goal: one context from every source
-<!-- rev:002 (RFC 3339) 2026-12-11T23:55:08Z -->
+<!-- rev:003 (RFC 3339) 2026-12-12T01:39:26Z -->
 
 Set by the operator on 2026-12-10: *"Ese va a ser el goal de nuestra próxima release. Ella no puede salir sin esas cosas."* His list: *"creación de base de conocimientos a partir de actas, transcripciones y videos de reuniones … comunicación con Sonnet para contextos de aplicaciones … que él pueda buscar en Jira, Confluence, Gmail, Google Calendar, Google Chat y crear un contexto enorme con eso, y se pueda comunicar con Robo [Rovo]."*
 
@@ -91,3 +91,14 @@ Rules of the work: a reply written to the agent channel carries counts, titles a
 ### Codex's attack (2026-12-11, read-only, on `main` at `fd0c341`)
 
 Nothing of C1, C2, H1 or H2 is built: the sync dispatch holds only Jira and calendar (`knowledge.rs:1083`). The source filter of C3 and H3 exists and needs only items with the source. Every done-signal is observable with `/tab run` and the agent channel. Taken into the table: the sign-in state and the known page and message (C0), the measured size of a page answer, and the boundary for chat text in agent replies. Unproven until run: every live probe and the observation on real data.
+
+### State of the current goal on 2026-12-12
+
+| # | State |
+|---|---|
+| C0 | Google Chat signed in inside Casement: seen. Atlassian signed in, but its only site has no Confluence |
+| C1, C2, C3 | blocked: `docs/BUGS.md` B-confluence-absent-on-the-signed-in-site. Needs a site with Confluence signed in inside Casement |
+| H1, H2, H3 | merged: PR 50 (`/kb sync chat`); seen on the account's real conversations (1 message kept, second run none added, `/kb about <word> @chat` returns it with its link, and beside mail with no source). Not seen: a space, a conversation longer than its page draws |
+| O1 | open |
+
+The goal is half met: the chat half was observed; the Confluence half waits on an account that has it.
