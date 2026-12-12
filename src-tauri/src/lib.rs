@@ -13,6 +13,7 @@ mod action;
 mod adjust;
 mod agent_lumi;
 mod app_state;
+mod calibration;
 mod app_store;
 mod apps;
 mod badge;
@@ -507,6 +508,8 @@ pub fn run() {
         .register_uri_scheme_protocol(watchers::SCHEME, watchers::handle)
         .manage(Ready::default())
         .manage(agent_lumi::Pending::default())
+        // The calibration lab (`calibration/`, B-140): empty until the person types `/calibrate on`; nothing starts at launch.
+        .manage(calibration::Lab::default())
         // The companion page (`companion/`): empty until the person types `/companion on`; nothing starts at launch.
         .manage(companion::Companion::default())
         // The splash's safety-net timer (spec/04 R-4.3): managed empty here so `app_ready` finds it, armed in `setup`.
@@ -596,6 +599,9 @@ pub fn run() {
             hand_lumi::lumi_hand_action,
             hand_lumi::lumi_page_type,
             agent_lumi::agent_reply,
+            calibration::calibrate_start,
+            calibration::calibrate_stop,
+            calibration::calibrate_status,
             agent_lumi::agent_take,
             agent_lumi::agent_waiting,
             #[cfg(windows)]

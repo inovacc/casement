@@ -352,6 +352,30 @@ Use /app <name> [words], or /app close <name>.`;
         catch (error) { return String(error).replace(/^Error:\s*/, ""); }
       },
     },
+    // The calibration lab (B-140): a loopback web server with test pages that report what they received; started and stopped
+    // from here, never at launch. Ported from the Lumi specification's browser-host example.
+    {
+      name: "calibrate",
+      aliases: ["lab"],
+      line: "Starts the calibration lab on this machine: test pages with buttons, forms and captchas that report what they received.",
+      usage: "/calibrate [on|off|status]",
+      kind: "action",
+      run: async (args) => {
+        const word = args.trim().toLowerCase() || "on";
+        if (word === "off") {
+          await invoke("calibrate_stop");
+          return "Calibration lab stopped.";
+        }
+        if (word === "status") {
+          const s = await invoke<{ running: boolean; url: string | null; requests: number }>("calibrate_status");
+          return s.running ? `Calibration lab running at ${s.url}; ${s.requests} requests answered.` : "Calibration lab is not running.";
+        }
+        if (word !== "on") return "Use /calibrate on, /calibrate off or /calibrate status.";
+        const { url } = await invoke<{ url: string }>("calibrate_start", {});
+        await invoke("app_open", { id: "browser", address: url });
+        return `Calibration lab running at ${url}; its index is open in a Browser tab.`;
+      },
+    },
     {
       name: "kb",
       aliases: [],
