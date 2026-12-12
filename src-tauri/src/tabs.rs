@@ -1143,11 +1143,14 @@ fn of_app(def: &apps::App, url: &Url) -> bool {
 }
 
 /// Whether a page's request for a new window is a sign-in popup of its application `of`: an https address on one of the
-/// application's sign-in hosts (`apps::sign_in_hosts`), asked for with a size. A link that opens a new tab has none.
+/// application's sign-in hosts (`apps::sign_in_hosts`) or on a well-known identity provider's (`apps::FEDERATED_SIGN_IN`), asked
+/// for with a size. A link that opens a new tab has none; a tab of no application gets no sign-in window.
 fn sign_in_popup(of: Option<&str>, url: &Url, sized: bool) -> bool {
     sized
         && url.scheme() == "https"
-        && of.zip(url.host_str()).is_some_and(|(app, host)| apps::sign_in_hosts(app).iter().any(|domain| apps::under_host(host, domain)))
+        && of.zip(url.host_str()).is_some_and(|(app, host)| {
+            apps::sign_in_hosts(app).iter().chain(apps::FEDERATED_SIGN_IN).any(|domain| apps::under_host(host, domain))
+        })
 }
 
 /// The shortest time between two new tabs one page may ask for (the downloads watcher's two seconds, spec/26 section 27.4).
@@ -1300,7 +1303,12 @@ mod sign_in_popup_tests {
         assert!(sign_in_popup(Some("reddit"), &google, true));
         assert!(!sign_in_popup(Some("reddit"), &google, false), "a link to a new tab has no size");
         assert!(!sign_in_popup(None, &google, true), "a tab of no application");
-        assert!(!sign_in_popup(Some("whatsapp"), &google, true), "an application with no Google sign-in");
+        assert!(sign_in_popup(Some("whatsapp"), &google, true), "a well-known provider, from an application with no list");
+        assert!(sign_in_popup(Some("glassdoor"), &url("https://appleid.apple.com/auth/authorize"), true));
+        assert!(!sign_in_popup(Some("glassdoor"), &google, false), "no size: a link, not a popup");
+        assert!(!sign_in_popup(Some("glassdoor"), &url("https://ads.example/popup"), true), "any other host stays refused");
+        assert!(!sign_in_popup(Some("glassdoor"), &url("https://facebook.com.evil.example/"), true));
+        assert!(!sign_in_popup(Some("glassdoor"), &url("https://oauth.telegram.org/auth"), true), "another application's own list");
         assert!(!sign_in_popup(Some("reddit"), &url("http://accounts.google.com/"), true), "not https");
         assert!(!sign_in_popup(Some("reddit"), &url("https://accounts.google.com.evil.example/"), true));
         assert!(!sign_in_popup(Some("reddit"), &url("https://www.reddit.com/login"), true), "its own host is not a sign-in host");

@@ -476,6 +476,12 @@ const MICROSOFT_SIGN_IN: &[&str] =
     &["login.microsoftonline.com", "login.live.com", "login.microsoft.com", "account.live.com", "login.windows.net"];
 /// Google's sign-in hosts for the Google applications (`accounts.google.com`, `workspace.google.com`).
 const GOOGLE_SIGN_IN: &[&str] = &["accounts.google.com", "workspace.google.com"];
+/// The sign-in hosts of the identity providers a site offers as "continue with …" (Google, Apple, Microsoft, Facebook): a sized
+/// popup to one of them is a sign-in popup from any application, listed or not. Live page, 2026-12-12: Glassdoor's "Entrar com
+/// Google" asked for a sized window on accounts.google.com and 0.3.9 refused it as "a popup that is not a sign-in", because
+/// Glassdoor has no list of its own (`docs/BUGS.md` B-federated-button-opens-nothing-on-indeed).
+pub(crate) const FEDERATED_SIGN_IN: &[&str] =
+    &["accounts.google.com", "appleid.apple.com", "login.microsoftonline.com", "login.live.com", "www.facebook.com"];
 /// The hosts of Outlook on the web, shared by Outlook and Outlook Calendar.
 const OUTLOOK_OWN: &[&str] = &["outlook.office.com", "outlook.office365.com", "outlook.live.com", "outlook.cloud.microsoft"];
 
