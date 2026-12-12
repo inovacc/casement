@@ -279,6 +279,11 @@ async fn walk(app: &AppHandle, query: &str, page: u32, mut keep: Keep) -> Result
                 return Ok(Shown { rows: Vec::new(), ..shown });
             }
             let previous = shown.rows.first().map(|r| r.thread.clone());
+            // The next page is told from this one by the counter: with no number in it the next page cannot be told from a later
+            // one, so the walk stops here and says so (Codex, PR 53).
+            let Some(from) = first_row(&shown.counter) else {
+                return Err(format!("Gmail's counter on page {} could not be read, so page {step} cannot be told apart.", step - 1));
+            };
             let mut moved = None;
             // A press Gmail took while busy left the page where it was (seen once on page 4); the page is pressed again, at most
             // three times, and only while its counter still shows the previous page, so a slow page is never pressed past.
@@ -295,13 +300,7 @@ async fn walk(app: &AppHandle, query: &str, page: u32, mut keep: Keep) -> Result
                         }
                     }
                 }
-                if let Ok(next) = read_until_settled(
-                    &view,
-                    &route(&asked, step),
-                    Some(first_row(&shown.counter).unwrap_or(1)),
-                    previous.as_deref(),
-                    STEP_WAIT,
-                ) {
+                if let Ok(next) = read_until_settled(&view, &route(&asked, step), Some(from), previous.as_deref(), STEP_WAIT) {
                     moved = Some(next);
                     break;
                 }
