@@ -1,6 +1,6 @@
 # Bugs
-<!-- rev: (RFC 3339) 2026-12-12T01:17:50Z -->
-<!-- rev:119 (RFC 3339) 2026-12-11T19:11:48Z -->
+
+<!-- rev:120 (RFC 3339) 2026-12-12T01:18:13Z -->
 
 Defects found in Casement, one row each. `docs/STABILIZATION.md` groups them by what closing them needs.
 
