@@ -1,6 +1,6 @@
 [package]
 name = "casement"
-version = "0.3.8"
+version = "0.3.9"
 description = "Casement: one Windows workspace where each web platform runs as an application in its own tab, with Lumi beside it"
 authors = ["InovaCC"]
 edition = "2021"
@@ -66,7 +66,7 @@ peers = { path = "../shared/peers" }
 # Text as it arrives (a file, a line from another process) decoded, cleaned and checked for broken characters before the
 # application acts on it. Submodule `shared/text`, crate `intake`.
 intake = { path = "../shared/text/intake" }
-tokio = { version = "1", features = ["sync", "time"] }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
 ulid = "1"
 # The configuration file of the supervisor (`supervisor/config.rs`); already in the lock file (Tauri reads its own configuration with it).
 toml = "1"
@@ -111,6 +111,7 @@ svix-ksuid = "0.10.0"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 # The gzip file each mail message's source is kept in (`mail.rs`, `keep_source`). Already in the lock file (1.1.11, with `zlib-rs`); the features are the ones `shared/amber` declares for it.
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+axum = { version = "0.8", default-features = false, features = ["tokio", "http1", "json", "query", "form"] }
 
 [target.'cfg(windows)'.dependencies]
 # The site map observer (`observer.rs`, PROPOSED, spec/26 section 29.6 item 12) calls the engine's developer protocol through WebView2's COM interfaces: the two crates Tauri's own webview layer uses, at the versions already in the lock file.
@@ -124,3 +125,4 @@ windows-registry = "0.6"
 [dev-dependencies]
 # Only the tests may count the loopback as a private address, so a test can run the companion's server on 127.0.0.1. The feature is never on in a build that ships: a dev-dependency's features reach `cargo test` and nothing else (resolver 2).
 companion_loopback = { package = "companion", path = "../shared/specs/lumi/core/rust/companion", features = ["loopback"] }
+tokio = { version = "1", features = ["io-util"] }
