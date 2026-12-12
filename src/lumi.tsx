@@ -356,7 +356,7 @@ Use /app <name> [words], or /app close <name>.`;
       name: "kb",
       aliases: [],
       line: "The knowledge base: keeps the page open in a tab or a file of meeting minutes or a transcript (.txt, .md, .docx, .vtt, .srt), keeps the issues of the signed-in Jira site (`/kb sync jira`), answers what the kept pages, the Jira issues and the kept mail say about a topic (each line with its source and a reference), lists the kept pages, and makes the knowledge base of a video on the platform (transcript, statements, frames) kept on this computer, from a YouTube address or from a recording on this computer (.mp4, .mkv, .webm, .mov, .m4a, .mp3, .wav), which is sent as it is and never moved or removed.",
-      usage: "/kb add [@<app>[:<account>]] [#tag ...] · /kb add file <path> [#tag ...] · /kb about <words> [#tag ...] [@source] · /kb list [#tag ...] [@source] · /kb sync calendar [days-back] [days-ahead] · /kb sync jira [days-back] · /kb video <YouTube address | \"recording path\"> [language] · /kb status [video id]",
+      usage: "/kb add [@<app>[:<account>]] [#tag ...] · /kb add file <path> [#tag ...] · /kb about <words> [#tag ...] [@source] · /kb list [#tag ...] [@source] · /kb sync calendar [days-back] [days-ahead] · /kb sync jira [days-back] · /kb sync chat [days-back] · /kb video <YouTube address | \"recording path\"> [language] · /kb status [video id]",
       kind: "action",
       run: async (args) => {
         // `/kb add|about|list|sync` are `src-tauri/src/knowledge.rs`; `/kb video` and `/kb status` stay in `video_kb.rs`.
