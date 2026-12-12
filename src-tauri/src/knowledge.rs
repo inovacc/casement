@@ -61,7 +61,7 @@ const FILE_KEPT: &str = "kb_item.file_kept";
 const FILE_ADD_USAGE: &str =
     "Usage: /kb add file <path> [#tag ...] (the path may be in double quotes; .txt, .md, .docx, .vtt and .srt files)";
 
-const KB_USAGE: &str = "Use `/kb add [@<app>[:<account>]] [#tag ...]`, `/kb add file <path> [#tag ...]`, `/kb about <words> [#tag ...] [@source]`, `/kb list [#tag ...] [@source]`, `/kb sync calendar [days-back] [days-ahead]`, `/kb sync jira [days-back]`, `/kb video <YouTube address> [language]` or `/kb status [video id]`.";
+const KB_USAGE: &str = "Use `/kb add [@<app>[:<account>]] [#tag ...]`, `/kb add file <path> [#tag ...]`, `/kb about <words> [#tag ...] [@source]`, `/kb list [#tag ...] [@source]`, `/kb sync calendar [days-back] [days-ahead]`, `/kb sync jira [days-back]`, `/kb sync chat [days-back]`, `/kb video <YouTube address> [language]` or `/kb status [video id]`.";
 const ADD_USAGE: &str = "Usage: /kb add [@<app>[:<account>]] [#tag ...] or /kb add file <path> [#tag ...]";
 const ABOUT_USAGE: &str = "Usage: /kb about <words> [#tag ...] [@source]";
 const LIST_USAGE: &str = "Usage: /kb list [#tag ...] [@source]";
@@ -643,7 +643,7 @@ const CALENDAR_CEILING: usize = 2_000;
 const DEFAULT_BACK: u32 = 90;
 const DEFAULT_AHEAD: u32 = 60;
 const MAX_DAYS: u32 = 730;
-const SYNC_USAGE: &str = "Usage: /kb sync calendar [days-back] [days-ahead] or /kb sync jira [days-back]";
+const SYNC_USAGE: &str = "Usage: /kb sync calendar [days-back] [days-ahead], /kb sync jira [days-back] or /kb sync chat [days-back]";
 
 /// One number of days: a whole number from 0 to 730.
 fn parse_days(word: &str) -> Result<u32, String> {
@@ -1012,6 +1012,188 @@ fn sync_jira(app: &AppHandle, days: u32) -> Result<String, String> {
     Ok(jira_text(items.len(), skipped, &host, days, &tally, more))
 }
 
+// ---- Google Chat (GOAL H1-H3) ---------------------------------------------------------------------------------------------------
+//
+// Read in the signed-in Google Chat tab, proven in the live page on 2026-12-11 (pull request 50): the home (`/app/home`) lists each
+// conversation as `[data-group-id][role=listitem]` with an id `dm/<id>` (direct) or `space/<id>`; `/app/chat/<id>` shows the
+// conversation, each message a `[data-message-id]` with `data-member-id`, inside a `[data-topic-id]` that carries the sender's
+// `[data-member-id][data-name]` and `[data-absolute-timestamp]` (milliseconds). The same two reads answered the same in the
+// conversation and back at home. Only direct conversations were on the account: a space's page is read the same way and is unproven.
+// Only the messages the page has drawn are read; older ones need a scroll the sync does not do, and its reply says so.
+
+/// The source of a Google Chat item, and the word that selects it (`/kb about <words> @chat`).
+const CHAT_SOURCE: &str = "chat";
+/// The kind of an item that is one chat message.
+const KIND_CHAT_MESSAGE: &str = "message";
+/// The audit name of the chat write.
+const CHAT_SYNCED: &str = "kb_item.chat_synced";
+/// Days back when none is typed.
+const DEFAULT_CHAT_BACK: u32 = 30;
+/// The most conversations one `/kb sync chat` opens.
+const CHAT_GROUPS: usize = 50;
+/// The most messages one `/kb sync chat` keeps.
+const CHAT_CEILING: usize = 2_000;
+/// The most characters of one message.
+const MAX_CHAT_BODY: usize = 8_000;
+const CHAT_USAGE: &str = "Usage: /kb sync chat [days-back]";
+const CHAT_NOT_OPEN: &str = "Google Chat did not show its conversations: open it in Casement (`/app google-chat`) and sign in first.";
+const CHAT_HOME: &str = "https://chat.google.com/app/home";
+
+/// The conversations the page lists: `[{id, label}]`, each id once.
+const CHAT_LIST_JS: &str = r#"(()=>{const seen=new Map();for(const e of document.querySelectorAll("[data-group-id][role=listitem]")){const g=e.getAttribute("data-group-id");if(/^(dm|space)\//.test(g)&&!seen.has(g))seen.set(g,(e.getAttribute("aria-label")||e.textContent||"").trim().slice(0,120))}return [...seen].map(([id,label])=>({id,label}))})()"#;
+/// The messages the page has drawn: `[{id, member, name, at, text}]`, `at` in milliseconds.
+const CHAT_READ_JS: &str = r#"(()=>{const out=[];for(const m of document.querySelectorAll("[data-message-id]")){const t=m.closest("[data-topic-id]");const ts=t&&t.querySelector("[data-absolute-timestamp]");const who=t&&t.querySelector("[data-member-id][data-name]");out.push({id:m.getAttribute("data-message-id"),member:m.getAttribute("data-member-id")||"",name:who?who.getAttribute("data-name"):"",at:ts?Number(ts.getAttribute("data-absolute-timestamp")):0,text:(m.innerText||m.textContent||"").trim()})}return out})()"#;
+
+/// The days back of `/kb sync chat [days-back]` (30 when not typed). `rest` is what follows the word `sync`, the word `chat` first.
+fn parse_chat_sync(rest: &str) -> Result<u32, String> {
+    let mut words = rest.split_whitespace();
+    if !words.next().is_some_and(|w| w.eq_ignore_ascii_case(CHAT_SOURCE)) {
+        return Err(SYNC_USAGE.to_owned());
+    }
+    let back = words.next().map_or(Ok(DEFAULT_CHAT_BACK), parse_days)?;
+    if words.next().is_some() {
+        return Err(CHAT_USAGE.to_owned());
+    }
+    Ok(back)
+}
+
+/// A conversation of the page's list: the part of its id after `dm/` or `space/` when it is only letters, digits, `-` and `_`
+/// (it is written into an address), and its label.
+fn chat_group(value: &Value) -> Option<(String, String)> {
+    let id = value.get("id").and_then(Value::as_str)?;
+    let (kind, id) = id.split_once('/')?;
+    if kind != "dm" && kind != "space" {
+        return None;
+    }
+    if id.is_empty() || id.len() > 64 || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return None;
+    }
+    Some((id.to_owned(), clean_title(value.get("label").and_then(Value::as_str).unwrap_or_default())))
+}
+
+/// One message the page drew, as an item: none when it has no id, no time or no text, or is older than `since` (unix seconds).
+/// The key is `<conversation>/<message>`, so a second sync replaces it; the title is `<sender> · <conversation's label>`; the
+/// address is the conversation's page.
+fn chat_item(group: &str, label: &str, value: &Value, since: i64, now: i64) -> Option<NewItem> {
+    let id = value.get("id").and_then(Value::as_str).filter(|i| !i.is_empty() && i.len() <= 128)?;
+    // Milliseconds, a whole number as the page gives it; none or not positive is not a message's time.
+    let at = value.get("at").and_then(Value::as_i64).filter(|ms| *ms > 0)? / 1000;
+    if at < since {
+        return None;
+    }
+    let text = clean_text(value.get("text").and_then(Value::as_str).unwrap_or_default());
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let body = kb_files::cut_chars(text, MAX_CHAT_BODY).0;
+    let name = value.get("name").and_then(Value::as_str).unwrap_or_default().trim();
+    let title = match (name.is_empty(), label.is_empty()) {
+        (false, false) => format!("{name} · {label}"),
+        (false, true) => name.to_owned(),
+        (true, false) => label.to_owned(),
+        (true, true) => "Google Chat".to_owned(),
+    };
+    Some(NewItem {
+        source: CHAT_SOURCE.to_owned(),
+        kind: KIND_CHAT_MESSAGE.to_owned(),
+        key: format!("{group}/{id}"),
+        title: clean_title(&title),
+        url: clean_url(&format!("https://chat.google.com/app/chat/{group}")).unwrap_or_default(),
+        at,
+        hash: sha256_hex(&body),
+        body,
+        added_at: now,
+    })
+}
+
+/// Runs `line` in the page until it answers a non-empty list twice the same, a second apart, or `tries` seconds pass; the last
+/// list read (empty when the page never drew one).
+fn chat_settled(page: &tauri::Webview, line: &str, tries: u32) -> Vec<Value> {
+    let mut last: Vec<Value> = Vec::new();
+    for _ in 0..tries {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let Ok(answer) = crate::tabs::run_in(page, line) else { continue };
+        let now = answer.get("value").and_then(Value::as_array).cloned().unwrap_or_default();
+        if !now.is_empty() && now == last {
+            return now;
+        }
+        last = now;
+    }
+    last
+}
+
+/// The reply of `/kb sync chat`: counts and conversations, never a message's text.
+fn chat_text(groups: usize, opened: usize, read: usize, kept: usize, days: u32, tally: &Tally, more: bool) -> String {
+    let mut text = format!(
+        "Google Chat: {opened} of {groups} conversations opened, {read} messages read, {kept} of the last {days} days kept: {} added, {} updated, {} unchanged. Only the messages each conversation's page had drawn were read.",
+        tally.added, tally.updated, tally.unchanged
+    );
+    if more {
+        text.push_str(&format!(" The limits ({CHAT_GROUPS} conversations, {CHAT_CEILING} messages) were reached; the rest was not read."));
+    }
+    text
+}
+
+/// `/kb sync chat`: opens, in a Google Chat tab it holds for the run, each conversation the home lists and keeps the messages of
+/// the last `days` days its page has drawn. Blocking.
+fn sync_chat(app: &AppHandle, days: u32) -> Result<String, String> {
+    let home = tauri::Url::parse(CHAT_HOME).map_err(|e| e.to_string())?;
+    let (page, _lease, fresh) = crate::tabs::take_page(app, "google-chat", "kb sync chat", Some(home))?;
+    if !fresh {
+        crate::tabs::run_in(&page, r#"(location.href="/app/home", true)"#)?;
+    }
+    let groups: Vec<(String, String)> = chat_settled(&page, CHAT_LIST_JS, 30).iter().filter_map(chat_group).collect();
+    if groups.is_empty() {
+        return Err(CHAT_NOT_OPEN.to_owned());
+    }
+    let now = Utc::now().timestamp();
+    let since = now.saturating_sub(i64::from(days).saturating_mul(86_400));
+    let mut items: Vec<NewItem> = Vec::new();
+    let (mut opened, mut read, mut more) = (0usize, 0usize, groups.len() > CHAT_GROUPS);
+    for (group, label) in groups.iter().take(CHAT_GROUPS) {
+        let go = format!("(location.href={}, true)", serde_json::to_string(&format!("/app/chat/{group}")).unwrap_or_default());
+        if crate::tabs::run_in(&page, &go).is_err() {
+            continue;
+        }
+        // The messages are taken only while the page is on this conversation: before the move ends the page still shows the one
+        // before, and a move that ended elsewhere (a sign-in page) answers none.
+        let read_here = format!(
+            "(location.pathname.endsWith({}) ? {CHAT_READ_JS} : [])",
+            serde_json::to_string(&format!("/{group}")).unwrap_or_default()
+        );
+        let drawn = chat_settled(&page, &read_here, 15);
+        if drawn.is_empty() {
+            continue;
+        }
+        opened = opened.saturating_add(1);
+        read = read.saturating_add(drawn.len());
+        for message in &drawn {
+            if let Some(item) = chat_item(group, label, message, since, now) {
+                items.push(item);
+            }
+        }
+        if items.len() >= CHAT_CEILING {
+            more = true;
+            items.truncate(CHAT_CEILING);
+            break;
+        }
+    }
+    let _ = crate::tabs::run_in(&page, r#"(location.href="/app/home", true)"#);
+    let Some(broker) = app.try_state::<Arc<Broker>>() else {
+        return Err("The database is not available; nothing was kept.".to_owned());
+    };
+    let stamp = crate::app_state::stamp_now();
+    let tally = broker
+        .shell_write(crate::app_state::DOMAIN, &format!("kb-{stamp}"), CHAT_SYNCED, |conn| {
+            let tally = sync_items(conn, &items)?;
+            let written = tally.added.saturating_add(tally.updated);
+            Ok((tally, u64::try_from(written).unwrap_or(u64::MAX)))
+        })
+        .map_err(|_| "The database refused the messages; nothing was kept.".to_owned())?;
+    Ok(chat_text(groups.len(), opened, read, items.len(), days, &tally, more))
+}
+
 /// `/kb about <words>` over every source, for a caller on its own thread (`refine_story.rs`): the same answer the panel shows.
 pub(crate) fn about_for(app: &AppHandle, words: &str) -> Result<String, String> {
     let filters = Filters { words: words.split_whitespace().map(str::to_owned).collect(), ..Filters::default() };
@@ -1081,6 +1263,10 @@ pub(crate) async fn kb_knowledge(args: String, app: AppHandle) -> Result<String,
             tauri::async_runtime::spawn_blocking(move || add(&app, &view, &app_word, &typed)).await.map_err(|e| e.to_string())?
         }
         "sync" => {
+            if rest.split_whitespace().next().is_some_and(|w| w.eq_ignore_ascii_case(CHAT_SOURCE)) {
+                let days = parse_chat_sync(&rest)?;
+                return tauri::async_runtime::spawn_blocking(move || sync_chat(&app, days)).await.map_err(|e| e.to_string())?;
+            }
             if rest.split_whitespace().next().is_some_and(|w| w.eq_ignore_ascii_case(JIRA_SOURCE)) {
                 let days = parse_jira_sync(&rest)?;
                 return tauri::async_runtime::spawn_blocking(move || sync_jira(&app, days)).await.map_err(|e| e.to_string())?;
@@ -1521,6 +1707,61 @@ mod tests {
         assert!(!first.contains("nextPageToken") && first.ends_with("{ refused: r.status })"), "{first}");
         let next = jira_page_line(7, Some("a\"b\\c"));
         assert!(next.contains("nextPageToken: \"a\\\"b\\\\c\""), "{next}");
+    }
+
+    #[test]
+    fn the_chat_sync_words_are_the_source_and_an_optional_count_of_days() {
+        assert_eq!(parse_chat_sync("chat"), Ok(DEFAULT_CHAT_BACK));
+        assert_eq!(parse_chat_sync("CHAT 7"), Ok(7));
+        assert_eq!(parse_chat_sync("chat 7 8"), Err(CHAT_USAGE.to_owned()));
+        assert_eq!(parse_chat_sync("chats"), Err(SYNC_USAGE.to_owned()));
+        assert!(parse_chat_sync("chat -1").is_err());
+    }
+
+    #[test]
+    fn a_conversation_id_is_taken_only_when_it_can_be_written_into_an_address() {
+        let ok = serde_json::json!({ "id": "dm/Ab_1-xyz", "label": "  Ana  " });
+        assert_eq!(chat_group(&ok), Some(("Ab_1-xyz".to_owned(), "Ana".to_owned())));
+        assert_eq!(chat_group(&serde_json::json!({ "id": "space/AAA", "label": "" })), Some(("AAA".to_owned(), String::new())));
+        assert_eq!(chat_group(&serde_json::json!({ "id": "dm/", "label": "x" })), None);
+        assert_eq!(chat_group(&serde_json::json!({ "id": "dm/a/../b", "label": "x" })), None);
+        assert_eq!(chat_group(&serde_json::json!({ "id": "dm/a\"b", "label": "x" })), None);
+        assert_eq!(chat_group(&serde_json::json!({ "id": "nothing", "label": "x" })), None);
+        assert_eq!(chat_group(&serde_json::json!({ "id": "x/AAA", "label": "x" })), None, "only dm and space");
+        assert_eq!(chat_group(&serde_json::json!({ "label": "x" })), None);
+    }
+
+    #[test]
+    fn a_chat_message_is_an_item_at_the_edge_of_the_window_and_not_one_second_before() {
+        let since = 1_000_000;
+        let at = |ms: i64| serde_json::json!({ "id": "m1", "member": "user/1", "name": "Ana", "at": ms, "text": " hola zebra " });
+        let item = chat_item("G1", "Ana Souza", &at(1_000_000_000), since, 5).unwrap();
+        assert_eq!((item.source.as_str(), item.kind.as_str(), item.key.as_str()), ("chat", "message", "G1/m1"));
+        assert_eq!((item.title.as_str(), item.body.as_str(), item.at), ("Ana · Ana Souza", "hola zebra", 1_000_000));
+        assert_eq!(item.url, "https://chat.google.com/app/chat/G1");
+        assert!(chat_item("G1", "x", &at(999_999_999), since, 5).is_none(), "one millisecond before the window's second");
+        assert!(chat_item("G1", "x", &at(0), since, 5).is_none(), "no time");
+        assert!(chat_item("G1", "x", &at(-5), since, 5).is_none(), "a negative time");
+        let no_text = serde_json::json!({ "id": "m1", "at": 2_000_000_000_i64, "text": "   " });
+        assert!(chat_item("G1", "x", &no_text, since, 5).is_none());
+        let no_id = serde_json::json!({ "id": "", "at": 2_000_000_000_i64, "text": "a" });
+        assert!(chat_item("G1", "x", &no_id, since, 5).is_none());
+        let bare = serde_json::json!({ "id": "m2", "at": 2_000_000_000_i64, "text": "a" });
+        assert_eq!(chat_item("G1", "", &bare, since, 5).unwrap().title, "Google Chat");
+    }
+
+    #[test]
+    fn the_chat_reply_carries_counts_and_never_a_message() {
+        let tally = Tally { added: 2, updated: 1, unchanged: 0 };
+        let text = chat_text(3, 2, 9, 3, 30, &tally, false);
+        assert!(
+            text.starts_with(
+                "Google Chat: 2 of 3 conversations opened, 9 messages read, 3 of the last 30 days kept: 2 added, 1 updated, 0 unchanged."
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("limits"));
+        assert!(chat_text(60, 50, 2500, 2000, 30, &tally, true).contains("The limits (50 conversations, 2000 messages) were reached"));
     }
 
     fn jira_value() -> Value {
