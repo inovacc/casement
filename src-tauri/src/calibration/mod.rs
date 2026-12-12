@@ -19,7 +19,7 @@
 //! In Casement (docs/BACKLOG.md B-140): this module is the example's, copied from `shared/specs/lumi/example/browser-host` at the
 //! submodule's pinned commit. Deviations here: the bench run that maps the lab's pages (`../bench.rs` of the example) did not come, so
 //! `ensure_started` and the re-export of `BENCH_PAGES` are not here; the bench pages themselves are served. The panel's `/calibrate on`
-//! opens the index in a Browser tab of its own (`app_open`), not in the selected page.
+//! opens the index in a Browser tab of its own (`app_open`), not in the selected page. `lab.rs` bounds the runs that hold a token (`MAX_RUNS`).
 //!
 //! Loopback only: the listener is bound to `127.0.0.1`, never `0.0.0.0`; port 0 is refused; the default port is 8530.
 //! Everything is in memory; stopping the lab forgets it.

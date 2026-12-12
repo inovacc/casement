@@ -58,6 +58,8 @@ const MAX_EVENTS: usize = 5000;
 const MAX_DETAIL_BYTES: usize = 4096;
 /// Files the protected page lists.
 const PROTECTED_FILES: u32 = 3;
+/// The most runs that hold a token of the protected page at once (see `LabStore::token`).
+const MAX_RUNS: usize = 256;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct LabEvent {
@@ -101,8 +103,16 @@ impl LabStore {
         });
     }
 
+    /// The token of a run, made at its first use. Deviation from the example (Casement, B-140): the runs with a token are bounded.
+    /// At [`MAX_RUNS`] a new run label forgets every earlier token first, so a page that asks with endless labels cannot grow
+    /// the store; a run forgotten that way gets a new token at its next use.
     fn token(&self, run: &str) -> String {
-        self.with(|i| i.tokens.entry(run.to_string()).or_insert_with(random_id).clone())
+        self.with(|i| {
+            if i.tokens.len() >= MAX_RUNS && !i.tokens.contains_key(run) {
+                i.tokens.clear();
+            }
+            i.tokens.entry(run.to_string()).or_insert_with(random_id).clone()
+        })
     }
 }
 
@@ -767,6 +777,20 @@ pub fn router() -> Router<AppState> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_runs_with_a_token_are_bounded_at_the_limit_and_one_past_it() {
+        let store = LabStore::default();
+        let first = store.token("run-0");
+        for n in 1..MAX_RUNS {
+            store.token(&format!("run-{n}"));
+        }
+        assert_eq!(store.with(|i| i.tokens.len()), MAX_RUNS);
+        assert_eq!(store.token("run-0"), first, "a known run keeps its token at the limit");
+        store.token("one-past");
+        assert_eq!(store.with(|i| i.tokens.len()), 1, "a new run at the limit forgets the earlier ones");
+        assert_ne!(store.token("run-0"), first, "a forgotten run gets a new token");
+    }
     use crate::calibration::testutil::{self, send};
 
     fn ev(kind: &str, trusted: Option<bool>, detail: Value) -> LabEvent {
