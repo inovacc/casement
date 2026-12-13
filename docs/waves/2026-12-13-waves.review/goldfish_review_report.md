@@ -35,3 +35,25 @@ The operator's standing rule (*Only destructive questions*) answers the approval
 | ZO-18 | PROPOSE FIX | 4.1's proof also reads the turn's step in `/history` |
 
 ESCALATE: none.
+
+## Codex (codex-cli 0.172.0, `codex_plan.md`)
+
+| Finding | Answer |
+|---|---|
+| PROOF 1.1 | Already in the file. The 1.1 proof expects every `chat` line of `w11b.txt` to read `<sender> · <conversation name>` and none to hold `Open in a pop-up`, `Options` or a presence word |
+| PROOF 1.2 | Already in the file. `/kb about when` and `/kb about organizer` query the index, so a match caused by a label shows up as an event whose own text lacks the word. `w12d` is the positive control |
+| PROOF 2.1 | Applied. The line is sent 1 s after the start, before the window shows. Before the change, `lib.rs:475` drops it |
+| ACCEPTANCE 2.2 | Applied. A read-only Motus run confirms that no file dialog is open |
+| ACCEPTANCE 2.3 | Already in the file. The quit path is listed under "Not in this run" as part (c) left open |
+| PROOF 2.4 | Applied. The test now requires one step per conversation |
+| PROOF 2.5 | Applied. Added proof lines for the U+FFFD refusal and the bad reply name |
+| PROOF 3.1 | Applied. The expected list is the one the panel's own `/help` gives |
+| PROOF 3.2 | Kept as written. The row's own case depends on timing, so the item is "reproduce, then fix". The expected line is an address in `w32.txt` |
+| PROOF 3.3 | Kept as written. A proof-only item is the skill's form for a row the code may already satisfy. The 0.3.9 line is the "today" observation. The release-build command is the proof |
+| PROOF 3.4 | Applied. `w34.txt` names `a note.md`, and `/kb list` lists it |
+| ACCEPTANCE 4.1 | Applied. The turn's read step carries five distinct Gmail ids, each with its own body. The 30-day request (ii) is the batch case |
+| MISSING (count) | Contested. The run table holds 17 distinct rows. `B-start-aborts-before-the-tabs-exist` appears once in it (part b). Its part a sits under "Not in this run" as a part left open and is not counted again. 17 + 0 + 11 + 347 = 375 |
+| MISSING (enumeration) | Contested. The skill lets "not reached" rows be cited by where they are held (`git show f2b10a7:docs/BUGS.md`, `docs/BACKLOG.md`). The count is 375 − 17 − 11 = 347 |
+
+Codex's last line: `CLEAN: I checked the Plan criteria against the wave items, cited registers, and their stated reading; the main remaining findings are proof gaps and unreconciled row counts.` No CRITICAL finding.
+Disagreements for the operator: the count and the enumeration, both positions above.
