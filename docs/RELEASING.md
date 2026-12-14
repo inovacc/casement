@@ -13,7 +13,7 @@ The workflow needs two repository secrets, published from the owner's credential
 
 Each build step is a Task command of `Taskfile.yml`:
 
-1. `task package` builds the signed installer `Casement_<version>_x64-setup.exe` and its `.sig`. It carries `casement-worker.exe` and the four FFmpeg libraries `casement.exe` loads (`avutil-61`, `avcodec-63`, `avformat-63`, `swresample-7`, from the FFmpeg 9.0.2 shared build in `FFMPEG_DIR`).
+1. `task package` builds the signed installer `Casement_<version>_x64-setup.exe` and its `.sig`. It carries `casement-worker.exe` and the four FFmpeg libraries `casement.exe` loads (`avutil-61`, `avcodec-63`, `avformat-63`, `swresample-7`, from the FFmpeg 9.1 shared build in `FFMPEG_DIR`).
 2. `task package:portable VERSION=<version>` zips the same files as `Casement_<version>_windows_x64-portable.zip`.
 3. `task package:manifest VERSION=<version>` writes `latest.json`. The application's `casement release-manifest` mode composes it.
 4. `task package:checksums VERSION=<version>` writes the `.sha256` beside the installer and the portable zip.

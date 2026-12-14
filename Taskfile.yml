@@ -253,7 +253,7 @@ tasks:
   # the mux crate (shared/media/mux, ffmpeg-next). A user's machine does not have them, so they travel beside casement.exe:
   # in the installer through `bundle.resources` of src-tauri/tauri.package.conf.json, and in the portable zip. Found on
   # 2026-12-11: the 0.3.0 release did not start on another machine ("avutil-61.dll não foi encontrado"). Their names
-  # follow the FFmpeg major version FFMPEG_DIR points to (9.0.2, here and in .github/workflows/release.yml).
+  # follow the FFmpeg major version FFMPEG_DIR points to (9.1 in .github/workflows/release.yml; 9.0.2 or 9.1 locally; avcodec-63 for both).
   ffmpeg:stage:
     desc: Copy the FFmpeg libraries casement.exe loads from $FFMPEG_DIR/bin into src-tauri/ffmpeg for packaging
     internal: true

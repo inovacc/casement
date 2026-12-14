@@ -62,16 +62,16 @@ jobs:
 
       # casement.exe links FFmpeg through shared/media/mux (ffmpeg-next): the build needs its headers and import
       # libraries (FFMPEG_DIR), and the release carries its four libraries (task package's ffmpeg:stage). Same build
-      # as the developers' machines: GyanD 9.0.2 full_build-shared, checked against its SHA-256.
-      - name: Install FFmpeg 9.0.2 shared
+      # as the developers' machines: GyanD 9.1 full_build-shared, checked against its SHA-256.
+      - name: Install FFmpeg 9.1 shared
         shell: pwsh
         run: |
           $archive = Join-Path $env:RUNNER_TEMP 'ffmpeg.7z'
-          Invoke-WebRequest -Uri 'https://github.com/GyanD/codexffmpeg/releases/download/9.0.2/ffmpeg-9.0.2-full_build-shared.7z' -OutFile $archive
+          Invoke-WebRequest -Uri 'https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-full_build-shared.7z' -OutFile $archive
           $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant()
-          if ($hash -ne '4d2060a8b34a940aa47d785142055bb92a63053781e55f2ace4546edd519a8f5') { throw "FFmpeg archive hash mismatch: $hash" }
+          if ($hash -ne '6bc6f09cd4379ed914489728044c1e0115861a9d47f7a1c07d71b8bec02708d7') { throw "FFmpeg archive hash mismatch: $hash" }
           7z x $archive "-o$env:RUNNER_TEMP" -y | Out-Null
-          $dir = Join-Path $env:RUNNER_TEMP 'ffmpeg-9.0.2-full_build-shared'
+          $dir = Join-Path $env:RUNNER_TEMP 'ffmpeg-9.1-full_build-shared'
           if (-not (Test-Path -LiteralPath (Join-Path $dir 'bin/avcodec-63.dll'))) { throw "No bin/avcodec-63.dll under $dir" }
           "FFMPEG_DIR=$dir" >> $env:GITHUB_ENV
 
