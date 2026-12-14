@@ -294,6 +294,10 @@ where
                 return Some(Err(CLI_USAGE.into()));
             }
             reply = Some(v.to_owned());
+        } else if a == "-h" || a.starts_with("--") {
+            // `--help`, `-h` or a flag it does not know answer the usage and send nothing: a flag is never a seed
+            // (B-refine-takes-an-unknown-flag-as-its-seed, run `01M9TXX8FZACNHG2RWHHZFYMZ1` sent "--help" to ChatGPT).
+            return Some(Err(CLI_USAGE.into()));
         } else {
             words.push(a);
         }
@@ -580,6 +584,9 @@ fn mismatch_sentence(got: usize, expected: usize) -> String {
 
 const BOX_CHANGED: &str = "The message box changed while it was being filled; nothing was sent.";
 
+/// Added to a failure's sentence when what the run had typed was taken out of the box again.
+const TYPED_CLEARED: &str = " What this run had typed was taken out of the box.";
+
 fn partial_sentence(chars: usize) -> String {
     format!("{chars} characters of the message were left in the project's message box; nothing was sent.")
 }
@@ -656,14 +663,14 @@ pub(crate) fn sent(conn: &Connection, tag: &str, chat_path: &str, mark: &str) ->
     moved(n, tag, "started")
 }
 
-/// The marks of what the runs of `project` sent (state `sent` or `answered`), newest first, at most 20.
-pub(crate) fn sent_marks(conn: &Connection, project: &str) -> Result<Vec<String>, String> {
+/// The marks of what the runs sent (state `sent` or `answered`), newest first, at most 20, whatever their project: ChatGPT
+/// keeps a sent text as the composer's draft across projects, so a text sent from one project is found in another's box
+/// (B-refine-refuses-its-own-draft-from-another-project: run `01M9TXX8FZACNHG2RWHHZFYMZ1` of Casement, then the box of Unravel).
+pub(crate) fn sent_marks(conn: &Connection) -> Result<Vec<String>, String> {
     let mut statement = conn
-        .prepare(
-            "SELECT sent_mark FROM refine_run WHERE project = ?1 AND sent_mark IS NOT NULL AND state IN ('sent', 'answered') ORDER BY id DESC LIMIT 20",
-        )
+        .prepare("SELECT sent_mark FROM refine_run WHERE sent_mark IS NOT NULL AND state IN ('sent', 'answered') ORDER BY id DESC LIMIT 20")
         .map_err(|e| e.to_string())?;
-    let rows = statement.query_map(params![project], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?;
+    let rows = statement.query_map([], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?;
     rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
 }
 
@@ -991,17 +998,42 @@ fn clear_leftover(page: &Webview, read: &BoxRead) -> Result<(), Fail> {
 /// exactly the phrase (its mark) is emptied, and the page re-checks that mark in the expression that clears: a text
 /// someone put there meanwhile is left alone.
 fn clear_typed(page: &Webview) -> bool {
+    clear_own(page, DELIVER_TEXT) == BoxAfter::Left
+}
+
+/// What the box holds after [`clear_own`].
+#[derive(Debug, PartialEq, Eq)]
+enum BoxAfter {
+    /// It was already empty.
+    Empty,
+    /// It held exactly the text, which was removed.
+    Cleared,
+    /// It holds something: another text, or the text could not be removed, or the box could not be read.
+    Left,
+}
+
+/// Removes `text` from the box when the box holds exactly it (its mark, re-checked by the page in the expression that
+/// clears). Shared by `deliver` (its phrase) and `run` (what it typed before failing:
+/// B-refine-leaves-a-partial-insert-after-a-failed-run), so a run never leaves its own text behind and never touches a text
+/// someone else put there.
+fn clear_own(page: &Webview, text: &str) -> BoxAfter {
     match read_box(page) {
-        Ok(read) if read.n == 0 => false,
-        Ok(read) if read.mark() == mark_of(DELIVER_TEXT) => clear_leftover(page, &read).is_err(),
-        _ => true,
+        Ok(read) if read.n == 0 => BoxAfter::Empty,
+        Ok(read) if !text.is_empty() && read.mark() == mark_of(text) => {
+            if clear_leftover(page, &read).is_ok() {
+                BoxAfter::Cleared
+            } else {
+                BoxAfter::Left
+            }
+        }
+        _ => BoxAfter::Left,
     }
 }
 
-/// The marks the runs of `project` left in the database; none when it cannot be read.
-fn read_marks(app: &AppHandle, project: &str) -> Vec<String> {
+/// The marks the runs left in the database, whatever their project ([`sent_marks`]); none when it cannot be read.
+fn read_marks(app: &AppHandle) -> Vec<String> {
     let Some(broker) = app.try_state::<Arc<Broker>>() else { return Vec::new() };
-    broker.shell_read(crate::app_state::DOMAIN, |conn| sent_marks(conn, project)).unwrap_or_default()
+    broker.shell_read(crate::app_state::DOMAIN, sent_marks).unwrap_or_default()
 }
 
 /// The sentence of a piece that failed: when earlier pieces are in the box (`put` non-space characters), it says so.
@@ -1069,43 +1101,61 @@ fn confirm_sent(page: &Webview) -> Result<String, Fail> {
     }
 }
 
-fn run(app: &AppHandle, tag: &str, project: &str, message: &str) -> Result<String, Fail> {
-    let (page, _lease) = chatgpt_page(app, &format!("refine {tag}"))?;
-    open_project(&page, project)?;
-    // A draft is a person's and is never touched; only the text an earlier run of this project sent (ChatGPT puts it back as the
-    // page's draft), recognised by its count and hash, is cleared.
-    let first = read_box(&page)?;
-    let mut cleared = false;
-    if first.n != 0 {
-        let marks = read_marks(app, project);
-        if !own_leftover(&first.mark(), &marks) {
-            // Counts and checksums only: why a text was not taken as this command's own is read from the log.
-            eprintln!("casement refine: the box holds {} and the sent marks of {project} are [{}]", first.mark(), marks.join(", "));
-            return Err(fail("box-not-empty", box_held_sentence(first.n)));
-        }
-        clear_leftover(&page, &first)?;
-        cleared = true;
-    }
-    let before = answers(&page).map_err(|e| fail("box-read", format!("ChatGPT's page could not be read ({e}); nothing was sent.")))?;
+/// Puts `message` in the box piece by piece, presses Send and waits for the confirmation; answers the chat's path. `typed`
+/// is the length in bytes of the start of `message` that is known to be in the box, so a failure can take it out again.
+fn fill_and_send(page: &Webview, message: &str, typed: &mut usize) -> Result<String, Fail> {
     // Every piece is appended at the end; before each one the box must hold exactly what this run has put (nothing before the
     // first), so a draft typed meanwhile is never overwritten and never sent along.
     let (mut put, mut in_box) = (0usize, 0usize);
     for piece in split_pieces(message, PIECE_MAX) {
         // A read that fails after a piece went in says that the piece is still in the box.
-        let now = read_box(&page).map_err(|f| if put > 0 { fail("fill", partial_sentence(put)) } else { f })?.n;
+        let now = read_box(page).map_err(|f| if put > 0 { fail("fill", partial_sentence(put)) } else { f })?.n;
         if now != put {
             return Err(fail("box-changed", BOX_CHANGED));
         }
-        in_box = put_piece(&page, piece, put)?;
+        in_box = put_piece(page, piece, put)?;
         put = put.saturating_add(nonspace_len(piece));
+        *typed = typed.saturating_add(piece.len());
         std::thread::sleep(Duration::from_millis(300));
     }
     let expected = nonspace_len(message);
     if !fill_ok(expected, in_box) {
         return Err(fail("fill-mismatch", mismatch_sentence(in_box, expected)));
     }
-    press_send(&page)?;
-    let path = confirm_sent(&page)?;
+    press_send(page)?;
+    confirm_sent(page)
+}
+
+fn run(app: &AppHandle, tag: &str, project: &str, message: &str) -> Result<String, Fail> {
+    let (page, _lease) = chatgpt_page(app, &format!("refine {tag}"))?;
+    open_project(&page, project)?;
+    // A draft is a person's and is never touched; only a text an earlier run sent (ChatGPT puts it back as the composer's
+    // draft, in any project), recognised by its count and hashes, is cleared.
+    let first = read_box(&page)?;
+    let mut cleared = false;
+    if first.n != 0 {
+        let marks = read_marks(app);
+        if !own_leftover(&first.mark(), &marks) {
+            // Counts and checksums only: why a text was not taken as this command's own is read from the log.
+            eprintln!("casement refine: the box holds {} and the sent marks are [{}]", first.mark(), marks.join(", "));
+            return Err(fail("box-not-empty", box_held_sentence(first.n)));
+        }
+        clear_leftover(&page, &first)?;
+        cleared = true;
+    }
+    let before = answers(&page).map_err(|e| fail("box-read", format!("ChatGPT's page could not be read ({e}); nothing was sent.")))?;
+    let mut typed = 0usize;
+    let path = match fill_and_send(&page, message, &mut typed) {
+        Ok(path) => path,
+        Err(mut f) => {
+            // What this run typed and did not send is taken out again; a text anyone else added is left (B-refine-leaves-a-partial-insert-after-a-failed-run).
+            let own = message.get(..typed).unwrap_or_default();
+            if !own.is_empty() && clear_own(&page, own) == BoxAfter::Cleared {
+                f.sentence.push_str(TYPED_CLEARED);
+            }
+            return Err(f);
+        }
+    };
     let mark = mark_of(message);
     write_db(app, |conn| sent(conn, tag, &path, &mark)).map_err(|e| fail("row", format!("The run's row could not be updated ({e}).")))?;
     let text =
@@ -1615,7 +1665,7 @@ mod tests {
     }
 
     #[test]
-    fn the_sent_marks_of_a_project_are_its_sent_or_answered_runs_newest_first_at_most_twenty() {
+    fn the_sent_marks_are_every_projects_sent_or_answered_runs_newest_first_at_most_twenty() {
         let conn = migrated();
         let run = |tag: &str, project: &str, mark: Option<&str>, to: &str| {
             begin(&conn, tag, project, 1, 1, 1).unwrap();
@@ -1628,18 +1678,18 @@ mod tests {
                 failed(&conn, tag, "n", 2).unwrap();
             }
         };
-        assert!(sent_marks(&conn, "Casement").unwrap().is_empty());
+        assert!(sent_marks(&conn).unwrap().is_empty());
         run("A", "Casement", Some("1:1"), "sent");
         run("B", "Casement", Some("2:2"), "answered");
         run("C", "Other", Some("3:3"), "sent");
         run("D", "Casement", None, "failed");
         run("E", "Casement", None, "started");
-        assert_eq!(sent_marks(&conn, "Casement").unwrap(), ["2:2", "1:1"]);
-        assert_eq!(sent_marks(&conn, "Other").unwrap(), ["3:3"]);
+        // A text sent from another project is found too: ChatGPT keeps the composer's draft across projects.
+        assert_eq!(sent_marks(&conn).unwrap(), ["3:3", "2:2", "1:1"]);
         for n in 0..25 {
             run(&format!("M{n}"), "Many", Some(&format!("{n}:0")), "sent");
         }
-        let many = sent_marks(&conn, "Many").unwrap();
+        let many = sent_marks(&conn).unwrap();
         assert_eq!((many.len(), many[0].as_str()), (20, "24:0"));
         assert!(CLEARED.starts_with(' ') && CLEARED.contains("already sent; it was cleared."));
     }
@@ -1943,12 +1993,19 @@ mod tests {
             parse_cli(["refine", "--project=P", "--lumi-reply", "r1", "C:\\a\\seed.md"]),
             Some(Ok(Cli { project: Some("P".into()), arg: "C:\\a\\seed.md".into(), reply: Some("r1".into()) }))
         );
+        // One dash that is not `-h`, and a dash inside a word, stay part of the seed.
+        assert_eq!(parse_cli(["refine", "-x", "a-b"]), Some(Ok(Cli { project: None, arg: "-x a-b".into(), reply: None })));
         for bad in [
             vec!["refine"],
             vec!["refine", "--project"],
             vec!["refine", "--project", "P"],
             vec!["refine", "--project=", "x"],
             vec!["refine", "  "],
+            vec!["refine", "--help"],
+            vec!["refine", "-h"],
+            vec!["refine", "--project", "Unravel", "--help"],
+            vec!["refine", "--verbose", "seed.md"],
+            vec!["refine", "seed.md", "--"],
         ] {
             assert_eq!(parse_cli(bad.clone()), Some(Err(CLI_USAGE.to_owned())), "{bad:?}");
         }
