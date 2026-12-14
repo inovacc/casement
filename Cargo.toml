@@ -20,6 +20,11 @@ debug = false
 [profile.dev.build-override]
 opt-level = 1
 
+# The same for the release profile: the v0.3.11 release build (GitHub Actions run 49390106079, 2026-12-14) failed on the same
+# build script with STATUS_STACK_OVERFLOW, because a release profile's build scripts are unoptimized too.
+[profile.release.build-override]
+opt-level = 1
+
 # Moved from `src-tauri/Cargo.toml`: a profile outside the workspace root is ignored.
 [profile.release]
 codegen-units = 1
