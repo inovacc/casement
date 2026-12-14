@@ -14,6 +14,12 @@ exclude = ["shared"]
 [profile.dev.package."*"]
 debug = false
 
+# Build scripts optimized: unoptimized, the build script of ffmpeg-sys-next 9.1.1 (bindgen over the FFmpeg 9
+# headers) overflowed the 1 MiB main-thread stack on Windows, STATUS_STACK_OVERFLOW (0xc00000fd), on 2026-12-14
+# (`task lint`, twice).
+[profile.dev.build-override]
+opt-level = 1
+
 # Moved from `src-tauri/Cargo.toml`: a profile outside the workspace root is ignored.
 [profile.release]
 codegen-units = 1
