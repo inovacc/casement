@@ -784,6 +784,132 @@ pub fn counts(conn: &Connection) -> Result<(u64, Option<(i64, i64)>), rusqlite::
     })
 }
 
+/// The categories of the general mail catalog, in the order they are tried and listed (operator's goal of 2026-12-16:
+/// "analyze each email's content and catalog it"; BUGS.md B-mail-has-no-general-catalog).
+pub const CATEGORIES: &[&str] =
+    &["employment", "accounting", "finance", "code", "social", "promotions", "newsletters", "updates", "personal", "other"];
+
+/// Sender domains of the accounting and tax category: the person's accountant and the Brazilian tax services.
+const ACCOUNTING: &[&str] = &["agilize.com.br", "agilize.zendesk.com", "receita.fazenda.gov.br", "esocial.gov.br", "gov.br"];
+/// Sender domains of banks, cards and payments.
+const FINANCE: &[&str] = &[
+    "santander.com.br",
+    "c6bank.com.br",
+    "itau.com.br",
+    "nubank.com.br",
+    "bradesco.com.br",
+    "bancointer.com.br",
+    "inter.co",
+    "caixa.gov.br",
+    "bb.com.br",
+    "mercadopago.com",
+    "paypal.com",
+    "wise.com",
+    "picpay.com",
+    "xpi.com.br",
+    "btgpactual.com",
+    "sicredi.com.br",
+    "stone.com.br",
+    "pagbank.com.br",
+];
+/// Sender domains of code hosting, cloud and engineering tools.
+const CODE: &[&str] = &[
+    "github.com",
+    "gitlab.com",
+    "atlassian.net",
+    "atlassian.com",
+    "cloudflare.com",
+    "vercel.com",
+    "anthropic.com",
+    "openai.com",
+    "jetbrains.com",
+    "docker.com",
+    "npmjs.com",
+    "crates.io",
+    "sentry.io",
+    "figma.com",
+    "postman.com",
+];
+/// Sender domains of social networks.
+const SOCIAL: &[&str] = &["linkedin.com", "facebookmail.com", "instagram.com", "x.com", "twitter.com", "youtube.com", "reddit.com"];
+
+/// Whether `address`'s domain is one of `domains` or a subdomain of one (`mail.c6bank.com.br` is `c6bank.com.br`).
+fn from_one_of(address: &str, domains: &[&str]) -> bool {
+    let Some((_, domain)) = address.rsplit_once('@') else { return false };
+    let domain = domain.trim().trim_end_matches('>').to_ascii_lowercase();
+    domains.iter().any(|d| domain == *d || domain.ends_with(&format!(".{d}")))
+}
+
+/// The catalog category of one kept message, from what the store holds of it: the recruiting classifier's `class`
+/// (any class but `other` is employment), the sender's domain, Gmail's category labels (`labels` as kept, comma
+/// separated: `Category Promotions`), and whether it carries a List-Unsubscribe header. The first rule that matches wins,
+/// in the order of [`CATEGORIES`]. Deterministic: the same row always lands in the same category.
+pub fn category(class: &str, from_address: &str, labels: &str, unsubscribe: bool) -> &'static str {
+    let label = |name: &str| labels.split(',').any(|l| l.trim().eq_ignore_ascii_case(name));
+    let class = class.trim();
+    if !class.is_empty() && class != "other" {
+        "employment"
+    } else if from_one_of(from_address, ACCOUNTING) {
+        "accounting"
+    } else if from_one_of(from_address, FINANCE) {
+        "finance"
+    } else if from_one_of(from_address, CODE) {
+        "code"
+    } else if from_one_of(from_address, SOCIAL) || label("Category Social") {
+        "social"
+    } else if label("Category Promotions") {
+        "promotions"
+    } else if unsubscribe || label("Category Forums") {
+        "newsletters"
+    } else if label("Category Updates") {
+        "updates"
+    } else if label("Category Personal") || label("Sent") {
+        "personal"
+    } else {
+        "other"
+    }
+}
+
+/// One line of the catalog: a category, its messages received since the bound, and how many of them carry Gmail's
+/// `Inbox` label (the ones an archive would move).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatalogLine {
+    pub category: &'static str,
+    pub messages: u64,
+    pub in_inbox: u64,
+}
+
+/// The general catalog of the messages received at or after `since` (UNIX seconds): one line per category of
+/// [`CATEGORIES`] that has messages, in that order. Spam and trash are not counted.
+///
+/// # Errors
+/// The database refused.
+pub fn catalog(conn: &Connection, since: i64) -> Result<Vec<CatalogLine>, rusqlite::Error> {
+    let mut stmt =
+        conn.prepare("SELECT COALESCE(class, ''), from_address, COALESCE(labels, ''), unsubscribe FROM message WHERE received_at >= ?1")?;
+    let mut tally: Vec<(u64, u64)> = vec![(0, 0); CATEGORIES.len()];
+    let rows =
+        stmt.query_map([since], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, bool>(3)?)))?;
+    for row in rows {
+        let (class, from, labels, unsubscribe) = row?;
+        let held = |name: &str| labels.split(',').any(|l| l.trim().eq_ignore_ascii_case(name));
+        if held("Spam") || held("Trash") {
+            continue;
+        }
+        let at = CATEGORIES.iter().position(|c| *c == category(&class, &from, &labels, unsubscribe)).unwrap_or(CATEGORIES.len() - 1);
+        tally[at].0 += 1;
+        if held("Inbox") {
+            tally[at].1 += 1;
+        }
+    }
+    Ok(CATEGORIES
+        .iter()
+        .zip(tally)
+        .filter(|(_, (n, _))| *n > 0)
+        .map(|(c, (messages, in_inbox))| CatalogLine { category: c, messages, in_inbox })
+        .collect())
+}
+
 /// The text a message's vector is computed from: its subject, its sender and the start of its text.
 pub fn passage(subject: &str, from: &str, body: &str, chars: usize) -> String {
     let body: String = body.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(chars).collect();
@@ -1065,6 +1191,56 @@ mod tests {
             class: "other".into(),
             source: "all.mbox".into(),
         }
+    }
+
+    #[test]
+    fn each_rule_of_the_catalog_places_its_message_and_the_first_match_wins() {
+        assert_eq!(category("job_alert", "jobalerts-noreply@linkedin.com", "Inbox", true), "employment");
+        assert_eq!(category("other", "suporte@agilize.zendesk.com", "Inbox", false), "accounting");
+        assert_eq!(category("other", "x@esocial.gov.br", "", false), "accounting");
+        assert_eq!(category("other", "cliente@brasil.santander.com.br", "Inbox,Category Promotions", true), "finance");
+        assert_eq!(category("other", "noreply@github.com", "Inbox", false), "code");
+        assert_eq!(category("other", "newsletters-noreply@linkedin.com", "Inbox", true), "social");
+        assert_eq!(category("other", "news@emkt.kalunga.com.br", "Inbox,Category Promotions", true), "promotions");
+        assert_eq!(category("other", "lg@substack.com", "Inbox", true), "newsletters");
+        assert_eq!(category("other", "alerts@service.example", "Inbox,Category Updates", false), "updates");
+        assert_eq!(category("other", "friend@example.com", "Inbox,Category Personal", false), "personal");
+        assert_eq!(category("", "someone@example.com", "", false), "other");
+    }
+
+    #[test]
+    fn a_domain_matches_itself_and_its_subdomains_never_a_lookalike() {
+        assert!(from_one_of("a@github.com", CODE));
+        assert!(from_one_of("\"GitHub\" <a@mail.github.com>", CODE));
+        assert!(from_one_of("A@GITHUB.COM", CODE));
+        assert!(!from_one_of("a@notgithub.com", CODE));
+        assert!(!from_one_of("a@github.com.evil.example", CODE));
+        assert!(!from_one_of("no-at-sign", CODE));
+        assert!(!from_one_of("", CODE));
+    }
+
+    #[test]
+    fn the_catalog_counts_each_category_since_the_bound_and_its_inbox_share_without_spam_or_trash() {
+        let conn = store();
+        let mut old = message("old@x", 99, "noreply@github.com", "s", "b");
+        old.labels = vec!["Inbox".into()];
+        let code = message("c@x", 100, "noreply@github.com", "s", "b");
+        let mut archived = message("a@x", 150, "noreply@github.com", "s", "b");
+        archived.labels = vec!["Opened".into()];
+        let mut promo = message("p@x", 200, "news@shop.example", "s", "b");
+        promo.labels = vec!["Inbox".into(), "Category Promotions".into()];
+        let mut spam = message("s@x", 300, "noreply@github.com", "s", "b");
+        spam.labels = vec!["Spam".into()];
+        put(&conn, &[old, code, archived, promo, spam]).unwrap();
+        let lines = catalog(&conn, 100).unwrap();
+        assert_eq!(
+            lines,
+            vec![
+                CatalogLine { category: "code", messages: 2, in_inbox: 1 },
+                CatalogLine { category: "promotions", messages: 1, in_inbox: 1 },
+            ]
+        );
+        assert!(catalog(&conn, 1_000).unwrap().is_empty(), "nothing at or after the bound: no line");
     }
 
     #[test]
