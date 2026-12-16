@@ -605,7 +605,7 @@ Use /app <name> [words], or /app close <name>.`;
       name: "vault",
       aliases: ["cofre"],
       line: "Opens the vault: its entries by name, group, type and date, never a value; find one, add or replace a value in its own form, or delete one; `import <source>` copies the entries of a source listed in transfers.json, and `import <path-to-folder>` those of a password-keyed credential store in that folder, into this vault.",
-      usage: "/vault [find <words> | add <entry> [field] | replace <n> [field] | rename <n> <site> | remove <n> [confirm] | import <source | path-to-folder>]",
+      usage: "/vault [find <words> | add <entry> [field] | replace <n> [field] | rename <n> <site> | remove <n> [confirm] | import <source | path-to-folder> | from-chat [confirm]]",
       kind: "action",
       run: async (args) => {
         // `import <source>` (a row of the transfer table) or `import <path-to-folder>` (a password-keyed store, `vault/donor/dpapi_vault.rs`):
