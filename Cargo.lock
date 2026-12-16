@@ -941,7 +941,7 @@ dependencies = [
 
 [[package]]
 name = "casement"
-version = "0.3.14"
+version = "0.3.16"
 dependencies = [
  "aes-gcm 0.10.3",
  "argon2",
