@@ -1469,6 +1469,12 @@ fn run_cli(app: &AppHandle, cli: &Cli, reply: Option<String>, cwd: &Path) -> Res
     start_run(app, &project, seed_of(&cli.arg, cwd), reply)
 }
 
+/// The reply name of a refine command line that `parse_cli` refused, when it names a valid one: `--lumi-reply <name>` or
+/// `--lumi-reply=<name>`, anywhere after the word.
+fn refusal_reply(args: &[String]) -> Option<String> {
+    crate::shell::valued(args.iter().skip(1), crate::agent_lumi::REPLY_ARG).filter(|name| crate::agent_lumi::valid_name(name))
+}
+
 /// `casement refine ...` on a first or a second start: when the arguments are a refine, starts the run (or says why not, in the
 /// panel and in the `--lumi-reply` file) and answers true; false for any other arguments.
 pub(crate) fn command_line<I, S>(app: &AppHandle, args: I, cwd: &Path) -> bool
@@ -1476,10 +1482,16 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
-    match parse_cli(args) {
+    let args: Vec<String> = args.into_iter().map(|a| a.as_ref().to_owned()).collect();
+    match parse_cli(&args) {
         None => false,
         Some(Err(e)) => {
             say(app, &e);
+            // A refused command line still answers the agent waiting on its reply file (B-refine-usage-refusal-not-in-reply-file:
+            // `refine --help --lumi-reply t-help` sent nothing and wrote no t-help.txt).
+            if let Some(name) = refusal_reply(&args) {
+                let _ = crate::agent_lumi::write_reply(&name, &e);
+            }
             true
         }
         Some(Ok(cli)) => {
@@ -2009,5 +2021,17 @@ mod tests {
         ] {
             assert_eq!(parse_cli(bad.clone()), Some(Err(CLI_USAGE.to_owned())), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_refused_refine_line_finds_its_reply_name() {
+        let args = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(refusal_reply(&args(&["refine", "--help", "--lumi-reply", "t-help"])), Some("t-help".into()));
+        assert_eq!(refusal_reply(&args(&["refine", "--lumi-reply=t2", "-h"])), Some("t2".into()));
+        // No name, an empty name, a name with a character the reply folder refuses, and the flag as the last word: no file.
+        assert_eq!(refusal_reply(&args(&["refine", "--help"])), None);
+        assert_eq!(refusal_reply(&args(&["refine", "--help", "--lumi-reply="])), None);
+        assert_eq!(refusal_reply(&args(&["refine", "--help", "--lumi-reply", "../x"])), None);
+        assert_eq!(refusal_reply(&args(&["refine", "--help", "--lumi-reply"])), None);
     }
 }
