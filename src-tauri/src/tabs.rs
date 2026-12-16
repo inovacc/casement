@@ -466,6 +466,11 @@ pub(crate) fn take_page(app: &AppHandle, application: &str, job: &str, start: Op
 
 /// One line per busy tab: its id, its application, the job in it and for how long, for `/agent status`.
 pub(crate) fn busy_lines(app: &AppHandle) -> Vec<String> {
+    // `/agent status` can arrive while Casement starts, before the tabs are managed: no tab is busy yet (asking `with` then
+    // would abort the start, B-start-aborts-before-the-tabs-exist).
+    if app.try_state::<Tabs>().is_none() {
+        return Vec::new();
+    }
     with(app, |i| {
         i.tabs
             .iter()

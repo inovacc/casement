@@ -405,7 +405,7 @@ Use /app <name> [words], or /app close <name>.`;
         // `/tab new`: a new tab at Home, selected; the tabs that were open keep their pages (BUGS B-app-open-replaces-the-selected-tab).
         if (verb === "new" && !text) {
           try { await invoke("tab_new"); return "Opened a new tab."; }
-          catch (error) { return String(error).replace(/^Error:s*/, ""); }
+          catch (error) { return String(error).replace(/^Error:\s*/, ""); }
         }
         if (!(verb === "url" || verb === "look" || verb === "dom" || verb === "images" || ((verb === "find" || verb === "run") && text))) return "Use /tab url, /tab look (what the page measures over three seconds, with two screenshots), /tab find <text> (where the page keeps a control with that text), /tab dom [@<app>] (keeps the whole DOM of the page, without script text, field values, typed text in editable areas or values of attributes with secret-looking names, as a compressed file and says where it is), /tab images [@<app>] [#tag ...] (walks the live page and keeps each image of 256 px or more on a side as its own file at its original size, with a row and tags in the database; see /images), or /tab run [@<app>] <javascript> (runs the line in the active tab's page and says its value, or with @<app>, as in /tab run @instagram document.title, in that application's tab without selecting it; print counts and booleans, never a field's value or a token).";
         try {

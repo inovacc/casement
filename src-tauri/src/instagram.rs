@@ -871,6 +871,14 @@ pub(crate) fn collect_job(app: &AppHandle) {
     COLLECTING.store(false, std::sync::atomic::Ordering::SeqCst);
 }
 
+/// Whether the lowercased words of an `/instagram` line ask for the unsave step: `saved` (or `salvos`, `guardados`)
+/// then `release` (or `unsave`). Any other first word is not a release, so a typo before `release confirm` never
+/// takes posts out of the saved list (B-instagram-release-without-saved).
+fn asks_release(words: &[String]) -> bool {
+    words.first().is_some_and(|w| w == "saved" || w == "salvos" || w == "guardados")
+        && words.get(1).is_some_and(|w| w == "release" || w == "unsave")
+}
+
 /// `/instagram saved [again | media | status | release [confirm] [n]]`, `/instagram collect`.
 #[tauri::command]
 pub(crate) async fn instagram_run(app: AppHandle, args: Option<String>) -> String {
@@ -915,7 +923,7 @@ pub(crate) async fn instagram_run(app: AppHandle, args: Option<String>) -> Strin
     if words.first().is_some_and(|w| w == "collect" || w == "coletar" || w == "recoger") {
         return tauri::async_runtime::spawn_blocking(move || collect_run(&app)).await.unwrap_or_else(|e| e.to_string());
     }
-    if words.get(1).is_some_and(|w| w == "release" || w == "unsave") {
+    if asks_release(&words) {
         let confirm = words.iter().any(|w| w == "confirm");
         let limit = words.iter().find_map(|w| w.parse::<usize>().ok()).unwrap_or(usize::MAX);
         return tauri::async_runtime::spawn_blocking(move || release_run(&app, confirm, limit)).await.unwrap_or_else(|e| e.to_string());
@@ -936,6 +944,18 @@ pub(crate) async fn instagram_run(app: AppHandle, args: Option<String>) -> Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_saved_then_release_asks_the_unsave_step() {
+        let w = |s: &str| s.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+        for yes in ["saved release", "saved release confirm 3", "salvos unsave", "guardados release confirm"] {
+            assert!(asks_release(&w(yes)), "{yes}");
+        }
+        // A typo or another verb before `release` is not a release: these unsaved posts before the fix.
+        for no in ["foo release confirm", "accounts release confirm", "media release confirm", "release confirm", "saved", "saved media", ""] {
+            assert!(!asks_release(&w(no)), "{no}");
+        }
+    }
 
     fn at(s: &str) -> chrono::DateTime<chrono::Utc> {
         chrono::DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&chrono::Utc)
