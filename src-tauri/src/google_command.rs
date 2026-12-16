@@ -141,9 +141,11 @@ fn consent_url(url: &str) -> Option<tauri::Url> {
 
 /// Opens Google's consent in a Casement tab of the Gmail application, whose profile holds the signed-in Google account
 /// (BUGS.md B-google-consent-opens-the-system-browser: it opened the person's own default browser, which Casement never
-/// uses). The consent's redirect to the loopback address is answered by the listener `connect` holds, whichever tab loads it.
+/// uses), and selects that tab: opened in the background, nobody saw it (BUGS.md B-google-consent-tab-in-background).
+/// The consent's redirect to the loopback address is answered by the listener `connect` holds, whichever tab loads it.
 fn open_consent_in_tab(app: &AppHandle, url: &str) -> bool {
-    consent_url(url).is_some_and(|url| crate::tabs::open_background(app, "gmail", url).is_ok())
+    consent_url(url)
+        .is_some_and(|url| crate::tabs::open_background(app, "gmail", url).is_ok_and(|(tab, _)| crate::tabs::select(app, tab).is_ok()))
 }
 
 /// A header's value on one line.
