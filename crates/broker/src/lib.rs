@@ -13,14 +13,19 @@
 //! The statements and the migrations are the store crates'; the shell hands them over as a [`Store`]. This crate knows
 //! no domain.
 //!
+//! Each file has one connection for writes and one for the shell's reads, each behind its own lock: a read waits for
+//! no write in progress (the file is in write-ahead logging, so a reader sees what was committed before it began), and
+//! a domain waits for no other domain.
+//!
 //! Not built yet, because no operation needs it: idempotency keys of writes, batches with preconditions, a pool of
-//! readers (one connection per file serves reads and writes), the `blob` capability.
+//! several readers, the `blob` capability.
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use ipc::serde_json::Value;
 use ipc::{Code, ErrorBody};
@@ -100,8 +105,11 @@ pub struct Broker {
     folder: PathBuf,
     stores: Vec<Store>,
     clock: Clock,
-    /// The files that are open, by domain. One connection per file.
-    open: Mutex<BTreeMap<&'static str, Connection>>,
+    /// The files that are open, by domain: the connection that writes, each behind its own lock. The map's lock is held
+    /// only to find or open a connection, never while one works.
+    open: Mutex<BTreeMap<&'static str, Arc<Mutex<Connection>>>>,
+    /// The connection each file's shell reads go through, apart from the writer's (B-mail-answers-slowly-during-sync).
+    readers: Mutex<BTreeMap<&'static str, Arc<Mutex<Connection>>>>,
     /// The correlation ids in flight, each with the domain it was issued to.
     admitted: Mutex<BTreeMap<String, &'static str>>,
     closed: AtomicBool,
@@ -115,6 +123,7 @@ impl Broker {
             stores,
             clock,
             open: Mutex::new(BTreeMap::new()),
+            readers: Mutex::new(BTreeMap::new()),
             admitted: Mutex::new(BTreeMap::new()),
             closed: AtomicBool::new(false),
         }
@@ -149,17 +158,38 @@ impl Broker {
 
     /// The connection of `store`, opened and migrated at its first use.
     fn with<T>(&self, store: &Store, work: impl FnOnce(&mut Connection) -> Result<T, String>) -> Result<T, String> {
+        let conn = self.writer(store)?;
+        let mut conn = conn.lock().unwrap_or_else(PoisonError::into_inner);
+        work(&mut conn)
+    }
+
+    /// The writing connection of `store`, opened and migrated at its first use. Only the map's lock is taken here.
+    fn writer(&self, store: &Store) -> Result<Arc<Mutex<Connection>>, String> {
         if self.closed.load(Ordering::SeqCst) {
             return Err("the broker has closed its files".to_owned());
         }
         let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
-        if !open.contains_key(store.domain) {
-            open.insert(store.domain, opened(&self.folder, store)?);
+        if let Some(conn) = open.get(store.domain) {
+            return Ok(Arc::clone(conn));
         }
-        match open.get_mut(store.domain) {
-            Some(conn) => work(conn),
-            None => Err("the file is not open".to_owned()),
+        let conn = Arc::new(Mutex::new(opened(&self.folder, store)?));
+        open.insert(store.domain, Arc::clone(&conn));
+        Ok(conn)
+    }
+
+    /// The reading connection of `store`, opened after its writer has opened and migrated the file.
+    fn reader(&self, store: &Store) -> Result<Arc<Mutex<Connection>>, String> {
+        self.writer(store)?;
+        let mut readers = self.readers.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(conn) = readers.get(store.domain) {
+            return Ok(Arc::clone(conn));
         }
+        let conn = Connection::open(self.folder.join(store.file)).map_err(|e| e.to_string())?;
+        // A reader in write-ahead logging is not blocked by a writer; the timeout covers a checkpoint's short moments.
+        conn.busy_timeout(Duration::from_secs(5)).map_err(|e| e.to_string())?;
+        let conn = Arc::new(Mutex::new(conn));
+        readers.insert(store.domain, Arc::clone(&conn));
+        Ok(conn)
     }
 
     /// Whether what the runtime of `domain` asks the shell has a recorded cause: `corr` is an id the shell issued for
@@ -257,7 +287,9 @@ impl Broker {
     /// The domain has no store, the file could not be opened, or `work` refused.
     pub fn shell_read<T>(&self, domain: &str, work: impl FnOnce(&Connection) -> Result<T, String>) -> Result<T, String> {
         let store = self.store(domain).ok_or_else(|| format!("the domain `{domain}` has no store"))?;
-        self.with(store, |conn| work(conn))
+        let conn = self.reader(store)?;
+        let conn = conn.lock().unwrap_or_else(PoisonError::into_inner);
+        work(&conn)
     }
 
     /// The audit rows of a domain's file, oldest first.
@@ -290,6 +322,7 @@ impl Broker {
     pub fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
         self.open.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        self.readers.lock().unwrap_or_else(PoisonError::into_inner).clear();
         self.admitted().clear();
     }
 }
@@ -660,5 +693,43 @@ mod tests {
         let e = b.ask("notes", Some("ep-1"), "notes.count", &Value::Null).unwrap_err();
         assert_eq!(e.code, Code::Internal);
         assert!(e.detail.contains("schema version 2"), "{}", e.detail);
+    }
+
+    /// A read waits for no write in progress, of its own domain or another (B-mail-answers-slowly-during-sync: `/mail`
+    /// took about 5 minutes to count while the mail sync wrote its batches).
+    #[test]
+    fn a_read_answers_while_a_write_of_the_same_domain_is_in_progress() {
+        use std::sync::mpsc::channel;
+        use std::time::Duration;
+        let folder = Folder::new();
+        let b = broker(&folder);
+        b.shell_read("notes", |_| Ok(())).unwrap();
+        let (inside, writing) = channel();
+        let (release, released) = channel::<()>();
+        let (answered, answer) = channel();
+        std::thread::scope(|s| {
+            let (b, store) = (&b, b.store("notes").unwrap());
+            s.spawn(move || {
+                b.with(store, |conn| {
+                    conn.execute("INSERT INTO note(text) VALUES ('held')", []).map_err(|e| e.to_string())?;
+                    inside.send(()).unwrap();
+                    released.recv().unwrap();
+                    Ok(())
+                })
+                .unwrap();
+            });
+            writing.recv().unwrap();
+            s.spawn(move || {
+                let n = b.shell_read("notes", |conn| {
+                    conn.query_row("SELECT COUNT(*) FROM note", [], |r| r.get::<_, i64>(0)).map_err(|e| e.to_string())
+                });
+                let _ = answered.send(n);
+            });
+            let got = answer.recv_timeout(Duration::from_secs(5));
+            release.send(()).unwrap();
+            assert!(matches!(got, Ok(Ok(_))), "the read did not answer while the write held its closure: {got:?}");
+        });
+        let other = b.shell_read("other", |_| Ok(()));
+        assert!(other.is_ok());
     }
 }

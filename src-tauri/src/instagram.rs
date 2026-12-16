@@ -952,7 +952,9 @@ mod tests {
             assert!(asks_release(&w(yes)), "{yes}");
         }
         // A typo or another verb before `release` is not a release: these unsaved posts before the fix.
-        for no in ["foo release confirm", "accounts release confirm", "media release confirm", "release confirm", "saved", "saved media", ""] {
+        for no in
+            ["foo release confirm", "accounts release confirm", "media release confirm", "release confirm", "saved", "saved media", ""]
+        {
             assert!(!asks_release(&w(no)), "{no}");
         }
     }
