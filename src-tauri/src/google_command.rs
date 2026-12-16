@@ -1,6 +1,6 @@
 //! `/google [estado | cliente | conectar | gmail <consulta>]`: the person's own Google account, through the shared `google` crate
 //! (`shared/google`, ported from the earlier application's `crates/google`). The flow is the crate's; this module is its host side, as the earlier application's
-//! `google_commands.rs` is: Casement's vault behind the crate's `Sealed` seam, the file dialog and the system browser.
+//! `google_commands.rs` is: Casement's vault behind the crate's `Sealed` seam, the file dialog and a Casement tab of the Gmail application for the consent.
 //!
 //! A token, the client secret, the authorization code and the file the person picked are never logged, never put in an event and
 //! never returned: every answer is a plain-text notice. The vault entries are `google:client` and `google:token`; the vault API keeps
@@ -133,13 +133,17 @@ fn read_client_file(path: &Path) -> Result<String, String> {
     std::fs::read_to_string(path).map_err(|_| "Não consegui ler esse arquivo como texto.".to_owned())
 }
 
-/// Opens an address in the system's default browser. `rundll32` receives the address as one argument, so the `&` of a query is
-/// not a command separator (it would be one through `cmd /c start`).
-fn open_system_browser(url: &str) -> bool {
-    if !url.starts_with("https://") {
-        return false;
-    }
-    std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", url]).spawn().is_ok()
+/// The consent address, when it is Google's own sign-in page over https; anything else is never opened.
+fn consent_url(url: &str) -> Option<tauri::Url> {
+    let parsed = tauri::Url::parse(url).ok()?;
+    (parsed.scheme() == "https" && parsed.host_str() == Some("accounts.google.com")).then_some(parsed)
+}
+
+/// Opens Google's consent in a Casement tab of the Gmail application, whose profile holds the signed-in Google account
+/// (BUGS.md B-google-consent-opens-the-system-browser: it opened the person's own default browser, which Casement never
+/// uses). The consent's redirect to the loopback address is answered by the listener `connect` holds, whichever tab loads it.
+fn open_consent_in_tab(app: &AppHandle, url: &str) -> bool {
+    consent_url(url).is_some_and(|url| crate::tabs::open_background(app, "gmail", url).is_ok())
 }
 
 /// A header's value on one line.
@@ -365,7 +369,7 @@ fn run_blocking(app: &AppHandle, vault: Arc<Vault>, request: Request) -> String 
                 },
             }
         }
-        Request::Connect => google.connect(&open_system_browser, CONNECT_WAIT),
+        Request::Connect => google.connect(&|url| open_consent_in_tab(app, url), CONNECT_WAIT),
         Request::Gmail(query) => match google.gmail(&query, GMAIL_CEILING) {
             Ok((found, left)) => gmail_lines(&found, left),
             Err(e) => e.say(),
@@ -430,6 +434,18 @@ pub(crate) async fn boletos_run(args: String, app: AppHandle) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_googles_own_https_sign_in_page_is_opened_for_the_consent() {
+        assert!(consent_url("https://accounts.google.com/o/oauth2/v2/auth?client_id=x&scope=y").is_some());
+        assert!(consent_url("http://accounts.google.com/o/oauth2/v2/auth").is_none());
+        assert!(consent_url("https://accounts.google.com.example.test/o/oauth2").is_none());
+        assert!(consent_url("https://evil.test/?next=https://accounts.google.com/").is_none());
+        assert!(consent_url("javascript:alert(1)").is_none());
+        assert!(consent_url("file:///C:/Windows/System32/calc.exe").is_none());
+        assert!(consent_url("http://example.test/").is_none());
+        assert!(consent_url("").is_none());
+    }
 
     fn meta(ms: i64, headers: &[(&str, &str)]) -> GmailMeta {
         GmailMeta {
@@ -521,12 +537,6 @@ mod tests {
         assert!(!granted(sealed, "calendar.events.readonly"), "one past the scope is not the scope");
         assert!(!granted("", "gmail.readonly"));
         assert!(!granted(sealed, ""));
-    }
-
-    #[test]
-    fn the_system_browser_is_only_given_https_addresses() {
-        assert!(!open_system_browser("file:///C:/Windows/System32/calc.exe"));
-        assert!(!open_system_browser("http://example.test/"));
     }
 
     #[test]
