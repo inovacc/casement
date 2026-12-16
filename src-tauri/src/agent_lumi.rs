@@ -405,7 +405,10 @@ mod tests {
             lost: false,
         };
         let mut lines = BTreeMap::from([(1, line(Some("a1"), true)), (2, line(Some("a2"), false)), (3, line(None, false))]);
-        assert_eq!(cancel(&mut lines, 1), ("Line 1 cancelled while it ran; the command may still be running.".into(), Some((Some("a1".into()), true))));
+        assert_eq!(
+            cancel(&mut lines, 1),
+            ("Line 1 cancelled while it ran; the command may still be running.".into(), Some((Some("a1".into()), true)))
+        );
         assert_eq!(cancel(&mut lines, 2), ("Line 2 cancelled before it ran.".into(), Some((Some("a2".into()), false))));
         assert_eq!(cancel(&mut lines, 3).1, Some((None, false)));
         assert!(cancel(&mut lines, 1).0.starts_with("No agent line 1 is owed"));
