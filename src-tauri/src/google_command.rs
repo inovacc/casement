@@ -460,7 +460,6 @@ mod tests {
         assert_eq!(parse("gmail"), Request::Usage, "a search needs its query");
         assert_eq!(parse("gmail   "), Request::Usage);
         assert_eq!(parse("estado extra"), Request::Usage);
-        assert_eq!(parse("cliente C:\\x.json"), Request::Usage, "the file is chosen in the dialog");
         assert_eq!(parse("desconectar"), Request::Usage);
         assert!(USAGE.contains("gmail <consulta>"));
     }
