@@ -25,10 +25,34 @@ export async function answerLine(host: PanelHost, text: string): Promise<string>
     const on = await host.debugMode(word === "on" ? true : word === "off" ? false : undefined);
     return `Session debug ${on ? "on" : "off"}.`;
   }
+  // `/help`: the commands this channel takes, as the panel lists them (BUGS B-help-not-on-the-agent-channel).
+  if (name === "help" && !host.commands?.some((c) => c.name === "help" || c.aliases.includes("help"))) return helpText(host);
   const command = host.commands?.find((c) => c.name === name || c.aliases.includes(name));
-  if (!command) return `Unknown command /${name}. Through casement --lumi run Casement's own commands, /debug and plain questions.`;
+  if (!command) return `Unknown command /${name}. ${helpText(host)}`;
   const out = await command.run(args);
   return typeof out === "string" ? out : "";
+}
+
+/** The commands a line through `casement --lumi` can run, by name. */
+export function helpText(host: PanelHost): string {
+  const names = (host.commands ?? []).map((c) => `/${c.name}`).sort();
+  const own = ["/agent status", "/agent cancel <n>", ...(host.debugMode ? ["/debug on|off|status"] : [])];
+  return `Through casement --lumi: ${[...names, ...own].join(", ")}, or a plain question.`;
+}
+
+/** How long a line may run before its caller is told to stop waiting and the next line runs (wave 2, decision 4). */
+export const LINE_LIMIT_MS = 15 * 60 * 1000;
+export const TIMED_OUT: unique symbol = Symbol("timed out");
+export const CANCELLED: unique symbol = Symbol("cancelled");
+
+/** `work`, or [`TIMED_OUT`] after `ms`, or [`CANCELLED`] when `cancelled` settles first (BUGS B-agent-line-without-time-limit-blocks-the-channel). */
+export function limited<T>(work: Promise<T>, ms: number, cancelled: Promise<void>): Promise<T | typeof TIMED_OUT | typeof CANCELLED> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<typeof TIMED_OUT>((resolve) => {
+    timer = setTimeout(() => resolve(TIMED_OUT), ms);
+  });
+  const stop = cancelled.then((): typeof CANCELLED => CANCELLED);
+  return Promise.race<T | typeof TIMED_OUT | typeof CANCELLED>([work, timeout, stop]).finally(() => clearTimeout(timer));
 }
 
 /** Runs the agent lines as they arrive; the returned function stops listening. */
@@ -36,16 +60,34 @@ export function agentLines(host: PanelHost, note: (event: NoteEvent) => void): (
   let off: (() => void) | undefined;
   let closed = false;
   let chain: Promise<void> = Promise.resolve();
+  const cancels = new Map<number, () => void>();
+  let offCancel: (() => void) | undefined;
+  void listen<Line>("agent-cancel", (ev) => cancels.get(ev.payload.id)?.()).then((unlisten) => {
+    if (closed) unlisten();
+    else offCancel = unlisten;
+  });
   const run = async (id: number) => {
     // The line is kept on the Rust side until answered (`agent_lumi.rs`); taking it there gives its text once, so a line
     // that reaches this panel twice (its event and the start-up read below) runs once.
     const text = await invoke<string | null>("agent_take", { id }).catch(() => null);
     if (text === null) return;
     let reply: string;
+    let cancel: () => void = () => {};
+    const cancelled = new Promise<void>((resolve) => {
+      cancel = resolve;
+    });
+    cancels.set(id, cancel);
     try {
-      reply = await answerLine(host, text);
-    } catch (error) {
-      reply = String(error).replace(/^Error:\s*/, "");
+      const out = await limited(
+        answerLine(host, text).catch((error: unknown) => String(error).replace(/^Error:\s*/, "")),
+        LINE_LIMIT_MS,
+        cancelled,
+      );
+      // A cancelled line was answered by the Rust side (`/agent cancel`); the next line runs.
+      if (out === CANCELLED) return;
+      reply = out === TIMED_OUT ? `stopped waiting after ${LINE_LIMIT_MS / 60000} min; the command may still be running.` : out;
+    } finally {
+      cancels.delete(id);
     }
     const shown = reply.length > 2000 ? `${reply.slice(0, 2000)}…` : reply;
     note({ kind: "show", note: { id: `agent-line-${id}`, text: `${text}\n\n${shown}`, mark: "a line a program on this computer handed Lumi through casement --lumi; you did not type it" } });
@@ -83,5 +125,6 @@ export function agentLines(host: PanelHost, note: (event: NoteEvent) => void): (
   return () => {
     closed = true;
     off?.();
+    offCancel?.();
   };
 }

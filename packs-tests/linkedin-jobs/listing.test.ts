@@ -248,5 +248,5 @@ describe("linkedin-jobs/listing", () => {
     const probe = (evaluate() as unknown as { probe: { counts: Record<string, number>; shapes: string[] } }).probe;
     expect(probe.shapes).toEqual([`/jobs/ab/${"*/".repeat(25)}*`]);
     expect([probe.counts.walked, probe.counts.visited]).toEqual([6000, 6000]);
-  });
+  }, 60_000); // The walk of 6 100 elements takes 9 to 12 s in jsdom under load (B-listing-test-timeout); the test checks counts, not speed.
 });

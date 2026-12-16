@@ -53,6 +53,37 @@ const KEPT_MAX: usize = 200;
 /// `/agent status`: answered here, from this table, even while a turn holds the panel.
 pub(crate) const STATUS_LINE: &str = "/agent status";
 
+/// `/agent cancel <n>`: answered here like [`STATUS_LINE`], so it works while line `n` holds the panel.
+pub(crate) const CANCEL_LINE: &str = "/agent cancel";
+
+/// The number `/agent cancel <n>` names, `Some(None)` when the number is missing or not one, `None` for any other line.
+fn cancel_arg(line: &str) -> Option<Option<u64>> {
+    let line = line.trim();
+    let head = line.get(..CANCEL_LINE.len())?;
+    if !head.eq_ignore_ascii_case(CANCEL_LINE) {
+        return None;
+    }
+    let rest = &line[CANCEL_LINE.len()..];
+    if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    Some(rest.trim().parse().ok())
+}
+
+/// What cancelling line `id` did: the answer to the caller of the cancel, and, when a line was cancelled, its reply name and
+/// whether the panel was running it. The line leaves the table, so a late answer from the panel writes nothing (BUGS
+/// B-agent-line-without-time-limit-blocks-the-channel b).
+fn cancel(lines: &mut BTreeMap<u64, Line>, id: u64) -> (String, Option<(Option<String>, bool)>) {
+    match lines.remove(&id) {
+        None => (format!("No agent line {id} is owed an answer; /agent status lists them."), None),
+        Some(line) => {
+            let running = line.taken.is_some();
+            let said = if running { "cancelled while it ran; the command may still be running" } else { "cancelled before it ran" };
+            (format!("Line {id} {said}."), Some((line.reply, running)))
+        }
+    }
+}
+
 /// A reply name is 1 to 40 of `a-z`, `0-9`, `-` and `_`, starting with a letter or a digit: it cannot name a folder or another
 /// drive. `_` was refused until 2026-12-11 and the refusal reached no one: the Planchet session's `sso_check` and `adp_open`
 /// never ran and left no file.
@@ -110,6 +141,52 @@ where
     Some((line, crate::shell::valued(args.iter(), REPLY_ARG)))
 }
 
+/// Why a line and its reply name are refused before they reach the running instance, or `None` when both are taken: the size
+/// and the broken characters of [`deliver`], and a reply name the reply folder refuses (wave 2 item 2.5 of
+/// `docs/waves/2026-12-13-waves.md`).
+pub(crate) fn refusal(line: &str, reply: Option<&str>) -> Option<String> {
+    if line.trim().is_empty() || line.len() > LINE_MAX {
+        return Some(size_refusal(line.len()));
+    }
+    if let Some(broken) = broken_refusal(line) {
+        return Some(broken);
+    }
+    reply.filter(|name| !valid_name(name)).map(|name| format!("the reply name {name:?} takes a-z, 0-9, - and _, 40 at most"))
+}
+
+/// `casement --lumi <line> [--lumi-reply <name>]` refused in the process that carries it, before any window: the refusal is
+/// written to the reply file when the name is valid, said on standard error, and the process ends with 2, so the caller is
+/// not told its line was handed in (BUGS B-agent-line-4096, B-agent-line-over-a-few-thousand-characters-is-dropped,
+/// B-agent-channel-drops-a-long-line-without-an-answer: no reply file, exit 0). `None` for any other arguments and for a
+/// line that is taken, which the running instance receives as before.
+pub(crate) fn command_line(args: impl Iterator<Item = String>) -> Option<i32> {
+    let (line, reply) = asked(args)?;
+    let refused = refusal(&line, reply.as_deref())?;
+    if let Some(name) = reply.as_deref().filter(|name| valid_name(name)) {
+        if let Err(e) = write_reply(name, &format!("{refused}.")) {
+            eprintln!("casement {LINE_ARG}: the refusal could not be written: {e}");
+        }
+    }
+    eprintln!("casement {LINE_ARG}: {refused}");
+    Some(2)
+}
+
+/// What a line is answered when no Casement runs to take it.
+pub(crate) const NO_INSTANCE: &str = "no Casement is running to take this line; start Casement, then send it again";
+
+/// `casement --lumi ...` that became the first instance: the line is refused in its reply file and on standard error, and
+/// the process ends with 3 instead of starting the application. `None` for a start that carries no line.
+pub(crate) fn no_instance(args: impl Iterator<Item = String>) -> Option<i32> {
+    let (_, reply) = asked(args)?;
+    if let Some(name) = reply.as_deref().filter(|name| valid_name(name)) {
+        if let Err(e) = write_reply(name, &format!("{NO_INSTANCE}.")) {
+            eprintln!("casement {LINE_ARG}: the refusal could not be written: {e}");
+        }
+    }
+    eprintln!("casement {LINE_ARG}: {NO_INSTANCE}");
+    Some(3)
+}
+
 /// The refusal of a line that arrived with characters already lost (U+FFFD): the sender's shell wrote it in another
 /// encoding, and Lumi would act on a text its author did not write (BUGS B-text-reaches-a-page-with-its-accents-replaced).
 pub(crate) fn broken_refusal(line: &str) -> Option<String> {
@@ -153,6 +230,26 @@ pub(crate) fn deliver(app: &AppHandle, line: &str, reply: Option<&str>) -> Resul
             Some(name) => write_reply(name, &text),
             None => Ok(()),
         };
+    }
+    if let Some(asked_id) = cancel_arg(line) {
+        let Some(asked_id) = asked_id else {
+            drop(lines);
+            return reply.map_or(Ok(()), |name| write_reply(name, "Use /agent cancel <n>, n from /agent status."));
+        };
+        let (said, cancelled) = cancel(&mut lines, asked_id);
+        drop(lines);
+        if let Some((cancelled_reply, running)) = cancelled {
+            if let Some(name) = cancelled_reply {
+                let _ = write_reply(&name, &format!("{said} (/agent cancel)"));
+            }
+            // The panel stops waiting for it and takes the next line.
+            if running {
+                if let Err(e) = app.emit_to("lumi", "agent-cancel", json!({ "id": asked_id })) {
+                    eprintln!("casement --lumi: the cancel of line {asked_id} did not reach the panel: {e}");
+                }
+            }
+        }
+        return reply.map_or(Ok(()), |name| write_reply(name, &said));
     }
     let id = pending.next.fetch_add(1, Ordering::SeqCst) + 1;
     lines.insert(id, Line { text: line.to_owned(), reply: reply.map(str::to_owned), at: Instant::now(), taken: None, lost: false });
@@ -278,6 +375,59 @@ mod tests {
         assert!(broken_refusal("mensajer\u{FFFD}a de p\u{FFFD}gina").unwrap().contains("2 broken characters"));
         assert_eq!(broken_refusal("/kb about día"), None);
         assert_eq!(broken_refusal("/tab run https://a.test/?a=b"), None);
+    }
+
+    #[test]
+    fn a_first_start_carrying_a_line_ends_with_3_and_any_other_start_goes_on() {
+        let args = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>().into_iter();
+        assert_eq!(no_instance(args(&[])), None);
+        assert_eq!(no_instance(args(&["--hidden"])), None);
+        assert_eq!(no_instance(args(&["refine", "seed.md"])), None);
+        // No reply name: nothing is written, the start still ends.
+        assert_eq!(no_instance(args(&["--lumi", "/tab url"])), Some(3));
+    }
+
+    #[test]
+    fn agent_cancel_names_a_line_and_takes_it_out() {
+        assert_eq!(cancel_arg("/agent cancel 3"), Some(Some(3)));
+        assert_eq!(cancel_arg("  /AGENT CANCEL   12 "), Some(Some(12)));
+        assert_eq!(cancel_arg("/agent cancel"), Some(None));
+        assert_eq!(cancel_arg("/agent cancel x"), Some(None));
+        assert_eq!(cancel_arg("/agent cancel -1"), Some(None));
+        assert_eq!(cancel_arg("/agent cancellation 3"), None);
+        assert_eq!(cancel_arg("/agent status"), None);
+        let now = Instant::now();
+        let line = |reply: Option<&str>, taken: bool| Line {
+            text: "/kb sync chat".into(),
+            reply: reply.map(str::to_owned),
+            at: now,
+            taken: taken.then_some(now),
+            lost: false,
+        };
+        let mut lines = BTreeMap::from([(1, line(Some("a1"), true)), (2, line(Some("a2"), false)), (3, line(None, false))]);
+        assert_eq!(cancel(&mut lines, 1), ("Line 1 cancelled while it ran; the command may still be running.".into(), Some((Some("a1".into()), true))));
+        assert_eq!(cancel(&mut lines, 2), ("Line 2 cancelled before it ran.".into(), Some((Some("a2".into()), false))));
+        assert_eq!(cancel(&mut lines, 3).1, Some((None, false)));
+        assert!(cancel(&mut lines, 1).0.starts_with("No agent line 1 is owed"));
+        assert!(lines.is_empty());
+    }
+
+    #[test]
+    fn a_start_refuses_a_long_broken_or_badly_named_line_before_any_window() {
+        // At the limit and one past it; empty and blank.
+        assert_eq!(refusal(&"a".repeat(LINE_MAX), Some("w25")), None);
+        assert_eq!(refusal(&"a".repeat(LINE_MAX + 1), Some("w25")), Some(size_refusal(LINE_MAX + 1)));
+        assert_eq!(refusal("", None), Some(size_refusal(0)));
+        assert_eq!(refusal("   ", None), Some(size_refusal(3)));
+        assert!(refusal("a\u{FFFD}b", Some("w25b")).unwrap().contains("1 broken characters"));
+        assert!(refusal("/tab url", Some("../w25c")).unwrap().contains("\"../w25c\""));
+        assert_eq!(refusal("/tab url", Some("w25d")), None);
+        assert_eq!(refusal("/tab url", None), None);
+        // Arguments with no line are not this command's, and a taken line goes on to the running instance.
+        let args = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>().into_iter();
+        assert_eq!(command_line(args(&["refine", "x"])), None);
+        assert_eq!(command_line(args(&["--lumi", "/tab url"])), None);
+        assert_eq!(command_line(args(&["--lumi", "/tab url", "--lumi-reply", "../x"])), Some(2));
     }
 
     #[test]

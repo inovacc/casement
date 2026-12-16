@@ -459,6 +459,11 @@ pub fn run() {
     if let Some(code) = credential::command_line(std::env::args().skip(1)) {
         std::process::exit(code);
     }
+    // A `--lumi` line this start can already refuse (size, broken characters, reply name) is answered here and ends with 2
+    // (`agent_lumi.rs`); a line that is taken goes on to the running instance.
+    if let Some(code) = agent_lumi::command_line(std::env::args().skip(1)) {
+        std::process::exit(code);
+    }
     // `release-manifest` writes the updater's `latest.json` and ends here, before any window (`release_manifest.rs`).
     if let Some(code) = release_manifest::command_line(std::env::args().skip(1)) {
         std::process::exit(code);
@@ -472,14 +477,16 @@ pub fn run() {
         // and gives it the focus; while it is still starting, its own start shows the window and nothing is done here. A
         // second start that itself asks for no window (the start with Windows, while one already runs) shows nothing.
         .plugin(tauri_plugin_single_instance::init(|app, args, folder| {
-            if !app.state::<Ready>().0.load(Ordering::SeqCst) || shell::starts_hidden(args.iter().skip(1)) {
-                return;
-            }
             // A line for Lumi from a program of this user (`agent_lumi.rs`): handed to the panel; the window is not raised.
+            // Taken before the start is over too: the line waits in `Pending` and the panel reads it when it listens, so a line
+            // sent while Casement starts is answered, not dropped (B-start-aborts-before-the-tabs-exist b, wave 2 item 2.1).
             if let Some((line, reply)) = agent_lumi::asked(args.iter().skip(1)) {
                 if let Err(e) = agent_lumi::deliver(app, &line, reply.as_deref()) {
                     eprintln!("casement --lumi: {e}");
                 }
+                return;
+            }
+            if !app.state::<Ready>().0.load(Ordering::SeqCst) || shell::starts_hidden(args.iter().skip(1)) {
                 return;
             }
             // `casement refine <file or text>` (`refine.rs`): the second start's working folder resolves a relative file; the window is not raised.
@@ -689,6 +696,12 @@ pub fn run() {
             companion::companion_run
         ])
         .setup(move |app| {
+            // A `--lumi` line reaches here only when no Casement was running (a running one takes it through the single-instance
+            // plugin and this process ends there): the line is refused with why, and no application starts on an agent's
+            // behalf (B-lumi-say-becomes-the-application, wave 2 decision 1).
+            if let Some(code) = agent_lumi::no_instance(std::env::args().skip(1)) {
+                std::process::exit(code);
+            }
             // The desktop hand is lazy: its process-wide input hooks exist only during Lumi session debug.
             #[cfg(windows)]
             app.manage(hand_lumi::DebugState::default());
