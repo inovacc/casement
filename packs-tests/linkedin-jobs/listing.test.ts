@@ -19,7 +19,9 @@ function evaluate(): Listing {
   return new Function(`return ${composed}`)() as Listing;
 }
 
-describe("linkedin-jobs/listing", () => {
+// jsdom under load (another build on the machine) runs this file 2 to 3 times slower than idle: a test of 6 100 elements
+// took 9 to 12 s and the first test 5.1 s (B-listing-test-timeout). The tests check what the script reads, not its speed.
+describe("linkedin-jobs/listing", { timeout: 60_000 }, () => {
   beforeEach(() => {
     document.body.innerHTML = page;
   });
@@ -248,5 +250,5 @@ describe("linkedin-jobs/listing", () => {
     const probe = (evaluate() as unknown as { probe: { counts: Record<string, number>; shapes: string[] } }).probe;
     expect(probe.shapes).toEqual([`/jobs/ab/${"*/".repeat(25)}*`]);
     expect([probe.counts.walked, probe.counts.visited]).toEqual([6000, 6000]);
-  }, 60_000); // The walk of 6 100 elements takes 9 to 12 s in jsdom under load (B-listing-test-timeout); the test checks counts, not speed.
+  });
 });

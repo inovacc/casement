@@ -29,8 +29,20 @@ export async function answerLine(host: PanelHost, text: string): Promise<string>
   if (name === "help" && !host.commands?.some((c) => c.name === "help" || c.aliases.includes("help"))) return helpText(host);
   const command = host.commands?.find((c) => c.name === name || c.aliases.includes(name));
   if (!command) return `Unknown command /${name}. ${helpText(host)}`;
+  // A command that would open a person's file dialog waits with no one to answer it (B-google-cliente-waits-silently-on-a-file-dialog):
+  // from this channel it is refused at once with the form that names the file.
+  const dialog = dialogRefusal(command.name, args);
+  if (dialog) return dialog;
   const out = await command.run(args);
   return typeof out === "string" ? out : "";
+}
+
+/** The refusal of a command that would open a file dialog from this channel, or `undefined` when it opens none. */
+export function dialogRefusal(command: string, args: string): string | undefined {
+  if (command === "google" && /^(cliente|client)$/i.test(args.trim())) {
+    return "/google cliente opens a file dialog, which no one answers on this channel: send /google cliente <path to the client_secret_*.json file>.";
+  }
+  return undefined;
 }
 
 /** The commands a line through `casement --lumi` can run, by name. */

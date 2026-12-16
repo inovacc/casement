@@ -24,7 +24,7 @@ const MAX_CLIENT_FILE: u64 = 64 * 1024;
 /// The most messages `/google gmail` lists.
 const GMAIL_CEILING: usize = 50;
 
-const USAGE: &str = "Use /google [estado | cliente | conectar | gmail <consulta> | leer <consulta>]";
+const USAGE: &str = "Use /google [estado | cliente [<arquivo>] | conectar | gmail <consulta> | leer <consulta>]";
 const BOLETOS_USAGE: &str = "Use /boletos [dias] (de 1 a 730; sin número, 60)";
 
 /// What the person typed after `/google`.
@@ -32,6 +32,8 @@ const BOLETOS_USAGE: &str = "Use /boletos [dias] (de 1 a 730; sin número, 60)";
 enum Request {
     Status,
     Client,
+    /// `/google cliente <path>`: the client file named, read with no dialog, so an agent line can give it (B-google-cliente-waits-silently-on-a-file-dialog).
+    ClientFile(String),
     Connect,
     Gmail(String),
     Read(String),
@@ -44,6 +46,7 @@ fn parse(args: &str) -> Request {
     match verb.to_lowercase().as_str() {
         "" | "estado" | "status" if rest.is_empty() => Request::Status,
         "cliente" | "client" if rest.is_empty() => Request::Client,
+        "cliente" | "client" => Request::ClientFile(rest.trim_matches('"').to_owned()),
         "conectar" | "connect" if rest.is_empty() => Request::Connect,
         "gmail" if !rest.is_empty() => Request::Gmail(rest.to_owned()),
         "leer" | "read" if !rest.is_empty() => Request::Read(rest.to_owned()),
@@ -344,6 +347,10 @@ fn run_blocking(app: &AppHandle, vault: Arc<Vault>, request: Request) -> String 
             Err(e) => e.say(),
         },
         Request::Status => google.status(),
+        Request::ClientFile(path) => match read_client_file(std::path::Path::new(&path)) {
+            Ok(text) => google.set_client(&text),
+            Err(say) => say,
+        },
         Request::Client => {
             let mut dialog =
                 rfd::FileDialog::new().set_title("Escolha o client_secret_*.json do Google Cloud").add_filter("JSON", &["json"]);
@@ -440,6 +447,8 @@ mod tests {
         assert_eq!(parse("STATUS"), Request::Status);
         assert_eq!(parse("cliente"), Request::Client);
         assert_eq!(parse("client"), Request::Client);
+        assert_eq!(parse("cliente C:\\a\\client_secret_1.json"), Request::ClientFile("C:\\a\\client_secret_1.json".to_owned()));
+        assert_eq!(parse("client \"D:\\b c\\x.json\""), Request::ClientFile("D:\\b c\\x.json".to_owned()));
         assert_eq!(parse("conectar"), Request::Connect);
         assert_eq!(parse("connect"), Request::Connect);
         assert_eq!(parse("gmail from:rh@example.test newer_than:7d"), Request::Gmail("from:rh@example.test newer_than:7d".to_owned()));
