@@ -27,10 +27,10 @@ pub(crate) struct Found {
 }
 
 /// The page script: the text of the last message of the open chat that holds the word "senha" or "password", or `null`.
-const READ_MESSAGE: &str = r#"(() => { const m = document.querySelector("#main"); if (!m) return null;
+const READ_MESSAGE: &str = r##"(() => { const m = document.querySelector("#main"); if (!m) return null;
   const rows = [...m.querySelectorAll("[role=row]")].filter(r => /senha|password|contraseña/i.test(r.innerText || ""));
   const last = rows[rows.length - 1]; if (!last) return null;
-  const body = last.querySelector("span.selectable-text") || last; return body.innerText || null; })()"#;
+  const body = last.querySelector("span.selectable-text") || last; return body.innerText || null; })()"##;
 
 /// The address, user and password of a message such as "https://site/... Usuario numero do seu cpf Senha xxxx".
 pub(crate) fn parse_message(text: &str) -> Option<Found> {
@@ -65,7 +65,11 @@ pub(crate) fn cpf_valid(digits: &str) -> bool {
     let check = |n: usize| {
         let sum: u32 = (0..n).map(|i| d[i] * (n as u32 + 1 - i as u32)).sum();
         let r = (sum * 10) % 11;
-        if r == 10 { 0 } else { r }
+        if r == 10 {
+            0
+        } else {
+            r
+        }
     };
     check(9) == d[9] && check(10) == d[10]
 }
@@ -118,7 +122,10 @@ pub(crate) fn run(app: &AppHandle, args: &str) -> String {
             }
         }
     } else {
-        (found.user.clone().unwrap_or_default(), if found.user.is_some() { "the user the message names".to_owned() } else { "no user name".to_owned() })
+        (
+            found.user.clone().unwrap_or_default(),
+            if found.user.is_some() { "the user the message names".to_owned() } else { "no user name".to_owned() },
+        )
     };
     let entry = format!("site:{}", found.host);
     let size = found.password.chars().count();
