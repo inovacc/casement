@@ -24,7 +24,9 @@ const MAX_CLIENT_FILE: u64 = 64 * 1024;
 /// The most messages `/google gmail` lists.
 const GMAIL_CEILING: usize = 50;
 
-const USAGE: &str = "Use /google [estado | cliente [<arquivo>] | conectar | gmail <consulta> | leer <consulta>]";
+const USAGE: &str = "Use /google [estado | cliente [<arquivo>] | conectar | gmail <consulta> | leer <consulta> | arquivar <consulta>]";
+/// The most messages one `/google arquivar` archives.
+const ARCHIVE_CEILING: usize = 20_000;
 const BOLETOS_USAGE: &str = "Use /boletos [dias] (de 1 a 730; sin número, 60)";
 
 /// What the person typed after `/google`.
@@ -37,6 +39,8 @@ enum Request {
     Connect,
     Gmail(String),
     Read(String),
+    /// `/google arquivar <consulta>`: the inbox messages the search finds lose the INBOX label in Gmail; nothing is deleted.
+    Archive(String),
     Usage,
 }
 
@@ -50,6 +54,7 @@ fn parse(args: &str) -> Request {
         "conectar" | "connect" if rest.is_empty() => Request::Connect,
         "gmail" if !rest.is_empty() => Request::Gmail(rest.to_owned()),
         "leer" | "read" if !rest.is_empty() => Request::Read(rest.to_owned()),
+        "arquivar" | "archivar" | "archive" if !rest.is_empty() => Request::Archive(rest.to_owned()),
         _ => Request::Usage,
     }
 }
@@ -376,8 +381,27 @@ fn run_blocking(app: &AppHandle, vault: Arc<Vault>, request: Request) -> String 
             Ok((found, left)) => gmail_lines(&found, left),
             Err(e) => e.say(),
         },
+        Request::Archive(query) => match google.gmail_archive(&query, ARCHIVE_CEILING, &mut |_, _| {}) {
+            Ok((archived, left)) => archive_line(&query, archived, left),
+            Err(e) => e.say(),
+        },
         Request::Usage => USAGE.to_owned(),
     }
+}
+
+/// The answer of `/google arquivar`: how many inbox messages were archived, that none was deleted, and how to undo it.
+fn archive_line(query: &str, archived: usize, left: usize) -> String {
+    let mut out = if archived == 0 {
+        format!("Nenhuma mensagem da caixa de entrada corresponde a `in:inbox {query}`; nada foi arquivado.")
+    } else {
+        format!(
+            "Arquivei {archived} mensagens da caixa de entrada (`in:inbox {query}`): só saíram da caixa de entrada, nenhuma foi apagada. Para desfazer, no Gmail: busque `-in:inbox {query}` e mova para a caixa de entrada."
+        )
+    };
+    if left > 0 {
+        out.push_str(&format!(" A busca tinha mais mensagens que o limite de {ARCHIVE_CEILING}; rode de novo para continuar."));
+    }
+    out
 }
 
 /// `/google [estado | cliente | conectar | gmail <consulta>]`. Async so Tauri runs it off the window's thread: `conectar` waits for the
@@ -498,6 +522,12 @@ mod tests {
     #[test]
     fn leer_takes_a_query_and_answers_the_header_line_then_the_text() {
         assert_eq!(parse("leer from:rh@example.test"), Request::Read("from:rh@example.test".to_owned()));
+        assert_eq!(parse("arquivar newer_than:90d"), Request::Archive("newer_than:90d".to_owned()));
+        assert_eq!(parse("archive  newer_than:90d "), Request::Archive("newer_than:90d".to_owned()));
+        assert_eq!(parse("arquivar"), Request::Usage, "archiving the whole inbox needs a search typed out");
+        assert!(archive_line("newer_than:90d", 3, 0).contains("nenhuma foi apagada"));
+        assert!(archive_line("newer_than:90d", 0, 0).contains("nada foi arquivado"));
+        assert!(archive_line("x", 20_000, 5).contains("rode de novo"));
         assert_eq!(parse("Read is:unread"), Request::Read("is:unread".to_owned()));
         assert_eq!(parse("leer"), Request::Usage);
         let said =
