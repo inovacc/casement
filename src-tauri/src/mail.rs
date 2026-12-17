@@ -1133,6 +1133,45 @@ fn start_sync(app: &AppHandle, scope: &str) -> String {
     answer
 }
 
+/// The days `/mail catalog` reads back when none is given: the operator's goal of 2026-12-16 ("the last 90 days").
+const CATALOG_DAYS: i64 = 90;
+
+/// The days of `/mail catalog [days]`: a whole number from 1 to [`DAYS`], or [`CATALOG_DAYS`] when nothing is given.
+/// `None` for anything else, so a mistyped number is refused rather than read as the default.
+fn catalog_days(rest: &str) -> Option<i64> {
+    let rest = rest.trim();
+    if rest.is_empty() {
+        return Some(CATALOG_DAYS);
+    }
+    rest.parse::<i64>().ok().filter(|d| (1..=DAYS).contains(d))
+}
+
+/// `/mail catalog [days]`: every kept message received in the last `days` days, counted by catalog category
+/// (`mail_store::category`), with how many of each still sit in the inbox (BUGS.md B-mail-has-no-general-catalog).
+fn catalog_text(broker: &Broker, rest: &str, now: i64) -> String {
+    let Some(days) = catalog_days(rest) else {
+        return format!("Use /mail catalog [days], days a whole number from 1 to {DAYS} ({CATALOG_DAYS} when none is given).");
+    };
+    let since = now.saturating_sub(days.saturating_mul(86_400));
+    match broker.shell_read(MAIL, |conn| mail_store::catalog(conn, since).map_err(|e| e.to_string())) {
+        Err(why) => format!("The kept mail could not be read ({why})."),
+        Ok(lines) if lines.is_empty() => format!("No kept message was received in the last {days} days."),
+        Ok(lines) => {
+            let total: u64 = lines.iter().map(|l| l.messages).sum();
+            let inbox: u64 = lines.iter().map(|l| l.in_inbox).sum();
+            let mut out = format!(
+                "Catalog of the kept mail received in the last {days} days (since {}): {total} messages, {inbox} still in the inbox.",
+                day(since)
+            );
+            for l in lines {
+                out.push_str(&format!("\n  {}: {} ({} in the inbox)", l.category, l.messages, l.in_inbox));
+            }
+            out.push_str("\nOnly what this computer keeps is counted; /mail status <query> compares it with Gmail.");
+            out
+        }
+    }
+}
+
 fn counts(broker: &Broker) -> String {
     let read = broker.shell_read(DOMAIN, |conn| jobs_store::job_mail_counts(conn).map_err(|e| e.to_string()));
     let mut out = match read {
@@ -1764,12 +1803,13 @@ pub(crate) async fn mail_run(args: String, app: AppHandle) -> String {
             search(&broker, rest, 30, meaning)
         }
         "meaning" | "sentido" => crate::meaning::start(&app, false),
+        "catalog" | "catalogo" | "catálogo" => catalog_text(&broker, rest, Utc::now().timestamp()),
         "recruiters" | "hunters" | "reclutadores" => crate::recruiters::run(&broker, Utc::now().timestamp()),
         "jobs" | "empleo" => list(&broker, &[], limit),
         class if CLASSES.contains(&class) => list(&broker, &[class], limit),
         other => {
             format!(
-                "/mail knows import, sync, status, search, attachments, source, meaning, recruiters, jobs and the classes {}; not `{other}`.",
+                "/mail knows import, sync, status, search, attachments, source, meaning, catalog, recruiters, jobs and the classes {}; not `{other}`.",
                 CLASSES.join(", ")
             )
         }
@@ -1795,6 +1835,20 @@ mod tests {
             auth: mailbox::Auth { spf: mailbox::Verdict::Pass, dkim: mailbox::Verdict::Pass, dmarc: mailbox::Verdict::Pass },
             attachments: Vec::new(),
         }
+    }
+
+    #[test]
+    fn the_catalog_reads_ninety_days_by_default_and_refuses_a_count_outside_one_to_the_ceiling() {
+        assert_eq!(catalog_days(""), Some(90));
+        assert_eq!(catalog_days("  "), Some(90));
+        assert_eq!(catalog_days("1"), Some(1));
+        assert_eq!(catalog_days("730"), Some(730));
+        assert_eq!(catalog_days("0"), None);
+        assert_eq!(catalog_days("731"), None);
+        assert_eq!(catalog_days("-"), None);
+        assert_eq!(catalog_days("-5"), None);
+        assert_eq!(catalog_days("ninety"), None);
+        assert_eq!(catalog_days("99999999999999999999"), None);
     }
 
     #[test]
