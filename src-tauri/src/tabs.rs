@@ -1907,3 +1907,24 @@ mod tests {
         assert!(of_app(apps::find("facebook").expect("facebook"), &at("https://www.messenger.com/t/1")));
     }
 }
+
+/// `/tab allow camera|microphone` (operator, 2026-12-16: a school's enrollment page in the Browser asked for the camera to take
+/// the student's photo and the Browser, which grants nothing, refused it). The person, with the Browser tab on the site, allows
+/// that one host the camera or the microphone; the grant is kept in the settings as `browser:<host>` and read by
+/// `watchers::answer`, for the top page of that host only. Nothing else is granted, and no other site gains anything.
+#[tauri::command]
+pub(crate) async fn tab_allow(media: String, app: AppHandle) -> Result<String, String> {
+    let media = media.trim().to_lowercase();
+    let word = match media.as_str() {
+        "camera" | "câmera" | "cámara" | "camara" => "camera",
+        "microphone" | "microfone" | "micrófono" | "microfono" => "microphone",
+        _ => return Err("Use /tab allow camera or /tab allow microphone, with the Browser tab on the site.".to_owned()),
+    };
+    let page = browser_page(&app)?.ok_or("The Browser tab shows no page.")?;
+    let url = page.url().map_err(|_| "The page's address is unavailable.")?;
+    let host = url.host_str().filter(|_| url.scheme() == "https").ok_or("Only an https page can be allowed.")?.to_owned();
+    let store = app.try_state::<crate::theme::Store>().ok_or("The settings are unavailable.")?;
+    let mut settings = store.0.lock().map_err(|_| "The settings are unavailable right now.")?;
+    settings.set_site_capability(&crate::watchers::browser_grant_key(&host), word, true)?;
+    Ok(format!("The Browser now lets {host} use the {word}. Reload the page so it asks again."))
+}
