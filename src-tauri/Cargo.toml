@@ -59,6 +59,8 @@ ytdlp = { path = "../shared/amber/apps/service/crates/ytdlp", features = ["net"]
 mux = { path = "../shared/media/mux" }
 # The outbound collector decodes the files a request carries in base64 (`outbound.rs`).
 base64 = "0.22"
+# The places a secret is written in what a page sends and gets (`calls.rs`); already in the lock file.
+regex = "1"
 # The history's times (UTC, RFC 3339 with milliseconds) and the local day of `/history`; already in the lock file.
 chrono = "0.4"
 async-trait = "0.1"

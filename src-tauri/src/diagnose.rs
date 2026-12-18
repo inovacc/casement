@@ -16,9 +16,8 @@
 //!
 //! The protocol is reached in-process, as `observer.rs` and `devtools.rs` do (`ICoreWebView2::CallDevToolsProtocolMethod`,
 //! `GetDevToolsProtocolEventReceiver`, webview2-com 0.39.1 `bindings.rs`), not through a remote debugging port. The receivers this
-//! module adds are its own and are removed when the window ends; it sends `Page.disable` and `Network.disable` at the end and
-//! leaves `Runtime` and `Log` enabled, because the page log (`devtools.rs`) depends on them. A `/map` look attached at the same
-//! moment would lose its network feed at that `Network.disable`.
+//! module adds are its own and are removed when the window ends; it sends `Page.disable` at the end and leaves
+//! `Runtime`, `Log` and `Network` enabled, because the page log (`devtools.rs`) and the calls (`calls.rs`) depend on them.
 //!
 //! Extension workers (`/diagnose worker <extension id | name> [seconds] [@<app>]`): the page's session is asked
 //! `Target.getTargets`, the targets of type `service_worker` (and `background_page`) whose address starts with
@@ -1296,12 +1295,10 @@ mod imp {
         let sources = std::mem::take(&mut *locked(&rec.shared.sources));
         for source in &sources {
             if source.domains {
-                for method in ["Network.disable", "Page.disable"] {
-                    if source.blocking {
-                        let _ = call(&source.page, None, method, "{}", DETACH_WAIT);
-                    } else {
-                        call_nowait(&source.page, method, "{}");
-                    }
+                if source.blocking {
+                    let _ = call(&source.page, None, "Page.disable", "{}", DETACH_WAIT);
+                } else {
+                    call_nowait(&source.page, "Page.disable", "{}");
                 }
             }
             unlisten(&source.page, &source.tokens);

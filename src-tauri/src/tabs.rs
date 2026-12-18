@@ -346,7 +346,7 @@ pub(crate) fn active_locked(app: &AppHandle) -> bool {
 }
 
 /// Whether tab `id` is closed by the lock. A tab that is gone is not.
-fn closed_tab(app: &AppHandle, id: u32) -> bool {
+pub(crate) fn closed_tab(app: &AppHandle, id: u32) -> bool {
     with(app, |i| i.tabs.iter().find(|t| t.id == id).is_some_and(|t| t.closed)).unwrap_or(false)
 }
 
@@ -861,6 +861,8 @@ fn create_view(app: &AppHandle, id: u32, profile: &str, url: Url, top: f64) -> R
     // A webview made under a label an earlier one had (another profile in the same tab) is a new page to tap.
     crate::devtools::untapped(view.label());
     crate::devtools::tap(app, &view, id);
+    // Its calls and their answers, from its first one and for as long as it lives (`calls.rs`).
+    crate::calls::attach(app, &view, id);
     // No advertisements in any page (`page_clean.rs`).
     crate::page_clean::apply(&view);
     save_passwords(&view);
@@ -1906,4 +1908,25 @@ mod tests {
         assert!(!of_app(slack, &at("https://notslack.com/")));
         assert!(of_app(apps::find("facebook").expect("facebook"), &at("https://www.messenger.com/t/1")));
     }
+}
+
+/// `/tab allow camera|microphone` (operator, 2026-12-16: a school's enrollment page in the Browser asked for the camera to take
+/// the student's photo and the Browser, which grants nothing, refused it). The person, with the Browser tab on the site, allows
+/// that one host the camera or the microphone; the grant is kept in the settings as `browser:<host>` and read by
+/// `watchers::answer`, for the top page of that host only. Nothing else is granted, and no other site gains anything.
+#[tauri::command]
+pub(crate) async fn tab_allow(media: String, app: AppHandle) -> Result<String, String> {
+    let media = media.trim().to_lowercase();
+    let word = match media.as_str() {
+        "camera" | "câmera" | "cámara" | "camara" => "camera",
+        "microphone" | "microfone" | "micrófono" | "microfono" => "microphone",
+        _ => return Err("Use /tab allow camera or /tab allow microphone, with the Browser tab on the site.".to_owned()),
+    };
+    let page = browser_page(&app)?.ok_or("The Browser tab shows no page.")?;
+    let url = page.url().map_err(|_| "The page's address is unavailable.")?;
+    let host = url.host_str().filter(|_| url.scheme() == "https").ok_or("Only an https page can be allowed.")?.to_owned();
+    let store = app.try_state::<crate::theme::Store>().ok_or("The settings are unavailable.")?;
+    let mut settings = store.0.lock().map_err(|_| "The settings are unavailable right now.")?;
+    settings.set_site_capability(&crate::watchers::browser_grant_key(&host), word, true)?;
+    Ok(format!("The Browser now lets {host} use the {word}. Reload the page so it asks again."))
 }

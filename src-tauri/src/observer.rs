@@ -8,7 +8,7 @@
 //! an event that cannot be read or goes past a bound is counted apart as ignored. Attached only to the webview the caller passes (the
 //! page, never the panel), one attachment at a time: a second [`attach`] is refused here, whatever the caller does, until [`stop`] or
 //! [`detach_now`] has ended the first, on every path. Detached when the look ends, on the failure path too: when `attach` fails or times
-//! out, the receivers already added are removed and `Network.disable` is sent before it answers; [`stop`] says whether the removal of the
+//! out, the receivers already added are removed before it answers; [`stop`] says whether the removal of the
 //! receivers was confirmed; [`detach_now`] is the exit path, which waits for no answer and may be called on the interface thread.
 //!
 //! `unsafe`: every crate of the library forbids it, so this code cannot live there; where it will live is Q-26.69. It is confined to
@@ -139,20 +139,14 @@ mod imp {
         all
     }
 
-    /// The teardown: the receivers removed, then `Network.disable` sent without waiting for its answer. Whether every receiver's
+    /// The teardown: the receivers removed. `Network` stays enabled: the page's calls are always kept (`calls.rs`). Whether every
     /// removal was accepted.
     ///
     /// # Safety
     /// As [`remove`].
     unsafe fn teardown(core: &ICoreWebView2, tokens: &[i64]) -> bool {
         // SAFETY: as the function's contract says.
-        let removed = unsafe { remove(core, tokens) };
-        // SAFETY: as above; the handler is the engine's to keep until it calls it once, and it does nothing.
-        unsafe {
-            let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_result, _json| Ok(())));
-            let _ = core.CallDevToolsProtocolMethod(&HSTRING::from("Network.disable"), &HSTRING::from("{}"), &handler);
-        }
-        removed
+        unsafe { remove(core, tokens) }
     }
 
     /// One event: parsed at once, the header values and the rest of the JSON dropped; queued, or counted as dropped when the queue is
@@ -188,7 +182,7 @@ mod imp {
     }
 
     /// Attaches to `page`: the two receivers, then `Network.enable`. One attachment at a time. On a failure, and on no answer within
-    /// the wait, whatever was added is removed and `Network.disable` is sent before the error is returned.
+    /// the wait, whatever was added is removed before the error is returned.
     pub fn attach(page: &Webview) -> Result<Attached, String> {
         let live = Live::take().ok_or_else(|| "An observer is already attached to the page; /map stop ends it.".to_owned())?;
         let (events, queue) = mpsc::sync_channel::<NetEvent>(QUEUE);
@@ -254,10 +248,10 @@ mod imp {
         .map_err(|e| e.to_string())?;
         match answer.recv_timeout(WAIT) {
             Ok(Ok(())) => Ok(Attached { page: page.clone(), tokens, queue, dropped, ignored, _live: live }),
-            // The interface thread has already taken the receivers down and sent `Network.disable` on this path (the closure above).
+            // The interface thread has already taken the receivers down on this path (the closure above).
             Ok(Err(e)) => Err(format!("The observer could not attach: {e}; whatever it had added was taken down.")),
             Err(_) => {
-                // No answer: the receivers added so far are removed and `Network.disable` sent, here, before the error returns.
+                // No answer: the receivers added so far are removed, here, before the error returns.
                 let confirmed = detach(page, &tokens);
                 Err(format!(
                     "The engine did not answer Network.enable in time; the observer was taken down (receivers removed: {confirmed})."
@@ -266,7 +260,7 @@ mod imp {
         }
     }
 
-    /// Takes the receivers down and sends `Network.disable`, on the interface thread, and waits for the thread's word that the removals
+    /// Takes the receivers down, on the interface thread, and waits for the thread's word that the removals
     /// were accepted. Never call it from the interface thread. Whether they were confirmed.
     fn detach(page: &Webview, tokens: &Arc<Mutex<Vec<i64>>>) -> bool {
         let tokens = tokens.clone();
@@ -280,8 +274,8 @@ mod imp {
         sent.is_ok() && matches!(removed.recv_timeout(DETACH_WAIT), Ok(true))
     }
 
-    /// Ends the look: the snapshot when `page_url` is given (the page shown at the end), then the receivers removed and `Network.disable`
-    /// sent, then what was queued. The detach happens whether or not the snapshot answered, and the attachment is released on every path.
+    /// Ends the look: the snapshot when `page_url` is given (the page shown at the end), then the receivers removed,
+    /// then what was queued. The detach happens whether or not the snapshot answered, and the attachment is released on every path.
     pub fn stop(a: Attached, page_url: Option<String>) -> Collected {
         let (mut document, mut ax) = (None, None);
         if page_url.is_some() {
@@ -302,7 +296,7 @@ mod imp {
         }
     }
 
-    /// The exit path: the receivers removed and `Network.disable` sent, with no answer waited for, so it is safe on the interface thread
+    /// The exit path: the receivers removed, with no answer waited for, so it is safe on the interface thread
     /// (where a wait for an answer, delivered on that thread, would only time out). Nothing is collected and nothing reported.
     pub fn detach_now(a: Attached) {
         let tokens = a.tokens.clone();

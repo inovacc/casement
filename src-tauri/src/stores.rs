@@ -57,6 +57,11 @@ fn apps_run(_conn: &rusqlite::Connection, operation: &str, _params: &Value) -> R
     Err(Refused { code: Code::Unsupported, detail: format!("the store of apps has no operation named `{operation}`") })
 }
 
+/// The pages' calls have no stored operation a runtime may ask.
+fn calls_run(_conn: &rusqlite::Connection, operation: &str, _params: &Value) -> Result<Ran, Refused> {
+    Err(Refused { code: Code::Unsupported, detail: format!("the store of calls has no operation named `{operation}`") })
+}
+
 /// Every domain's store, the mail kept in `mail_file` (absolute, or a name inside the broker's folder). A new domain is
 /// one more entry here.
 fn stores(mail_file: &'static str) -> Vec<Store> {
@@ -84,6 +89,14 @@ fn stores(mail_file: &'static str) -> Vec<Store> {
             migrations: crate::app_state::MIGRATIONS,
             operations: Vec::new(),
             run: apps_run,
+        },
+        Store {
+            domain: crate::calls::DOMAIN,
+            file: crate::calls::FILE,
+            former_files: &[],
+            migrations: crate::calls::MIGRATIONS,
+            operations: Vec::new(),
+            run: calls_run,
         },
     ]
 }

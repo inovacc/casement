@@ -18,6 +18,7 @@ mod apps;
 mod badge;
 mod boletos;
 mod calibration;
+mod calls;
 mod chat2chat;
 mod chatgpt_consult;
 mod chatgpt_export;
@@ -573,6 +574,7 @@ pub fn run() {
             tabs::tabs_list,
             tabs::tab_url,
             tabs::tab_run,
+            tabs::tab_allow,
             page_dom::tab_dom,
             page_images::tab_images,
             page_images::images_run,
@@ -647,6 +649,7 @@ pub fn run() {
             chatgpt_consult::consult_run,
             refine::refine_run,
             control::control_run,
+            calls::calls_run,
             devtools::pagelog_run,
             diagnose::diagnose_run,
             diagnose::diagnose_begin,
@@ -814,6 +817,8 @@ pub fn run() {
             // tray, the toast identity, the measurement store) let that tick ask for them first, and the release build aborted
             // ("state() called before manage() for casement_lib::tabs::Tabs", published 0.3.9 portable, 2026-12-12).
             page_context::start(app.handle().clone());
+            // The calls every page makes, kept with their answers, always (`calls.rs`); in place before a tab can make a page.
+            app.manage(calls::Calls::start(app.handle()));
             // The page log (`devtools.rs`): on in a development build; every page webview made from here on is tapped.
             app.manage(devtools::PageLog::start(app.path().app_data_dir()?.join("logs")));
             let lumi = window.add_child(

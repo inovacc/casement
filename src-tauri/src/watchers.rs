@@ -218,6 +218,9 @@ fn own_domains<'a>(app_id: &str, start_host: &'a str) -> Vec<&'a str> {
 /// `permissions.rs:474`).
 fn answer(app: &AppHandle, view: &Webview<Wry>, kind: PermissionKind) -> Decision {
     let Some(app_id) = crate::tabs::app_for_page_label(app, view.label()) else { return Decision::Deny };
+    if app_id == "browser" {
+        return browser_answer(app, view, kind);
+    }
     let Some(site) = crate::apps::find(&app_id).filter(|site| site.kind == crate::apps::Kind::Site) else { return Decision::Deny };
     let Some(host) = site.start.and_then(start_host) else { return Decision::Deny };
     let Some(top) = view.url().ok().map(|url| url.to_string()) else { return Decision::Deny };
@@ -594,5 +597,36 @@ mod tests {
         for kind in KINDS {
             assert!(source.contains(&format!("\"{kind}\"")), "watchers.ts does not name {kind}");
         }
+    }
+}
+
+/// The settings key under which the Browser keeps what the person allowed one host (`/tab allow`, `tabs::tab_allow`).
+pub(crate) fn browser_grant_key(host: &str) -> String {
+    format!("browser:{}", host.to_ascii_lowercase())
+}
+
+/// What the person allowed a host in the Browser: the camera or the microphone, and only those, by `/tab allow`.
+fn browser_media(kind: PermissionKind) -> Option<&'static str> {
+    match kind {
+        PermissionKind::Camera => Some("camera"),
+        PermissionKind::Microphone => Some("microphone"),
+        _ => None,
+    }
+}
+
+/// A Browser tab's request: allowed only for the camera or the microphone, from an https top page whose host the person allowed
+/// that kind with `/tab allow`. Every other request of a Browser tab is refused, as before.
+fn browser_answer(app: &AppHandle, view: &Webview<Wry>, kind: PermissionKind) -> Decision {
+    let Some(word) = browser_media(kind) else { return Decision::Deny };
+    let Some(url) = view.url().ok() else { return Decision::Deny };
+    let Some(host) = url.host_str().filter(|_| url.scheme() == "https") else { return Decision::Deny };
+    let allowed = app
+        .try_state::<crate::theme::Store>()
+        .and_then(|store| store.0.lock().ok().map(|settings| settings.site_capability(&browser_grant_key(host), word)))
+        .unwrap_or(false);
+    if allowed {
+        Decision::Allow
+    } else {
+        Decision::Deny
     }
 }
