@@ -113,7 +113,8 @@ tasks:
     cmds:
       - task: ui:build
       - cargo build -j {{.JOBS}} --locked --release -p casement-worker
-      - cargo build -j {{.JOBS}} --locked --release -p casement
+      # `custom-protocol`: the pages come from the executable; without it they are asked of the development server (B-agent-line-unanswered-by-release-build).
+      - cargo build -j {{.JOBS}} --locked --release -p casement --features tauri/custom-protocol
 
   run:built:
     desc: Start the application already built by task build, compiling nothing, so no build slot is needed (needs task ui:dev)

@@ -64,11 +64,13 @@ pub(crate) const MIGRATIONS: &[&str] = &["
 /// What stands where a secret was.
 const GONE: &str = "[redacted]";
 /// Bytes of an answer kept, after the secrets are out.
-const ANSWER_MAX: usize = 1024 * 1024;
+const ANSWER_MAX: usize = 8 * 1024 * 1024;
 /// Bytes of a sent body kept, after the secrets are out.
 const SENT_MAX: usize = 256 * 1024;
 /// An answer larger than this on the wire is not asked of the engine: it would cross the interface thread whole.
 const WIRE_MAX: u64 = 8 * 1024 * 1024;
+/// How long the end of the first document is waited for when it was not heard.
+const FIRST_WAIT: Duration = Duration::from_secs(5);
 /// Calls waiting for their end in one page; past it the waiting ones are written as they are.
 const OPEN_MAX: usize = 2_000;
 /// Calls waiting for the writer; past it a call is dropped and counted.
@@ -96,6 +98,8 @@ pub(crate) struct Call {
     mime: String,
     sent_headers: Value,
     sent: Option<String>,
+    /// The sent body when it was compressed, as the engine gives its bytes (base64).
+    packed: Option<String>,
     headers: Value,
     answer: Option<String>,
     ms: i64,
@@ -115,6 +119,7 @@ impl Call {
             mime: String::new(),
             sent_headers: Value::Null,
             sent: None,
+            packed: None,
             headers: Value::Null,
             answer: None,
             ms: 0,
@@ -157,6 +162,19 @@ pub(crate) enum Step {
 #[derive(Default)]
 pub(crate) struct Book {
     open: HashMap<String, Call>,
+    /// The documents whose request was heard before the frame tree was read.
+    documents: Vec<String>,
+    /// The requests that ended before the frame tree was read.
+    early: Vec<String>,
+    adopted: bool,
+    first: Option<First>,
+}
+
+/// The first document of a page, when its request began before the page was attached.
+struct First {
+    loader: String,
+    frame: String,
+    call: Call,
 }
 
 fn text(v: &Value, key: &str) -> String {
@@ -181,6 +199,49 @@ fn textual(mime: &str) -> bool {
 }
 
 impl Book {
+    /// The first document, when its request began before the page was attached: `tree` is the engine's frame tree, whose loader is
+    /// that request's id. Answers it when its end has already passed.
+    pub(crate) fn adopt(&mut self, tree: &Value) -> Option<(String, Call)> {
+        let frame = tree.pointer("/frameTree/frame")?;
+        let (loader, url) = (text(frame, "loaderId"), text(frame, "url"));
+        self.adopted = true;
+        let ended = std::mem::take(&mut self.early);
+        if loader.is_empty() || !web(&url) || self.open.contains_key(&loader) || self.documents.contains(&loader) {
+            return None;
+        }
+        let mut call = Call::new("Document", &url).noted("began before the page was attached");
+        call.mime = text(frame, "mimeType");
+        call.page = url;
+        self.first = Some(First { loader: loader.clone(), frame: text(frame, "id"), call });
+        if ended.contains(&loader) {
+            return self.take_first();
+        }
+        None
+    }
+
+    /// The first document, once it is over: at its own end, or at any end past [`FIRST_WAIT`] when its own was missed.
+    pub(crate) fn first_due(&mut self, event: &str, p: &Value) -> Option<(String, Call)> {
+        let id = text(p, "requestId");
+        if event == "Network.loadingFinished" && !self.adopted && self.early.len() < 200 {
+            self.early.push(id.clone());
+        }
+        let first = self.first.as_ref()?;
+        if event == "Network.responseReceived" && id == first.loader {
+            // Its answer was heard after all: it goes the way of every call.
+            self.first = None;
+            return None;
+        }
+        let over = event == "Network.loadingFinished" && (id == first.loader || first.call.began.elapsed() > FIRST_WAIT);
+        if over {
+            self.take_first()
+        } else {
+            None
+        }
+    }
+
+    fn take_first(&mut self) -> Option<(String, Call)> {
+        self.first.take().map(|f| (f.frame, f.call.ended()))
+    }
     /// Folds one protocol event.
     pub(crate) fn accept(&mut self, event: &str, p: &Value) -> Step {
         let id = text(p, "requestId");
@@ -203,7 +264,14 @@ impl Book {
                     call.method = text(request, "method");
                     call.sent_headers = request.get("headers").cloned().unwrap_or(Value::Null);
                     call.sent = request.get("postData").and_then(Value::as_str).map(str::to_owned);
-                    if call.sent.is_none() && request.get("hasPostData").and_then(Value::as_bool) == Some(true) {
+                    if packed(&call.sent_headers) {
+                        call.sent = None;
+                        call.packed = request.pointer("/postDataEntries/0/bytes").and_then(Value::as_str).map(str::to_owned);
+                    }
+                    if call.kind == "Document" && !self.adopted {
+                        self.documents.push(id.clone());
+                    }
+                    if call.sent.is_none() && call.packed.is_none() && request.get("hasPostData").and_then(Value::as_bool) == Some(true) {
                         call = call.noted("the engine did not give the sent body");
                     }
                     if self.open.len() >= OPEN_MAX {
@@ -313,6 +381,21 @@ fn signs_in(url: &str) -> bool {
     SIGN_IN.is_match(url)
 }
 
+/// Whether the sent body was compressed.
+fn packed(headers: &Value) -> bool {
+    headers.as_object().is_some_and(|all| all.keys().any(|k| k.eq_ignore_ascii_case("content-encoding")))
+}
+
+/// The text of a body sent as gzip; `None` for another compression, or one that opens past [`ANSWER_MAX`].
+fn unpacked(bytes: &str) -> Option<String> {
+    use base64::Engine as _;
+    use std::io::Read as _;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(bytes).ok()?;
+    let mut out = String::new();
+    let read = flate2::read::GzDecoder::new(bytes.as_slice()).take(ANSWER_MAX as u64 + 1).read_to_string(&mut out).ok()?;
+    (read <= ANSWER_MAX).then_some(out)
+}
+
 /// The text with its secrets replaced.
 pub(crate) fn clean(body: &str) -> String {
     let mut out = body.to_owned();
@@ -350,11 +433,11 @@ fn cut(mut body: String, max: usize) -> (String, bool) {
     (body, true)
 }
 
-/// The answer's text out of what `Network.getResponseBody` gave.
+/// The answer's text out of what `Network.getResponseBody` or `Page.getResourceContent` gave.
 fn body_of(answer: &str) -> Option<String> {
     use base64::Engine as _;
     let v: Value = serde_json::from_str(answer).ok()?;
-    let body = v.get("body")?.as_str()?;
+    let body = v.get("body").or_else(|| v.get("content"))?.as_str()?;
     if v.get("base64Encoded").and_then(Value::as_bool) != Some(true) {
         return Some(body.to_owned());
     }
@@ -395,6 +478,17 @@ impl Row {
             notes.push_str(why);
         };
         let (mut sent, mut answer) = (call.sent.take(), call.answer.take().and_then(|a| body_of(&a)));
+        if let Some(bytes) = call.packed.take() {
+            sent = unpacked(&bytes);
+            if sent.is_none() {
+                note("sent body not kept: it could not be unpacked");
+            }
+        }
+        // Bytes written as text: no pattern finds a secret in them.
+        if sent.as_ref().is_some_and(|s| s.chars().any(|c| c.is_control() && !matches!(c, '\t' | '\r' | '\n'))) {
+            sent = None;
+            note("sent body not kept: not text");
+        }
         if signs_in(&call.url) {
             (sent, answer) = (None, None);
             note("sign-in address: no body kept");
@@ -711,10 +805,55 @@ pub(crate) async fn calls_run(args: String, app: AppHandle) -> Result<String, St
 pub(crate) fn attach(app: &AppHandle, page: &Webview, tab: u32) {
     use std::cell::RefCell;
     use std::rc::Rc;
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2;
     use webview2_com::{take_pwstr, CallDevToolsProtocolMethodCompletedHandler, DevToolsProtocolEventReceivedEventHandler};
     use windows::core::{HSTRING, PWSTR};
 
     const EVENTS: [&str; 4] = ["Network.requestWillBeSent", "Network.responseReceived", "Network.loadingFinished", "Network.loadingFailed"];
+
+    /// One protocol method asked of the engine, and what is done with its answer. On the interface thread only.
+    fn ask(core: &ICoreWebView2, method: &str, params: &Value, done: impl FnOnce(Result<String, String>) + 'static) {
+        let done = Rc::new(RefCell::new(Some(done)));
+        let late = Rc::clone(&done);
+        let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |result, json| {
+            let done = late.borrow_mut().take();
+            if let Some(done) = done {
+                done(result.map(|()| json).map_err(|e| e.message()));
+            }
+            Ok(())
+        }));
+        // SAFETY: `core` is live and this is its own thread; the strings outlive the call and the engine takes its own reference to
+        // the handler, which it calls once.
+        let sent =
+            unsafe { core.CallDevToolsProtocolMethod(&HSTRING::from(method), &HSTRING::from(params.to_string().as_str()), &handler) };
+        if let Err(e) = sent {
+            let done = done.borrow_mut().take();
+            if let Some(done) = done {
+                done(Err(e.message()));
+            }
+        }
+    }
+
+    /// The answer of a call asked of the engine with `method`, then the call told.
+    fn bring(core: &ICoreWebView2, app: &AppHandle, tab: u32, method: &str, params: &Value, mut call: Call) {
+        let app = app.clone();
+        ask(core, method, params, move |answer| {
+            match answer {
+                Ok(json) => call.answer = Some(json),
+                Err(e) => call = call.noted(&format!("the engine did not give the answer: {e}")),
+            }
+            if let Some(calls) = app.try_state::<Calls>() {
+                calls.tell(tab, call);
+            }
+        });
+    }
+
+    /// The first document's text, which the engine's page domain keeps even when its network events were missed.
+    fn bring_first(core: &ICoreWebView2, app: &AppHandle, tab: u32, frame: &str, call: Call) {
+        ask(core, "Page.enable", &serde_json::json!({}), |_| {});
+        let params = serde_json::json!({ "frameId": frame, "url": call.url });
+        bring(core, app, tab, "Page.getResourceContent", &params, call);
+    }
 
     let app = app.clone();
     let asked = page.with_webview(move |platform| {
@@ -739,33 +878,19 @@ pub(crate) fn attach(app: &AppHandle, page: &Webview, tab: u32) {
                 };
                 let Ok(params) = serde_json::from_str::<Value>(&json) else { return Ok(()) };
                 let Some(calls) = app.try_state::<Calls>() else { return Ok(()) };
-                let step = book.borrow_mut().accept(name, &params);
+                let (step, first) = {
+                    let mut book = book.borrow_mut();
+                    (book.accept(name, &params), book.first_due(name, &params))
+                };
                 match step {
                     Step::Nothing => {}
                     Step::Write(over) => over.into_iter().for_each(|c| calls.tell(tab, c)),
                     Step::Ask(id, call) => {
-                        let (app, spare) = (app.clone(), call.clone());
-                        let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |result, json| {
-                            let mut call = *call;
-                            match result {
-                                Ok(()) => call.answer = Some(json),
-                                Err(e) => call = call.noted(&format!("the engine did not give the answer: {}", e.message())),
-                            }
-                            if let Some(calls) = app.try_state::<Calls>() {
-                                calls.tell(tab, call);
-                            }
-                            Ok(())
-                        }));
-                        let ask = serde_json::json!({ "requestId": id }).to_string();
-                        // SAFETY: `core` is the live sender of the event, on its own thread; the strings outlive the call and the
-                        // engine takes its own reference to the handler, which it calls once.
-                        let sent = unsafe {
-                            core.CallDevToolsProtocolMethod(&HSTRING::from("Network.getResponseBody"), &HSTRING::from(ask.as_str()), &done)
-                        };
-                        if let Err(e) = sent {
-                            calls.tell(tab, spare.noted(&format!("the answer could not be asked for: {}", e.message())));
-                        }
+                        bring(core, &app, tab, "Network.getResponseBody", &serde_json::json!({ "requestId": id }), *call);
                     }
+                }
+                if let Some((frame, call)) = first {
+                    bring_first(core, &app, tab, &frame, call);
                 }
                 Ok(())
             }));
@@ -780,16 +905,21 @@ pub(crate) fn attach(app: &AppHandle, page: &Webview, tab: u32) {
                 eprintln!("calls: tab {tab}: {name} is not heard: {e}");
             }
         }
-        let enabled = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |result, _json| {
-            if let Err(e) = result {
+        ask(&core, "Network.enable", &serde_json::json!({}), move |answer| {
+            if let Err(e) = answer {
                 eprintln!("calls: tab {tab}: Network.enable was refused: {e}");
             }
-            Ok(())
-        }));
-        // SAFETY: as above.
-        if let Err(e) = unsafe { core.CallDevToolsProtocolMethod(&HSTRING::from("Network.enable"), &HSTRING::from("{}"), &enabled) } {
-            eprintln!("calls: tab {tab}: Network.enable could not be asked: {e}");
-        }
+        });
+        // The webview was already on its way to its first address when it was attached: the frame tree names the document whose
+        // beginning was missed (YouTube's first page, 2026-12-18).
+        let (again, app) = (core.clone(), app.clone());
+        ask(&core, "Page.getFrameTree", &serde_json::json!({}), move |answer| {
+            let tree = answer.ok().and_then(|json| serde_json::from_str::<Value>(&json).ok()).unwrap_or(Value::Null);
+            let due = book.borrow_mut().adopt(&tree);
+            if let Some((frame, call)) = due {
+                bring_first(&again, &app, tab, &frame, call);
+            }
+        });
     });
     if let Err(e) = asked {
         eprintln!("calls: tab {tab} was not attached: {e}");
@@ -841,6 +971,54 @@ mod tests {
         b.accept("Network.responseReceived", &answered("9", "application/json"));
         assert!(matches!(b.accept("Network.loadingFinished", &json!({ "requestId": "9" })), Step::Ask(..)));
         assert!(matches!(b.accept("Network.loadingFinished", &json!({ "requestId": "never" })), Step::Nothing));
+    }
+
+    #[test]
+    fn the_first_document_is_kept_when_its_beginning_was_missed() {
+        let tree =
+            json!({ "frameTree": { "frame": { "id": "F", "loaderId": "L", "url": "https://s.example/", "mimeType": "text/html" } } });
+        let end = json!({ "requestId": "L" });
+        // Its end is heard after the tree.
+        let mut b = Book::default();
+        assert!(b.adopt(&tree).is_none());
+        assert!(b.first_due("Network.loadingFinished", &json!({ "requestId": "other" })).is_none());
+        assert!(matches!(b.first_due("Network.loadingFinished", &end), Some((f, c)) if f == "F" && c.url == "https://s.example/"));
+        assert!(b.first_due("Network.loadingFinished", &end).is_none());
+        // Its end was heard before the tree.
+        let mut b = Book::default();
+        b.first_due("Network.loadingFinished", &end);
+        assert!(b.adopt(&tree).is_some());
+        // Its request or its answer was heard: it is a call like any other.
+        let mut b = Book::default();
+        b.accept("Network.requestWillBeSent", &sent("L", "Document", "https://s.example/"));
+        assert!(b.adopt(&tree).is_none() && b.first.is_none());
+        let mut b = Book::default();
+        b.adopt(&tree);
+        b.first_due("Network.responseReceived", &answered("L", "text/html"));
+        assert!(b.first.is_none());
+    }
+
+    #[test]
+    fn a_compressed_body_is_opened_before_its_secrets_are_looked_for() {
+        use base64::Engine as _;
+        use std::io::Write as _;
+        let hidden = ["Zq", "91", "vK"].concat().repeat(3);
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gz.write_all(format!(r#"{{"query":"rust","token":"{hidden}"}}"#).as_bytes()).unwrap();
+        let bytes = base64::engine::general_purpose::STANDARD.encode(gz.finish().unwrap());
+        let mut b = Book::default();
+        let mut p = sent("1", "Fetch", "https://s.example/x");
+        p["request"]["headers"] = json!({ "Content-Encoding": "gzip" });
+        p["request"]["postData"] = json!("\u{1f}bytes");
+        p["request"]["postDataEntries"] = json!([{ "bytes": bytes }]);
+        b.accept("Network.requestWillBeSent", &p);
+        let call = b.open.remove("1").unwrap();
+        let row = Row::of(Told { tab: 1, at: "t".into(), call }, "x".into());
+        let body = row.sent.unwrap();
+        assert!(body.contains("rust") && !body.contains(&hidden), "{body}");
+        let mut call = Call::new("Fetch", "https://s.example/x");
+        call.sent = Some("\u{1f}bytes".into());
+        assert!(Row::of(Told { tab: 1, at: "t".into(), call }, "x".into()).sent.is_none());
     }
 
     #[test]
