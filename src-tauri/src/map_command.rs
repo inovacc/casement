@@ -184,7 +184,7 @@ fn end_look(app: &AppHandle, only: Option<u64>) -> Option<Result<String, String>
     })
 }
 
-/// At exit, on the interface thread: the observer's receivers are removed and `Network.disable` sent with no answer waited for
+/// At exit, on the interface thread: the observer's receivers are removed with no answer waited for
 /// (`observer::detach_now`), and the look dropped, nothing folded.
 pub fn stop_at_exit(app: &AppHandle) {
     let Some(state) = app.try_state::<MapState>() else { return };

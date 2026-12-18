@@ -346,7 +346,7 @@ pub(crate) fn active_locked(app: &AppHandle) -> bool {
 }
 
 /// Whether tab `id` is closed by the lock. A tab that is gone is not.
-fn closed_tab(app: &AppHandle, id: u32) -> bool {
+pub(crate) fn closed_tab(app: &AppHandle, id: u32) -> bool {
     with(app, |i| i.tabs.iter().find(|t| t.id == id).is_some_and(|t| t.closed)).unwrap_or(false)
 }
 
@@ -861,6 +861,8 @@ fn create_view(app: &AppHandle, id: u32, profile: &str, url: Url, top: f64) -> R
     // A webview made under a label an earlier one had (another profile in the same tab) is a new page to tap.
     crate::devtools::untapped(view.label());
     crate::devtools::tap(app, &view, id);
+    // Its calls and their answers, from its first one and for as long as it lives (`calls.rs`).
+    crate::calls::attach(app, &view, id);
     // No advertisements in any page (`page_clean.rs`).
     crate::page_clean::apply(&view);
     save_passwords(&view);

@@ -540,6 +540,18 @@ Use /app <name> [words], or /app close <name>.`;
         catch (error) { return String(error).replace(/^Error:\s*/, ""); }
       },
     },
+    // The calls every page makes, with their answers (`src-tauri/src/calls.rs`): always kept, with no switch; no model reads them.
+    {
+      name: "calls",
+      aliases: ["llamadas"],
+      line: "Shows the web calls the open applications made and what each answered, always kept on this machine: the count per application, the last ones of one, one whole, or the ones whose answer holds a text.",
+      usage: "/calls [app] | /calls show <number> | /calls find <text>",
+      kind: "action",
+      run: async (args) => {
+        try { return await invoke<string>("calls_run", { args }); }
+        catch (error) { return String(error).replace(/^Error:\s*/, ""); }
+      },
+    },
     // `/schedule` (`src-tauri/src/schedule.rs`): the jobs the application runs by itself are rows of the database; this lists them and
     // changes them. Only commands that never post, send, delete or sign in can be scheduled; the Rust side holds that list.
     {
