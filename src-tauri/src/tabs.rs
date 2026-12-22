@@ -426,10 +426,11 @@ impl Drop for Lease {
     }
 }
 
-/// Which tab of `candidates` a job may take: a free one, the active tab first, then the most recently seen. None when every one
-/// is busy or there is none. `(id, busy, active, seen)` per tab that holds the application and shows a page.
+/// Which tab of `candidates` a job may take: a free one that is not the selected tab, the most recently seen first. The selected
+/// tab is the one a person is reading and is never taken (BUGS `B-job-takes-the-tab-a-person-reads`: a refine left the
+/// person's chat for a new one). None when there is none, so a new tab is opened behind the selected one. `(id, busy, active, seen)` per tab that holds the application and shows a page.
 fn free_tab(candidates: &[(u32, bool, bool, u64)]) -> Option<u32> {
-    candidates.iter().filter(|(_, busy, _, _)| !busy).max_by_key(|(_, _, active, seen)| (*active, *seen)).map(|(id, ..)| *id)
+    candidates.iter().filter(|(_, busy, active, _)| !busy && !active).max_by_key(|(_, _, _, seen)| *seen).map(|(id, ..)| *id)
 }
 
 /// The page of a tab of `application` (its default account) for `job`, held by the returned [`Lease`]: a free tab when there is one,
@@ -1264,7 +1265,8 @@ mod sign_in_popup_tests {
         assert_eq!(free_tab(&[]), None);
         assert_eq!(free_tab(&[(1, true, true, 9)]), None, "the only tab is busy: a new one is opened");
         assert_eq!(free_tab(&[(1, true, true, 9), (2, false, false, 3)]), Some(2), "a busy active tab is passed over");
-        assert_eq!(free_tab(&[(1, false, false, 9), (2, false, true, 3)]), Some(2), "the active free tab before a more recent one");
+        assert_eq!(free_tab(&[(1, false, false, 9), (2, false, true, 3)]), Some(1), "the selected tab is a person's: the other free one");
+        assert_eq!(free_tab(&[(2, false, true, 3)]), None, "only the selected tab holds it: a new one is opened");
         assert_eq!(
             free_tab(&[(1, false, false, 3), (2, false, false, 9), (3, true, false, 12)]),
             Some(2),
