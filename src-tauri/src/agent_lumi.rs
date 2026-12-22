@@ -248,6 +248,12 @@ pub(crate) fn deliver(app: &AppHandle, line: &str, reply: Option<&str>) -> Resul
             text.push('\n');
             text.push_str(&busy);
         }
+        // Where each long command was when it last told a step: the panel shows it, a session cannot see the panel
+        // (BUGS `B-agent-cannot-read-a-running-command`).
+        if let Some(steps) = crate::progress::steps_text(&crate::progress::last_steps(Instant::now())) {
+            text.push('\n');
+            text.push_str(&steps);
+        }
         return match reply {
             Some(name) => write_reply(name, &text),
             None => Ok(()),
