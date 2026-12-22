@@ -1277,12 +1277,7 @@ fn local_message_ids(broker: &Broker) -> Result<std::collections::HashSet<String
 /// Compares the same parsed archive keys that sync writes, without changing either mailbox.
 fn gmail_status(app: &AppHandle, broker: &Broker, query: &str) -> String {
     let account = crate::google_command::gmail_account(app);
-    let local = broker.shell_read(MAIL, |conn| {
-        let mut stmt = conn.prepare("SELECT message_id FROM message").map_err(|e| e.to_string())?;
-        let rows = stmt.query_map([], |row| row.get::<_, String>(0)).map_err(|e| e.to_string())?;
-        rows.collect::<Result<std::collections::HashSet<_>, _>>().map_err(|e| e.to_string())
-    });
-    let local = match local {
+    let local = match local_message_ids(broker) {
         Ok(local) => local,
         Err(why) => return format!("Local archive could not be read: {why}"),
     };
@@ -1299,7 +1294,9 @@ fn gmail_status(app: &AppHandle, broker: &Broker, query: &str) -> String {
         SYNC_CEILING,
         None,
         &linked,
-        None,
+        // Metadata first, as sync reads: a message whose Message-ID the archive holds is counted without downloading it.
+        // Without this the comparison downloaded every unlinked message whole (B-mail-status-holds-the-channel-for-over-forty-minutes).
+        Some(&local),
         &mut |listed, _| {
             say(format!("Listing Gmail: {listed} provider IDs so far."));
         },
