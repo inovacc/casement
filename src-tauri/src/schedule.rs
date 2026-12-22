@@ -522,7 +522,16 @@ pub(crate) async fn schedule_run(
         Err(why) => return why,
     };
     let offset = *chrono::Local::now().offset();
-    match crate::app_state::blocking(app, move |broker| apply(broker, &request, Utc::now(), offset)).await {
+    let work = move |broker: &Broker| {
+        let text = apply(broker, &request, Utc::now(), offset)?;
+        // The list also says when everything that records its runs last ran: a sync that is not a scheduled job was invisible
+        // to "when did everything last sync" (BUGS `B-scheduler-cannot-say-last-sync`).
+        if matches!(request, Request::List) {
+            return Ok(format!("{text}\n{}", crate::app_state::last_runs_text(&crate::app_state::last_runs(broker)?, offset)));
+        }
+        Ok(text)
+    };
+    match crate::app_state::blocking(app, work).await {
         Ok(text) => text,
         Err(e) => format!("The schedule could not be read or changed: {e}"),
     }

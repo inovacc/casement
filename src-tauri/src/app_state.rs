@@ -330,6 +330,33 @@ pub(crate) fn last_run(broker: &Broker, id: &str, command: &str) -> Result<Optio
     })
 }
 
+/// The latest run of every command of every application that records its runs, as (application, command, ended at), by
+/// application then command.
+pub(crate) fn last_runs(broker: &Broker) -> Result<Vec<(String, String, String)>, String> {
+    broker.shell_read(DOMAIN, |conn| {
+        let mut read = conn
+            .prepare("SELECT application, command, MAX(ended_at) FROM application_run GROUP BY application, command ORDER BY application, command")
+            .map_err(|e| e.to_string())?;
+        let rows = read
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        Ok(rows)
+    })
+}
+
+/// [`last_runs`] as a person reads it, times in `offset`: what "when did everything last run" is answered with (BUGS
+/// `B-scheduler-cannot-say-last-sync`).
+pub(crate) fn last_runs_text(runs: &[(String, String, String)], offset: chrono::FixedOffset) -> String {
+    if runs.is_empty() {
+        return "No run of any application is recorded yet.".to_owned();
+    }
+    let lines: Vec<String> =
+        runs.iter().map(|(application, command, at)| format!("  @{application} {command}: {}", shown(at, offset))).collect();
+    format!("Last run of each command that records its runs, scheduled or not:\n{}", lines.join("\n"))
+}
+
 /// Records one run the application started by itself ([`UNATTENDED`]): as [`ran`], and answers the new row's number.
 pub(crate) fn ran_unattended(
     broker: &Broker,
@@ -750,6 +777,30 @@ mod tests {
         ran(&broker, "instagram", "other", "2026-12-08T12:00:00.000Z", "2026-12-08T12:01:00.000Z", "elsewhere").unwrap();
         assert_eq!(last_run(&broker, "instagram", "collect").unwrap(), Some(("2026-12-08T11:02:00.000Z".to_owned(), "second".to_owned())));
         assert_eq!(last_run(&broker, "jira", "collect").unwrap(), None);
+    }
+
+    #[test]
+    fn the_last_runs_give_each_command_once_with_its_latest_end() {
+        let folder = TestFolder::new("app-state-last-runs");
+        let broker = broker_in(folder.0.clone());
+        let utc = chrono::FixedOffset::east_opt(0).unwrap();
+        assert_eq!(last_runs(&broker).unwrap(), Vec::new());
+        assert_eq!(last_runs_text(&[], utc), "No run of any application is recorded yet.");
+        ran(&broker, "instagram", "collect", "2026-12-08T10:00:00.000Z", "2026-12-08T10:01:00.000Z", "first").unwrap();
+        ran(&broker, "instagram", "collect", "2026-12-08T11:00:00.000Z", "2026-12-08T11:02:00.000Z", "second").unwrap();
+        ran(&broker, "gmail", "sync", "2026-12-09T07:00:00.000Z", "2026-12-09T07:30:00.000Z", "read").unwrap();
+        let runs = last_runs(&broker).unwrap();
+        assert_eq!(
+            runs,
+            vec![
+                ("gmail".to_owned(), "sync".to_owned(), "2026-12-09T07:30:00.000Z".to_owned()),
+                ("instagram".to_owned(), "collect".to_owned(), "2026-12-08T11:02:00.000Z".to_owned()),
+            ]
+        );
+        assert_eq!(
+            last_runs_text(&runs, utc),
+            "Last run of each command that records its runs, scheduled or not:\n  @gmail sync: 2026-12-09 07:30\n  @instagram collect: 2026-12-08 11:02"
+        );
     }
 
     #[test]

@@ -965,6 +965,12 @@ fn start(app: &AppHandle, file: PathBuf, include_spam_trash: bool) -> String {
             let _ = app.emit_to("lumi", "mail-import", json!({ "text": text, "done": done }));
         };
         let result = import(&broker, &file, now.timestamp(), &corr, include_spam_trash, &attachments_root(), &sources_root(), |d| notify(format!("Reading your mail: {}", progress_line(d)), false));
+        let outcome = match &result {
+            Ok(d) => format!("read: {} messages new or reclassified", d.archived),
+            Err(why) => format!("stopped: {why}"),
+        };
+        // The run is recorded, so `/mail` and `/schedule` can say when mail was last read (BUGS `B-scheduler-cannot-say-last-sync`).
+        crate::app_state::note_ran(&app, "gmail", "import", &crate::history::stamp(now), &outcome);
         let took = (Utc::now() - now).num_seconds();
         match result {
             Ok(d) => notify(
@@ -1104,6 +1110,11 @@ fn start_sync(app: &AppHandle, scope: &str) -> String {
             ).map(|(_, _, listed, linked, left)| (listed - linked, left)),
             |d| notify(format!("Reading Gmail: {}", progress_line(d)), false),
         );
+        let outcome = match &result {
+            Ok((d, left)) => format!("read: {} messages new or reclassified, {left} left beyond the scan", d.archived),
+            Err(why) => format!("stopped: {why}"),
+        };
+        crate::app_state::note_ran(&app, "gmail", "sync", &crate::history::stamp(now), &outcome);
         let took = (Utc::now() - now).num_seconds();
         match result {
             Ok((d, left)) => {
@@ -1402,6 +1413,18 @@ fn archive(broker: &Broker) -> String {
             format!("{n} messages are kept in {}{span}; /mail search <words> searches them.{meaning}", crate::stores::mail_file().display())
         }
     }
+}
+
+/// When Gmail was last read into the archive, by sync and by import, with what each run answered, and whether a mail operation
+/// runs now. Runs before these were recorded (2026-12-22) are not known, and the sentence says so.
+fn last_read(broker: &Broker, offset: chrono::FixedOffset) -> String {
+    let one = |command: &str, name: &str| match crate::app_state::last_run(broker, "gmail", command) {
+        Ok(Some((at, result))) => format!("Last Gmail {name} ended {} ({result}).", crate::app_state::shown(&at, offset)),
+        Ok(None) => format!("No Gmail {name} is recorded (runs are recorded from 2026-12-22)."),
+        Err(why) => format!("The last Gmail {name} could not be read ({why})."),
+    };
+    let running = if RUNNING.load(Ordering::SeqCst) { " A mail operation is running now." } else { "" };
+    format!("{} {}{running}", one("sync", "sync"), one("import", "import"))
 }
 
 /// The size as a person reads it.
@@ -1751,7 +1774,7 @@ pub(crate) async fn mail_run(args: String, app: AppHandle) -> String {
     }
     let limit = rest.parse::<u32>().unwrap_or(30).clamp(1, 500);
     match verb.to_ascii_lowercase().as_str() {
-        "" => format!("{}\n{}", archive(&broker), counts(&broker)),
+        "" => format!("{}\n{}\n{}", archive(&broker), last_read(&broker, *chrono::Local::now().offset()), counts(&broker)),
         "attachments" | "adjuntos" => attachments(&broker, &attachments_root(), rest),
         "source" | "sources" | "fuente" | "fuentes" => source(&broker, &sources_root(), rest),
         "page" | "pagina" | "página" => match rest.split_once(char::is_whitespace) {
