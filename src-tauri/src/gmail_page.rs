@@ -266,9 +266,13 @@ async fn walk(app: &AppHandle, query: &str, page: u32, mut keep: Keep) -> Result
         .and_then(|shown| shown.rows.first().map(|r| r.thread.clone()))
     };
     let asked = query.to_owned();
+    let seen = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _lease = lease;
         let mut shown = read_until_settled(&view, &first, None, stale_first.as_deref(), WAIT)?;
+        // The page showed its mail list for this search: the application is signed in. Written once per read
+        // (BUGS `B-control-cannot-tell-whether-an-application-is-signed-in`).
+        crate::app_state::note_signed_in(&seen, "gmail");
         keep(1, &shown);
         // A route moved by its address right after a page loaded kept the new counter over the old rows for good (seen twice on
         // page 3); Gmail's own "Next results" button showed the right rows each time. So pages are walked one at a time, as a

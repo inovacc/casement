@@ -1192,6 +1192,9 @@ fn attach_files(page: &Webview, files: &[PathBuf]) -> Result<(), Fail> {
 fn run(app: &AppHandle, tag: &str, project: &str, message: &str, files: &[PathBuf]) -> Result<String, Fail> {
     let (page, _lease) = chatgpt_page(app, &format!("refine {tag}"))?;
     open_project(&page, project)?;
+    // The page listed the account's projects and opened this one: the application is signed in
+    // (BUGS `B-control-cannot-tell-whether-an-application-is-signed-in`).
+    crate::app_state::note_signed_in(app, "chatgpt");
     // A draft is a person's and is never touched; only a text an earlier run sent (ChatGPT puts it back as the composer's
     // draft, in any project), recognised by its count and hashes, is cleared.
     let first = read_box(&page)?;
