@@ -255,6 +255,15 @@ pub(crate) async fn update_run(args: String, app: AppHandle) -> String {
     }
     match found.download_and_install(|_, _| {}, || {}).await {
         Ok(()) => {
+            // The restart ends this instance before the panel can answer: a program that asked through the agent channel is
+            // answered here, first (BUGS B-update-install-no-agent-reply).
+            crate::agent_lumi::answer_all(
+                &app,
+                &format!(
+                    "Casement {current} installed version {} and is restarting into it; /update check on the new instance says which version runs.",
+                    found.version
+                ),
+            );
             app.restart();
         }
         Err(error) => {

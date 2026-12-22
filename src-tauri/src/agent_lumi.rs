@@ -294,6 +294,24 @@ pub(crate) fn deliver(app: &AppHandle, line: &str, reply: Option<&str>) -> Resul
     Ok(())
 }
 
+/// The reply names of every line still owed an answer; the table is left empty, so a late answer writes nothing.
+fn owed_replies(lines: &mut BTreeMap<u64, Line>) -> Vec<String> {
+    std::mem::take(lines).into_values().filter_map(|line| line.reply).collect()
+}
+
+/// Answers every line still owed an answer with `text`, before an act that ends this instance (the restart after an update):
+/// the panel's own answer would never be written, and the caller would wait with no end (BUGS
+/// `B-update-install-no-agent-reply`). A name that cannot be written is said on standard error and stops nothing.
+pub(crate) fn answer_all(app: &AppHandle, text: &str) {
+    let Some(pending) = app.try_state::<Pending>() else { return };
+    let names = owed_replies(&mut pending.lines.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+    for name in names {
+        if let Err(e) = write_reply(&name, text) {
+            eprintln!("casement --lumi: the answer to {name} could not be written: {e}");
+        }
+    }
+}
+
 /// What a line taken by a panel that is gone is answered: run it again by sending it again, never twice by itself.
 const LOST_TO_A_RESTART: &str = "the Lumi panel restarted while this line was running; it may or may not have finished. Send it again.";
 
@@ -462,6 +480,21 @@ mod tests {
         assert_eq!(asked(["--lumi-reply", "r1"]), None);
         assert_eq!(asked(["--lumi"]), None);
         assert_eq!(asked(["--open", "jobs"]), None);
+    }
+
+    #[test]
+    fn the_lines_owed_an_answer_give_their_reply_names_once_and_leave_the_table_empty() {
+        let line = |reply: Option<&str>| Line {
+            text: "/update install".into(),
+            reply: reply.map(str::to_owned),
+            at: Instant::now(),
+            taken: None,
+            lost: false,
+        };
+        let mut lines = BTreeMap::from([(1, line(Some("uins2"))), (2, line(None)), (3, line(Some("later")))]);
+        assert_eq!(owed_replies(&mut lines), vec!["uins2".to_owned(), "later".to_owned()]);
+        assert!(lines.is_empty());
+        assert!(owed_replies(&mut lines).is_empty(), "a second call has nothing to answer");
     }
 
     #[test]
