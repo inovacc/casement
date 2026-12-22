@@ -39,6 +39,23 @@ const MOST_PAGES: usize = 200;
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
 
+/// The turn of the ChatGPT tab: `/chatgpt export` and `/chatgpt save` both drive the same page, so only one runs. It is
+/// given back when dropped, by a panic too.
+pub(crate) struct TabTurn(());
+
+impl TabTurn {
+    pub(crate) fn take() -> Option<Self> {
+        // `then`, not `then_some`: a turn built and dropped on a refusal would give back the one in use.
+        (!RUNNING.swap(true, Ordering::SeqCst)).then(|| Self(()))
+    }
+}
+
+impl Drop for TabTurn {
+    fn drop(&mut self) {
+        RUNNING.store(false, Ordering::SeqCst);
+    }
+}
+
 /// One request made by the page with its session, and its answer: the HTTP status and the JSON it gave.
 fn get(page: &Webview, key: &str, path: &str) -> Result<(u16, Value), String> {
     let var = format!("__casement_export_{key}");
@@ -415,17 +432,17 @@ pub(crate) fn start(app: &AppHandle) -> String {
     let Some(page) = crate::tabs::page_of(app, &["chatgpt"]) else {
         return "Open ChatGPT first (/app open chatgpt), signed in; then /chatgpt export.".into();
     };
-    if RUNNING.swap(true, Ordering::SeqCst) {
-        return "An export is already running; its note shows how far it is.".into();
-    }
+    let Some(turn) = TabTurn::take() else {
+        return "An export or a save is already reading the ChatGPT tab; its note shows how far it is.".into();
+    };
     let app = app.clone();
     std::thread::spawn(move || {
+        let _turn = turn;
         let note = |text: String| {
             let _ = app.emit_to("lumi", "chatgpt-export", json!({ "text": text }));
         };
         let result = export(&page, &root(), &note);
         note(result.unwrap_or_else(|e| format!("ChatGPT export stopped: {e}.")));
-        RUNNING.store(false, Ordering::SeqCst);
     });
     format!(
         "Exporting your ChatGPT history to {} through its tab; the note shows how far it is. Leave the ChatGPT tab open.",
@@ -470,6 +487,20 @@ mod tests {
         assert!(
             md.starts_with("# Ideia") && md.contains("- Project: Casement") && md.contains("2026-10-01") && !md.contains("ramo antigo")
         );
+    }
+
+    #[test]
+    fn only_one_command_reads_the_tab_and_a_panic_gives_the_turn_back() {
+        let first = TabTurn::take().expect("free");
+        assert!(TabTurn::take().is_none());
+        assert!(TabTurn::take().is_none(), "a refusal must not free the tab");
+        drop(first);
+        let held = std::thread::spawn(|| {
+            let _turn = TabTurn::take().expect("free again");
+            panic!("the reading failed");
+        });
+        assert!(held.join().is_err());
+        assert!(TabTurn::take().is_some());
     }
 
     #[test]

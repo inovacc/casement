@@ -16,7 +16,6 @@
 //! - The page shows no time for a turn, so the file has none.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -35,8 +34,6 @@ const ASKED: u8 = 4;
 /// last drawn turn, so a page that keeps going back is the only way to get there.
 const MOST_IDLE: u8 = 40;
 
-static RUNNING: AtomicBool = AtomicBool::new(false);
-
 /// The turns in the page and the element that scrolls them, for the three scripts below.
 macro_rules! page_head {
     () => {
@@ -45,7 +42,9 @@ macro_rules! page_head {
     };
 }
 
-/// The turns drawn now (key, and each part's role and text), where the scroll is, and the page's address and title.
+/// The turns drawn now (key, and each part's role and text), whether the chat ends in view, and the page's address and
+/// title. `ends` is the scroll at its end, or, with nothing that scrolls, every drawn turn inside the window: a page whose
+/// scrolling element is not recognised is never taken for a whole chat.
 const READ: &str = concat!(
     page_head!(),
     "const turns=t.map(x=>{const k=x.querySelector('[data-turn-key]');const tr=x.querySelector('[data-turn-transcript]');\
@@ -53,7 +52,8 @@ const READ: &str = concat!(
      if(h)role=h.getAttribute('data-conversation-role');else if(c.querySelector('[data-turn-recap]'))continue;\
      let text=c.innerText||'';if(h){const ht=h.innerText||'';if(text.startsWith(ht))text=text.slice(ht.length)}\
      text=text.trim();if(text)parts.push([role,text])}return{key:k?k.getAttribute('data-turn-key'):'',parts}});\
-     return{turns,top:s?Math.round(s.scrollTop):0,max:s?s.scrollHeight-s.clientHeight:0,path:location.pathname,title:document.title}})()"
+     return{turns,\
+     ends:t.length>0&&(s?s.scrollTop>=s.scrollHeight-s.clientHeight-2:t[0].getBoundingClientRect().top>=0&&t[t.length-1].getBoundingClientRect().bottom<=innerHeight),path:location.pathname,title:document.title}})()"
 );
 /// To the first turn.
 const TOP: &str = concat!(page_head!(), "if(s)s.scrollTop=0;return{ok:true}})()");
@@ -205,8 +205,7 @@ fn save(page: &Webview, root: &std::path::Path, address: Option<&Url>, note: &dy
             title = t.to_owned();
         }
         let new = take(&mut kept, &now);
-        let (top, max) = (now["top"].as_i64().unwrap_or(0), now["max"].as_i64().unwrap_or(0));
-        if top >= max.saturating_sub(2) && new == 0 {
+        if now["ends"] == true && new == 0 {
             whole = true;
             break;
         }
@@ -263,11 +262,12 @@ pub(crate) fn start(app: &AppHandle, typed: &str) -> String {
     let Some(page) = crate::tabs::page_of(app, &["chatgpt"]) else {
         return "Open ChatGPT first (/app open chatgpt), signed in; then /chatgpt save.".into();
     };
-    if RUNNING.swap(true, Ordering::SeqCst) {
-        return "A chat is already being saved; its note shows how far it is.".into();
-    }
+    let Some(turn) = crate::chatgpt_export::TabTurn::take() else {
+        return "An export or a save is already reading the ChatGPT tab; its note shows how far it is.".into();
+    };
     let app = app.clone();
     std::thread::spawn(move || {
+        let _turn = turn;
         let started = crate::history::stamp(chrono::Utc::now());
         let note = |text: String| {
             crate::progress::step(&app, "chatgpt", text.clone());
@@ -277,7 +277,6 @@ pub(crate) fn start(app: &AppHandle, typed: &str) -> String {
             .unwrap_or_else(|why| format!("The chat was not saved: {why}."));
         crate::app_state::note_ran(&app, "chatgpt", "save", &started, &result);
         note(result);
-        RUNNING.store(false, Ordering::SeqCst);
     });
     format!(
         "Saving the chat to {} through the ChatGPT tab, which scrolls from its first turn to its last; the result arrives here as a note. Leave that tab on the chat.",
