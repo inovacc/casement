@@ -26,7 +26,11 @@ export async function answerLine(host: PanelHost, text: string): Promise<string>
     return `Session debug ${on ? "on" : "off"}.`;
   }
   // `/help`: the commands this channel takes, as the panel lists them (BUGS B-help-not-on-the-agent-channel).
-  if (name === "help" && !host.commands?.some((c) => c.name === "help" || c.aliases.includes("help"))) return helpText(host);
+  // `/help <command>`: that command's usage, as the panel knows it. A session cannot open the panel's `/` list, and the list of
+  // names alone left it guessing the arguments (BUGS B-lumi-does-not-know-its-own-commands).
+  if (name === "help" && !host.commands?.some((c) => c.name === "help" || c.aliases.includes("help"))) {
+    return args ? usageOf(host, args) : helpText(host);
+  }
   const command = host.commands?.find((c) => c.name === name || c.aliases.includes(name));
   if (!command) return `Unknown command /${name}. ${helpText(host)}`;
   // A command that would open a person's file dialog waits with no one to answer it (B-google-cliente-waits-silently-on-a-file-dialog):
@@ -45,11 +49,22 @@ export function dialogRefusal(command: string, args: string): string | undefined
   return undefined;
 }
 
+/** What `/help <command>` answers: the usage of the command `asked` names (with or without its slash, by name or alias). */
+export function usageOf(host: PanelHost, asked: string): string {
+  const name = asked.trim().split(/\s+/)[0].replace(/^\//, "").toLocaleLowerCase();
+  if (name === "agent") return "/agent status | /agent cancel <n>";
+  if (name === "debug" && host.debugMode) return "/debug on | /debug off | /debug status";
+  const command = host.commands?.find((c) => c.name === name || c.aliases.includes(name));
+  if (!command) return `Unknown command /${name}. ${helpText(host)}`;
+  const usage = command.usage?.trim();
+  return usage ? usage : `/${command.name} states no usage.`;
+}
+
 /** The commands a line through `casement --lumi` can run, by name. */
 export function helpText(host: PanelHost): string {
   const names = (host.commands ?? []).map((c) => `/${c.name}`).sort();
   const own = ["/agent status", "/agent cancel <n>", ...(host.debugMode ? ["/debug on|off|status"] : [])];
-  return `Through casement --lumi: ${[...names, ...own].join(", ")}, or a plain question.`;
+  return `Through casement --lumi: ${[...names, ...own].join(", ")}, or a plain question. /help <command> says how one is used.`;
 }
 
 /** How long a line may run before its caller is told to stop waiting and the next line runs (wave 2, decision 4). */
