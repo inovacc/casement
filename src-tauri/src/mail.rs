@@ -1573,7 +1573,7 @@ fn source(broker: &Broker, root: &Path, key: &str) -> String {
 /// The answer of `/mail source verify` while a mail operation runs.
 /// What `/mail status` answers at once: the comparison runs as a job. Nothing is read for this answer: the archive count and the saved
 /// inventory took 34 to 100 s on the operator's 153481 messages (run 2026-12-22), which is the wait this answer exists to end.
-const STATUS_STARTED: &str = "Comparing Gmail with the local archive: started; it lists every Gmail id and takes minutes. The result arrives here as a note. Meanwhile /mail shows how far it is and /mail status cached says the last comparison.";
+const STATUS_STARTED: &str = "Comparing Gmail with the local archive: started; it walks Gmail's ids and takes minutes. The result arrives here as a note. Meanwhile /mail shows how far it is and /mail status cached says the saved Gmail inventory.";
 
 const VERIFY_BUSY: &str = "An import is running; /mail source verify waits until it ends, so that it checks a store that is not changing.";
 /// Sources read from the store per page by `/mail source verify`.
@@ -1752,7 +1752,8 @@ pub(crate) async fn mail_run(args: String, app: AppHandle) -> String {
             return format!("{}\n{}", archive(&broker), cached_gmail(&app, &broker));
         }
         if RUNNING.swap(true, Ordering::SeqCst) {
-            return format!("A mail operation is running; /mail shows progress.\n{}\n{}", archive(&broker), cached_gmail(&app, &broker));
+            // Nothing is read here either: the two reads took about 34 s while a comparison held the store (Codex review, 2026-12-22).
+            return "A mail operation is running; /mail shows progress and /mail status cached says the saved Gmail inventory.".to_owned();
         }
         // The comparison lists every Gmail id: minutes to over forty of them. It is a job that answers at once and tells its
         // result as a note, like the sync; awaited here it held the panel and every agent line behind it for as long
