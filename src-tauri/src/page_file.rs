@@ -34,7 +34,16 @@ fn parse(args: &str) -> Result<(Option<&str>, PathBuf), String> {
         }
         None => (None, args),
     };
-    let path = rest.trim_matches('"').trim();
+    // A quoted path is the whole argument: text after its closing quote, or a quote that never closes, is a wrong use and is
+    // said as one, not as a file that cannot be found (Codex review, 2026-12-22).
+    let path = match rest.strip_prefix('"') {
+        Some(inner) => match inner.find('"') {
+            Some(end) if inner[end + 1..].trim().is_empty() => &inner[..end],
+            _ => return Err(USAGE.to_owned()),
+        },
+        None => rest,
+    }
+    .trim();
     if path.is_empty() || target == Some("") {
         return Err(USAGE.to_owned());
     }
@@ -142,6 +151,9 @@ mod tests {
         assert_eq!(parse(r#"  "C:\my docs\a b.md"  "#).unwrap(), (None, PathBuf::from(r"C:\my docs\a b.md")));
         assert_eq!(parse(r"@whatsapp:work D:\x.pdf").unwrap().0, Some("whatsapp:work"));
         assert_eq!(parse("").unwrap_err(), USAGE);
+        assert_eq!(parse(r#""C:\docs\a.md" extra"#).unwrap_err(), USAGE, "text after the closing quote");
+        assert_eq!(parse(r#""C:\docs\a.md"#).unwrap_err(), USAGE, "a quote that never closes");
+        assert_eq!(parse(r#""""#).unwrap_err(), USAGE, "nothing between the quotes");
         assert_eq!(parse("@chatgpt").unwrap_err(), USAGE);
         assert_eq!(parse("@ C:\\a.md").unwrap_err(), USAGE);
         assert!(parse("docs/BUGS.md").unwrap_err().starts_with("The path must be whole"));

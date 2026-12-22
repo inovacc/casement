@@ -100,7 +100,7 @@ pub fn parse_args(args: &str) -> Request {
 fn begin(app: &AppHandle, site: &str) -> Result<String, String> {
     let state = app.state::<MapState>();
     let panes = app.state::<Panes>();
-    let Some(page) = panes.page() else { return Err(crate::NO_PAGE.to_owned()) };
+    let Some(page) = panes.page() else { return Err(crate::tabs::active_locked_message(app).unwrap_or_else(|| crate::NO_PAGE.to_owned())) };
     let dropped = lock(&state.host).start(site, now())?;
     let attached = match observer::attach(&page) {
         Ok(attached) => attached,
@@ -207,7 +207,9 @@ pub fn run(app: &AppHandle, args: &str) -> Result<String, String> {
             })
         }
         Request::Start => {
-            let Some(page) = app.state::<Panes>().page() else { return Err(crate::NO_PAGE.to_owned()) };
+            let Some(page) = app.state::<Panes>().page() else {
+                return Err(crate::tabs::active_locked_message(app).unwrap_or_else(|| crate::NO_PAGE.to_owned()));
+            };
             let url = page.url().map_err(|e| e.to_string())?;
             let site = sitemap_host::site_of_url(url.as_str())?;
             let note = begin(app, &site)?;

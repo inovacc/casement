@@ -351,7 +351,7 @@ pub(crate) fn closed_tab(app: &AppHandle, id: u32) -> bool {
 }
 
 /// The refusal for a caller aimed at the active tab, when that tab is locked; `None` otherwise.
-fn active_locked_message(app: &AppHandle) -> Option<String> {
+pub(crate) fn active_locked_message(app: &AppHandle) -> Option<String> {
     with(app, |i| i.active().filter(|t| t.closed).map(|t| locked_message(t.app.as_deref()))).ok().flatten()
 }
 
