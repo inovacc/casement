@@ -46,7 +46,7 @@ fn parse(args: &str) -> Result<(Option<&str>, PathBuf), String> {
 }
 
 /// The file's size, when the path is a file that can be read.
-fn size_of(path: &Path) -> Result<u64, String> {
+pub(crate) fn size_of(path: &Path) -> Result<u64, String> {
     let meta = std::fs::metadata(path).map_err(|e| format!("{} cannot be read: {e}", path.display()))?;
     if !meta.is_file() {
         return Err(format!("{} is not a file.", path.display()));
@@ -68,7 +68,7 @@ pub(crate) async fn tab_file(args: String, app: AppHandle) -> Result<String, Str
 /// Puts `path` on the page's file input and waits for the engine to say it did.
 #[cfg(windows)]
 #[allow(unsafe_code)]
-fn give(view: &Webview, path: &Path) -> Result<(), String> {
+pub(crate) fn give(view: &Webview, path: &Path) -> Result<(), String> {
     use std::sync::mpsc;
     use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
     use windows::core::HSTRING;
@@ -128,7 +128,7 @@ fn give(view: &Webview, path: &Path) -> Result<(), String> {
 }
 
 #[cfg(not(windows))]
-fn give(_view: &Webview, _path: &Path) -> Result<(), String> {
+pub(crate) fn give(_view: &Webview, _path: &Path) -> Result<(), String> {
     Err("Giving a file to a page is written for Windows only.".to_owned())
 }
 

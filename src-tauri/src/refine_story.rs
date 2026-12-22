@@ -153,7 +153,7 @@ pub(crate) fn start(app: &AppHandle, project: &str, key: &str) -> String {
     let (app, project, key_owned) = (app.clone(), project.to_owned(), key.to_owned());
     std::thread::spawn(move || {
         let text = match gather(&app, &key_owned) {
-            Ok(seed) => crate::refine::start_run(&app, &project, crate::refine::Seed::Text(seed), None)
+            Ok(seed) => crate::refine::start_run(&app, &project, crate::refine::Seed::Text(seed), Vec::new(), None)
                 .map(|sentence| format!("{key_owned}: the story, its related issues and the knowledge were gathered. {sentence}"))
                 .unwrap_or_else(|e| format!("{key_owned}: {e}")),
             Err(e) => format!("{key_owned}: nothing was sent. {e}"),
