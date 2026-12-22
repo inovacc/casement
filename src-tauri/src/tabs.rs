@@ -1741,14 +1741,36 @@ pub(crate) async fn app_open(id: String, address: Option<String>, account: Optio
     }
     // The page of another application, or of another account, is not thrown away to make room: this one opens in a new tab
     // (BUGS B-app-open-replaces-tab: opening YouTube closed the ChatGPT chat the tab was on).
-    with(&app, |i| {
+    // Asked with no address while the application already has a tab in that account, that tab is selected as it is: a second
+    // tab at the start page would hide the page the first one is on.
+    let selected = with(&app, |i| {
         let other = i.active_mut().is_some_and(|t| holds_another(t.app.as_deref(), t.account.as_deref(), def.id, account_id.as_deref()));
-        if other {
-            let id = i.fresh();
-            i.tabs.push(Tab::new(id));
-            i.active = id;
+        if !other {
+            return false;
+        }
+        let existing = target
+            .is_none()
+            .then(|| {
+                i.tabs.iter().filter(|t| t.app.as_deref() == Some(def.id) && t.account == account_id).max_by_key(|t| t.seen).map(|t| t.id)
+            })
+            .flatten();
+        match existing {
+            Some(id) => {
+                i.active = id;
+                i.stamp();
+                true
+            }
+            None => {
+                let id = i.fresh();
+                i.tabs.push(Tab::new(id));
+                i.active = id;
+                false
+            }
         }
     })?;
+    if selected {
+        return changed(&app);
+    }
     // A webview of the same profile is kept; one of another profile is taken out of the tab, to be closed below.
     let (tab, keep, stale) = with(&app, |i| {
         i.active_mut().map(|t| {
