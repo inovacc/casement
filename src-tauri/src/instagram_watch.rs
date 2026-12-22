@@ -138,7 +138,7 @@ pub(crate) fn watch_run(app: &AppHandle, username: &str, keep: bool) -> String {
         return "The kept posts have no meaning yet: /instagram meaning first.".to_owned();
     }
     let Some(script) = feed_script(&pk) else { return format!("{username}'s id is not a number ({pk}).") };
-    let page = match crate::instagram::instagram_page(app) {
+    let (page, _held) = match crate::instagram::instagram_page(app) {
         Ok(p) => p,
         Err(e) => return format!("Instagram could not be opened: {e}."),
     };
