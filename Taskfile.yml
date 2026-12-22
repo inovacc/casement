@@ -83,6 +83,12 @@ tasks:
     cmds:
       - cargo test -j {{.JOBS}} -p {{.PKG}} {{.CLI_ARGS}}
 
+  test:crates:
+    desc: "Test every crate of the workspace but the application (its library is task test)"
+    cmds:
+      - task: prepare
+      - cargo test -j {{.JOBS}} --workspace --exclude casement {{.CLI_ARGS}}
+
   test:packs:
     desc: Test the packs crate
     cmds:
@@ -234,11 +240,12 @@ tasks:
       - cargo fmt --check
 
   check:
-    desc: fmt:check, lint and test, in that order
+    desc: "fmt:check, lint, test and test:crates, in that order"
     cmds:
       - task: fmt:check
       - task: lint
       - task: test
+      - task: test:crates
 
   # The installer carries the worker beside casement.exe, where the supervisor looks for it (src-tauri/src/supervisor/mod.rs).
   # `bundle.externalBin` lives in src-tauri/tauri.package.conf.json, given to this one command with --config: in
