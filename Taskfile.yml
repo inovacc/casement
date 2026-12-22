@@ -240,10 +240,11 @@ tasks:
       - cargo fmt --check
 
   check:
-    desc: "fmt:check, lint, test and test:crates, in that order"
+    desc: "fmt:check, lint, ui:test, test and test:crates, in that order"
     cmds:
       - task: fmt:check
       - task: lint
+      - task: ui:test
       - task: test
       - task: test:crates
 

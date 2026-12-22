@@ -50,6 +50,21 @@ describe("/help through the agent channel", () => {
     expect(help).toContain("/mail");
     expect(help).toContain("/agent cancel <n>");
   });
+  it("says one command's usage, by name, alias or with its slash, and says when the name is unknown", async () => {
+    const withUsage = {
+      commands: [
+        { name: "mail", aliases: [], usage: "/mail | /mail sync", run: () => "" },
+        { name: "kb", aliases: ["knowledge"], usage: "/kb list", run: () => "" },
+        { name: "bare", aliases: [], usage: "", run: () => "" },
+      ],
+    } as unknown as PanelHost;
+    expect(await answerLine(withUsage, "/help mail")).toBe("/mail | /mail sync");
+    expect(await answerLine(withUsage, "/help /KB extra words")).toBe("/kb list");
+    expect(await answerLine(withUsage, "/help knowledge")).toBe("/kb list");
+    expect(await answerLine(withUsage, "/help bare")).toBe("/bare states no usage.");
+    expect(await answerLine(withUsage, "/help agent")).toBe("/agent status | /agent cancel <n>");
+    expect(await answerLine(withUsage, "/help nope")).toBe(`Unknown command /nope. ${helpText(withUsage)}`);
+  });
   it("is what an unknown command is answered with", async () => {
     expect(await answerLine(host, "/nope")).toBe(`Unknown command /nope. ${helpText(host)}`);
   });

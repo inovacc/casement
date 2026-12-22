@@ -1,5 +1,5 @@
 # AGENTS.md — casement
-<!-- rev:015 (RFC 3339) 2026-12-22T11:40:39Z -->
+<!-- rev:016 (RFC 3339) 2026-12-22T16:20:38Z -->
 
 One Windows desktop workspace where each web platform (LinkedIn, Instagram and others) runs as a plugin in its own tab, like an installed application, with the Lumi assistant beside it
 
@@ -23,7 +23,7 @@ The operator and people who manage, read and act on their accounts on web platfo
 
 ## Build, test, run
 
-This is an existing Tauri 2/Cargo workspace with a Vite frontend. On Windows, run `task ui:install`, then `task run:dev` from the repository root (`task ui:dev` serves only the Vite frontend; `task --list` shows every task, including `task ui:build`, `task test` and `task check`). Build output stays outside the repo: set `CARGO_TARGET_DIR` in the session environment before calling `task`. `task check` (fmt:check, lint, test, test:crates) is the gate before a pull request; `task build`, `task test` and `task lint` run `task prepare` first, which makes the files the Rust build reads but git does not hold (frontend dependencies, the page watchers bundle, the Lumi tokens stylesheet), so a fresh checkout or worktree builds with no step by hand. Follow `B:platformAGENTS.md` before any build.
+This is an existing Tauri 2/Cargo workspace with a Vite frontend. On Windows, run `task ui:install`, then `task run:dev` from the repository root (`task ui:dev` serves only the Vite frontend; `task --list` shows every task, including `task ui:build`, `task test` and `task check`). Build output stays outside the repo: set `CARGO_TARGET_DIR` in the session environment before calling `task`. `task check` (fmt:check, lint, ui:test, test, test:crates) is the gate before a pull request; `task build`, `task test` and `task lint` run `task prepare` first, which makes the files the Rust build reads but git does not hold (frontend dependencies, the page watchers bundle, the Lumi tokens stylesheet), so a fresh checkout or worktree builds with no step by hand. Follow `B:platformAGENTS.md` before any build.
 
 ## Integration state
 
@@ -45,6 +45,6 @@ Drafted 2026-12-13 by the waves run (`docs/waves/2026-12-13-waves.md`) from what
 
 1. **Product path:** the running Casement, driven through the agent-to-Lumi channel `casement --lumi "<line>" --lumi-reply <name>`; the answer is `<name>.txt` in the agent folder of the data root (`Taskfile.yml`, task `lumi:say`; `src-tauri/src/agent_lumi.rs:23`). A wave's build runs with `task run:built` (`Taskfile.yml`, `run:built`); a published release with `task run:portable DIR=<unpacked folder>`. What only a window shows is seen through Motus in agent mode.
 2. **Ship and rollback:** a release is the tag `v<version>` on `main`, built and published only by GitHub Actions (`docs/RELEASING.md:4-9`); the operator's machine runs the unpacked portable of that release. Rollback: the previous release's portable or installer, kept on the releases page.
-3. **Gate:** `task check` (fmt:check, lint, test, test:crates; `Taskfile.yml`, `check`), slow: once per wave. Long-command threshold: not stated.
+3. **Gate:** `task check` (fmt:check, lint, ui:test, test, test:crates; `Taskfile.yml`, `check`), slow: once per wave. Long-command threshold: not stated.
 4. **Real data:** reads run on the live data root (`D:\casement` on the operator's machine, `src-tauri/src/paths.rs:3-19`). A proof that writes runs on an isolated copy: with Casement stopped, `database.sqlite` copied into a folder of its own, and Casement started with `CASEMENT_DATA` set to that folder (`src-tauri/src/paths.rs:15`); the pages' signed-in profiles stay where they are (`src-tauri/src/apps.rs:458`).
 5. **Standing go:** merging its own pull requests (operator, 2026-12-04). **Releases (operator, 2026-12-16, replaces the standing go of 2026-12-12):** *"si tenemos público consumiendo, le estamos dando mierda … una release que de aquí a unas horas o unos días va a ser cambiado."* A change is tried on a local build on this machine (`task build:release`, `task run:release`), never by publishing. A release groups the changes Dyam has confirmed on that local build, and only those; it is never cut to try a hypothesis or to carry one fix. Measured that day: 3 releases published (0.3.13, 0.3.14, 0.3.16) and 3 more tagged (0.3.15, 0.3.17, 0.3.18: two stopped by a stale `Cargo.lock`, one cancelled), 16 published since 2026-12-09.
