@@ -1407,7 +1407,8 @@ pub(crate) fn told_address(url: &Url) -> String {
             } else if secret || count > TOLD_VALUE {
                 format!("{name}=<{count} characters>")
             } else {
-                format!("{name}={value}")
+                let kept: String = url::form_urlencoded::byte_serialize(value.as_bytes()).collect();
+                format!("{name}={kept}")
             }
         })
         .collect();
@@ -1823,6 +1824,8 @@ mod tests {
         assert_eq!(told("https://a.example/p#section-2"), "https://a.example/p#section-2");
         assert_eq!(told("https://a.example/p#access_token=abc&x=1"), "https://a.example/p#<20 characters>");
         assert_eq!(told("https://a.example/p"), "https://a.example/p");
+        // a kept value stays encoded, so what is told is still an address
+        assert_eq!(told("https://a.example/s?q=rust+programming&sp=Eg%3D%3D"), "https://a.example/s?q=rust+programming&sp=Eg%3D%3D");
     }
 
     #[test]
