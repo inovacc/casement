@@ -1042,6 +1042,12 @@ fn start_sync(app: &AppHandle, scope: &str) -> String {
             say(text.clone());
             let _ = app.emit_to("lumi", "mail-import", json!({ "text": text, "done": done }));
         };
+        // A sync that stops before it reads is a run too: without its record `/mail` would show an older sync as the last one
+        // (Codex review, 2026-12-22).
+        let stopped = |text: String| {
+            crate::app_state::note_ran(&app, "gmail", "sync", &crate::history::stamp(now), &format!("stopped: {text}"));
+            notify(text, true);
+        };
         let account = match crate::google_command::gmail_account(&app) {
             Some(account) => Some(account),
             None => {
@@ -1049,7 +1055,7 @@ fn start_sync(app: &AppHandle, scope: &str) -> String {
                 match gmail_account_after_startup(&app) {
                     Some(account) => Some(account),
                     None => {
-                        notify("Gmail account identity is still unavailable after startup; no mail was read. Retry /mail sync after the account is ready.".to_owned(), true);
+                        stopped("Gmail account identity is still unavailable after startup; no mail was read. Retry /mail sync after the account is ready.".to_owned());
                         return;
                     }
                 }
@@ -1058,20 +1064,20 @@ fn start_sync(app: &AppHandle, scope: &str) -> String {
         let known = match linked_gmail(&broker, account.as_deref()) {
             Ok(ids) => ids,
             Err(why) => {
-                notify(format!("Local Gmail links could not be read: {why}"), true);
+                stopped(format!("Local Gmail links could not be read: {why}"));
                 return;
             }
         };
         let local_message_ids = match local_message_ids(&broker) {
             Ok(ids) => ids,
             Err(why) => {
-                notify(format!("Local archive IDs could not be read: {why}"), true);
+                stopped(format!("Local archive IDs could not be read: {why}"));
                 return;
             }
         };
         let saved_ids = if resume {
             let Some(owner) = account.as_deref() else {
-                notify("Casement has no Gmail account identity for resuming the inventory.".to_owned(), true);
+                stopped("Casement has no Gmail account identity for resuming the inventory.".to_owned());
                 return;
             };
             match broker.shell_read(MAIL, |conn| mail_store::gmail_resume_ids(conn, owner).map_err(|e| e.to_string())) {
@@ -1080,11 +1086,11 @@ fn start_sync(app: &AppHandle, scope: &str) -> String {
                     Some((owner.to_owned(), ids))
                 }
                 Ok(None) => {
-                    notify("No uncapped inventory for this account. Use /mail sync all to list Gmail.".to_owned(), true);
+                    stopped("No uncapped inventory for this account. Use /mail sync all to list Gmail.".to_owned());
                     return;
                 }
                 Err(why) => {
-                    notify(format!("The saved inventory could not be read: {why}"), true);
+                    stopped(format!("The saved inventory could not be read: {why}"));
                     return;
                 }
             }
