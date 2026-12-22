@@ -1171,7 +1171,7 @@ fn attach_files(page: &Webview, files: &[PathBuf]) -> Result<(), Fail> {
     for (done, path) in files.iter().enumerate() {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let stays = |why: String| {
-            fail("attach", format!("{name} was not attached ({why}); {done} of {} stay in the form. Nothing was sent.", files.len()))
+            fail("attach", format!("{name} was not attached ({why}). No message was sent, but the form is not clean: {done} of {} files this run attached stay in it, and {name} may too. Take them out in the ChatGPT tab before another run, or they go with the next message.", files.len()))
         };
         crate::page_file::give(page, path).map_err(&stays)?;
         let shown = format!("(document.querySelector('form')?.innerText||'').includes({})", serde_json::Value::String(name.clone()));
