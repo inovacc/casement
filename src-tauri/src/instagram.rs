@@ -806,7 +806,10 @@ pub(crate) const START_DELAY: Duration = Duration::from_secs(90);
 
 /// How long [`collect_job`] waits after the last run of `collect-at-start` before it runs again (`docs/BUGS.md`
 /// `B-instagram-start-job-ignores-the-limit`: a start every few minutes kept Instagram limiting the account).
-const WAIT_AFTER_RUN: chrono::Duration = chrono::Duration::hours(6);
+const WAIT_AFTER_RUN: chrono::Duration = chrono::Duration::hours(WAIT_AFTER_RUN_HOURS);
+
+/// [`WAIT_AFTER_RUN`] in hours: the scheduler refuses an interval shorter than this for the job (`schedule::own_wait`).
+pub(crate) const WAIT_AFTER_RUN_HOURS: i64 = 6;
 
 /// The wait when that last run's result says Instagram was limiting the account ([`LIMIT_WORDS`]).
 const WAIT_AFTER_LIMIT: chrono::Duration = chrono::Duration::hours(12);
