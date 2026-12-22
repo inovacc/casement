@@ -379,11 +379,27 @@ fn opened(folder: &Path, store: &Store) -> Result<Connection, String> {
         return Ok(conn);
     }
     if have > 0 {
-        // A copy the migration cannot touch. One left by an attempt that did not finish is the same data: it stays.
+        // A copy the migration cannot touch. One left whole by an attempt whose migration did not finish is the same data: it
+        // stays. One that does not open as a database of this version is a copy that was interrupted while it was written
+        // (seen: 741 MB starting with zero bytes, BUGS `B-database-copy-before-v3-does-not-open`): it is set aside under
+        // another name, never deleted, and the copy is made again.
         let copy = folder.join(format!("{}.before-v{}", store.file, have + 1));
+        if copy.exists() && !copy_is_whole(&copy, have) {
+            set_aside(&copy)?;
+        }
         if !copy.exists() {
-            conn.execute("VACUUM INTO ?1", params![copy.to_string_lossy()])
+            // Written under a name of its own and given its name only when whole, so a stop in the middle leaves no file that
+            // passes for the copy. What an earlier stop left under that name is this function's own and is written again.
+            let part = folder.join(format!("{}.before-v{}.part", store.file, have + 1));
+            if part.exists() {
+                std::fs::remove_file(&part).map_err(|e| format!("an unfinished copy could not be removed ({:?})", e.kind()))?;
+            }
+            conn.execute("VACUUM INTO ?1", params![part.to_string_lossy()])
                 .map_err(|e| format!("the copy before the migration could not be made: {e}"))?;
+            if !copy_is_whole(&part, have) {
+                return Err(format!("the copy before the migration of `{}` does not open; nothing was migrated", store.file));
+            }
+            std::fs::rename(&part, &copy).map_err(|e| format!("the copy before the migration could not be named ({:?})", e.kind()))?;
         }
     }
     let tx = conn.transaction().map_err(|e| e.to_string())?;
@@ -393,6 +409,30 @@ fn opened(folder: &Path, store: &Store) -> Result<Connection, String> {
     tx.pragma_update(None, "user_version", want).map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())?;
     Ok(conn)
+}
+
+/// Whether `path` opens as a database of schema version `version` whose tables can be listed. It reads the header and the
+/// schema, not every page: a copy cut short after its first pages is not caught here, which is why a new copy is written
+/// under another name and only renamed when `VACUUM INTO` has returned.
+fn copy_is_whole(path: &Path, version: u32) -> bool {
+    let Ok(conn) = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) else { return false };
+    let stamped: Result<u32, _> = conn.pragma_query_value(None, "user_version", |r| r.get(0));
+    let listed: Result<i64, _> = conn.query_row("SELECT count(*) FROM sqlite_schema", [], |r| r.get(0));
+    stamped.is_ok_and(|v| v == version) && listed.is_ok()
+}
+
+/// Moves a copy that does not open out of the way, under the first free of `<name>.unfinished`, `<name>.unfinished-2` …
+/// It is never deleted here: whether anything in it is worth keeping is a person's call.
+fn set_aside(copy: &Path) -> Result<(), String> {
+    let name = copy.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    for n in 1..=9u32 {
+        let aside = copy.with_file_name(if n == 1 { format!("{name}.unfinished") } else { format!("{name}.unfinished-{n}") });
+        if !aside.exists() {
+            return std::fs::rename(copy, &aside)
+                .map_err(|e| format!("`{name}` does not open and could not be set aside ({:?})", e.kind()));
+        }
+    }
+    Err(format!("`{name}` does not open and nine earlier ones are already set aside beside it; nothing was migrated"))
 }
 
 #[cfg(test)]
@@ -619,6 +659,38 @@ mod tests {
         assert_eq!(copy.query_row("SELECT text FROM note", [], |r| r.get::<_, String>(0)).unwrap(), "old");
         assert!(copy.prepare("SELECT pinned FROM note").is_err(), "the copy is the file as it was");
         assert_eq!(copy.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0)).unwrap(), 1);
+    }
+
+    #[test]
+    fn a_copy_that_does_not_open_is_set_aside_and_made_again_and_a_whole_one_stays() {
+        let folder = Folder::new();
+        {
+            let b = broker(&folder);
+            b.admit("ep-1", "notes").unwrap();
+            b.ask("notes", Some("ep-1"), "notes.add", &json!({ "text": "old" })).unwrap();
+            b.close();
+        }
+        // What an interrupted copy left (the case seen: a file of zero bytes where the header should be), and an unfinished
+        // part of an earlier attempt.
+        let copy = folder.0.join("notes.sqlite.before-v2");
+        std::fs::write(&copy, vec![0u8; 8192]).unwrap();
+        std::fs::write(folder.0.join("notes.sqlite.before-v2.part"), b"half").unwrap();
+        {
+            let b = broker_with(&folder, &[NOTES_V1, NOTES_V2]);
+            assert_eq!(only_note(&b), "old", "the migration ran over the row");
+            b.close();
+        }
+        assert_eq!(std::fs::read(folder.0.join("notes.sqlite.before-v2.unfinished")).unwrap(), vec![0u8; 8192], "set aside, not deleted");
+        assert!(!folder.0.join("notes.sqlite.before-v2.part").exists(), "the part became the copy");
+        let made = Connection::open(&copy).unwrap();
+        assert_eq!(made.query_row("SELECT text FROM note", [], |r| r.get::<_, String>(0)).unwrap(), "old");
+        assert_eq!(made.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0)).unwrap(), 1);
+        drop(made);
+        // The checks themselves: a whole copy of the version, the same copy asked for another version, bytes that are no database.
+        assert!(copy_is_whole(&copy, 1));
+        assert!(!copy_is_whole(&copy, 2), "a copy of another version is not this migration's");
+        assert!(!copy_is_whole(&folder.0.join("notes.sqlite.before-v2.unfinished"), 1));
+        assert!(!copy_is_whole(&folder.0.join("absent"), 1));
     }
 
     /// A file of the toy store holding one note, closed, under `name` in `folder`.
