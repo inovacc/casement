@@ -95,7 +95,7 @@ const host: PanelHost = {
     });
     // A refine run in a ChatGPT project (`src-tauri/src/refine.rs`): sent, answered or why it stopped.
     const offRefine = subscribe<{ text: string }>("refine", (read) => {
-      listener({ kind: "show", note: { id: "refine", text: read.text, mark: "a refine run in a chat of a ChatGPT project; what was sent and what came back are kept on this computer" } });
+      listener({ kind: "show", note: { id: "refine", text: read.text, mark: "from /refine, which works in a chat of a ChatGPT project; this note says what was sent and what was kept" } });
     });
     // Another Lumi asking to pair (`src-tauri/src/peers_host.rs`): its logo, its name, what it can do, accept or refuse.
     const offPair = subscribe<{ done?: boolean; text?: string; name?: string; image?: string | null }>("peer-pair", (ask) => {
