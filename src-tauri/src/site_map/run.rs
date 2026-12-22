@@ -107,13 +107,16 @@ struct TabVisit {
 }
 
 /// The JSON a script's value comes back as, read once more when the value is itself a JSON text.
+/// What `eval` answers when the page took the script and said nothing in the wait.
+pub(crate) const NO_ANSWER: &str = "the page did not answer";
+
 pub(crate) fn eval(page: &Webview, script: &str) -> Result<Value, String> {
     let (tx, rx) = mpsc::channel::<String>();
     page.eval_with_callback(script, move |json| {
         let _ = tx.send(json);
     })
     .map_err(|e| e.to_string())?;
-    let raw = rx.recv_timeout(Duration::from_secs(5)).map_err(|_| "the page did not answer".to_owned())?;
+    let raw = rx.recv_timeout(Duration::from_secs(5)).map_err(|_| NO_ANSWER.to_owned())?;
     let value: Value = serde_json::from_str(&raw).map_err(|_| "the page's answer is not readable".to_owned())?;
     match value {
         Value::String(text) => serde_json::from_str(&text).map_err(|_| "the page's snapshot is not readable".to_owned()),

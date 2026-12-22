@@ -1454,9 +1454,59 @@ pub(crate) async fn page_for(app: &AppHandle, target: Option<&str>) -> Result<We
 
 pub(crate) const NO_PAGE: &str = "The active tab shows no page.";
 
+/// What a line is answered when the page took it and said nothing in the wait: its script is busy or hung (BUGS
+/// B-hung-page-cannot-be-seen-or-reloaded: this case used to be reported as a line that is not valid JavaScript).
+pub(crate) const NOT_ANSWERING: &str =
+    "The page did not answer in 5 s: its script is busy or hung. /tab reload [@<app>] loads the page again.";
+
+pub(crate) const RELOAD_USAGE: &str = "Use /tab reload or /tab reload @<app>.";
+
+/// The application `/tab reload` names, when it names one: nothing is the active tab, `@<app>` or `@<app>:<account>` that tab.
+fn reload_target(args: &str) -> Result<Option<&str>, String> {
+    let word = args.trim();
+    match word.strip_prefix('@') {
+        Some(name) if !name.is_empty() && !name.contains(char::is_whitespace) => Ok(Some(name)),
+        None if word.is_empty() => Ok(None),
+        _ => Err(RELOAD_USAGE.to_owned()),
+    }
+}
+
+/// `/tab reload [@<app>]`: the engine loads the page of the active tab, or of that application's tab, again. Asked of the
+/// engine and not of the page, so a page whose script is hung is reloaded too.
+#[tauri::command]
+pub(crate) async fn tab_reload(target: String, app: AppHandle) -> Result<String, String> {
+    let view = page_for(&app, reload_target(&target)?).await?;
+    reload(&view)?;
+    Ok("Asked the engine to load the page again.".to_owned())
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn reload(view: &Webview) -> Result<(), String> {
+    let (done, wait) = std::sync::mpsc::channel::<Result<(), String>>();
+    view.with_webview(move |platform| {
+        // SAFETY: runs on the interface thread that owns the controller, which `with_webview` hands out live.
+        let asked = unsafe { platform.controller().CoreWebView2().and_then(|core| core.Reload()) };
+        let _ = done.send(asked.map_err(|e| e.message()));
+    })
+    .map_err(|e| e.to_string())?;
+    wait.recv_timeout(std::time::Duration::from_secs(10)).map_err(|_| "The engine did not take the reload in 10 s.".to_owned())?
+}
+
+#[cfg(not(windows))]
+fn reload(_view: &Webview) -> Result<(), String> {
+    Err("Reloading a page from the engine is written for Windows only.".to_owned())
+}
+
 /// Runs one line in `view` and waits for it: `{"value": …}` or `{"error": "…"}`. Blocks; call it off the interface thread.
 pub(crate) fn run_in(view: &Webview, expression: &str) -> Result<serde_json::Value, String> {
-    let not_run = |_| "The page did not run the line: it is not valid JavaScript, or the page refused it.".to_owned();
+    let not_run = |e: String| {
+        if e == crate::site_map::run::NO_ANSWER {
+            NOT_ANSWERING.to_owned()
+        } else {
+            "The page did not run the line: it is not valid JavaScript, or the page refused it.".to_owned()
+        }
+    };
     let mut answer = crate::site_map::run::eval(view, &run_script(expression)).map_err(not_run)?;
     let until = std::time::Instant::now() + RUN_WAIT;
     while answer.get("pending").and_then(serde_json::Value::as_bool) == Some(true) {
@@ -1698,6 +1748,17 @@ pub(crate) async fn browser_start(app: AppHandle) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reload_names_the_active_tab_or_one_application() {
+        assert_eq!(reload_target(""), Ok(None));
+        assert_eq!(reload_target("  "), Ok(None));
+        assert_eq!(reload_target("@chatgpt"), Ok(Some("chatgpt")));
+        assert_eq!(reload_target(" @whatsapp:work "), Ok(Some("whatsapp:work")));
+        assert_eq!(reload_target("@"), Err(RELOAD_USAGE.to_owned()));
+        assert_eq!(reload_target("chatgpt"), Err(RELOAD_USAGE.to_owned()));
+        assert_eq!(reload_target("@chatgpt now"), Err(RELOAD_USAGE.to_owned()));
+    }
 
     /// docs/designs/packs-and-page-scripts.md, R-10 step 6 and A-6: the active tab first, else the one active most recently.
     /// The test holds no `Tab`: a tab owns a webview handle, and its drop pulls the window system into the test binary.

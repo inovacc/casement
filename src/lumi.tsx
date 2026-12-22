@@ -394,7 +394,7 @@ Use /app <name> [words], or /app close <name>.`;
       name: "tab",
       aliases: [],
       line: "Says the address the active tab's page is on now, read from the page itself.",
-      usage: "/tab new | url | look | dom [@<app>] | images [@<app>] [#tag ...] | find <text> | run [@<app>] <javascript> | file [@<app>] <path> | allow camera|microphone",
+      usage: "/tab new | url | look | dom [@<app>] | images [@<app>] [#tag ...] | find <text> | run [@<app>] <javascript> | file [@<app>] <path> | reload [@<app>] | allow camera|microphone",
       kind: "action",
       run: async (args) => {
         const [first, ...rest] = args.trim().split(/\s+/);
@@ -413,11 +413,16 @@ Use /app <name> [words], or /app close <name>.`;
           catch (error) { return String(error).replace(/^Error:\s*/, ""); }
         }
         // `/tab file [@<app>] <path>`: a file of this computer given to the page's file input (`src-tauri/src/page_file.rs`).
+        // `/tab reload [@<app>]`: the engine loads the page again, a hung one too (`tab_reload` in `src-tauri/src/tabs.rs`).
+        if (verb === "reload") {
+          try { return await invoke<string>("tab_reload", { target: text }); }
+          catch (error) { return String(error).replace(/^Error:\s*/, ""); }
+        }
         if (verb === "file" && text) {
           try { return await invoke<string>("tab_file", { args: line }); }
           catch (error) { return String(error).replace(/^Error:\s*/, ""); }
         }
-        if (!(verb === "url" || verb === "look" || verb === "dom" || verb === "images" || ((verb === "find" || verb === "run") && text))) return "Use /tab url, /tab look (what the page measures over three seconds, with two screenshots), /tab find <text> (where the page keeps a control with that text), /tab dom [@<app>] (keeps the whole DOM of the page, without script text, field values, typed text in editable areas or values of attributes with secret-looking names, as a compressed file and says where it is), /tab images [@<app>] [#tag ...] (walks the live page and keeps each image of 256 px or more on a side as its own file at its original size, with a row and tags in the database; see /images), or /tab run [@<app>] <javascript> (runs the line in the active tab's page and says its value, or with @<app>, as in /tab run @instagram document.title, in that application's tab without selecting it; print counts and booleans, never a field's value or a token). Also /tab file [@<app>] <path> (gives a file of this computer to the page's file input; nothing is sent), /tab new (a new tab at Home) and /tab allow camera|microphone (the Browser lets the site of its tab use that device).";
+        if (!(verb === "url" || verb === "look" || verb === "dom" || verb === "images" || ((verb === "find" || verb === "run") && text))) return "Use /tab url, /tab look (what the page measures over three seconds, with two screenshots), /tab find <text> (where the page keeps a control with that text), /tab dom [@<app>] (keeps the whole DOM of the page, without script text, field values, typed text in editable areas or values of attributes with secret-looking names, as a compressed file and says where it is), /tab images [@<app>] [#tag ...] (walks the live page and keeps each image of 256 px or more on a side as its own file at its original size, with a row and tags in the database; see /images), or /tab run [@<app>] <javascript> (runs the line in the active tab's page and says its value, or with @<app>, as in /tab run @instagram document.title, in that application's tab without selecting it; print counts and booleans, never a field's value or a token). Also /tab file [@<app>] <path> (gives a file of this computer to the page's file input; nothing is sent), /tab reload [@<app>] (the engine loads the page again, a hung one too), /tab new (a new tab at Home) and /tab allow camera|microphone (the Browser lets the site of its tab use that device).";
         try {
           if (verb === "run") return await invoke<string>("tab_run", { expression: line });
           if (verb === "dom") return await invoke<string>("tab_dom", { target: line });

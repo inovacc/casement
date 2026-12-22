@@ -576,6 +576,7 @@ pub fn run() {
             tabs::tab_url,
             tabs::tab_run,
             tabs::tab_allow,
+            tabs::tab_reload,
             page_dom::tab_dom,
             page_file::tab_file,
             page_images::tab_images,
