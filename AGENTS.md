@@ -1,5 +1,5 @@
 # AGENTS.md — casement
-<!-- rev:014 (RFC 3339) 2026-12-13T04:02:00Z -->
+<!-- rev:015 (RFC 3339) 2026-12-22T11:40:39Z -->
 
 One Windows desktop workspace where each web platform (LinkedIn, Instagram and others) runs as a plugin in its own tab, like an installed application, with the Lumi assistant beside it
 
