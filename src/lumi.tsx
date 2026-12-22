@@ -448,8 +448,8 @@ Use /app <name> [words], or /app close <name>.`;
     {
       name: "chatgpt",
       aliases: [],
-      line: "Keeps your whole ChatGPT history (every conversation and project) in the chatgpt folder of Casement's data folder, read through the ChatGPT tab.",
-      usage: "/chatgpt export",
+      line: "Keeps your whole ChatGPT history (every conversation and project) in the chatgpt folder of Casement's data folder, read through the ChatGPT tab. save keeps one chat, the one shown or the one at an address, as a markdown file.",
+      usage: "/chatgpt export | save [address of a chat]",
       kind: "action",
       run: async (args) => {
         try { return await invoke<string>("chatgpt_run", { args }); }

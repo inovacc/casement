@@ -23,6 +23,7 @@ mod chat2chat;
 mod chatgpt_consult;
 mod chatgpt_export;
 mod chatgpt_lumi;
+mod chatgpt_save;
 mod companion;
 mod consent;
 mod control;

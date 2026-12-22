@@ -401,11 +401,15 @@ fn export(page: &Webview, root: &Path, note: &dyn Fn(String)) -> Result<String, 
     Ok(answer)
 }
 
+/// Whether the person lets Casement read ChatGPT's page (`/preference chatgpt.page-read on`).
+pub(crate) fn can_read(app: &AppHandle) -> bool {
+    let store = app.try_state::<crate::theme::Store>();
+    store.and_then(|s| s.0.lock().ok().map(|p| p.site_capability("chatgpt", "page_read"))).unwrap_or(false)
+}
+
 /// `/chatgpt export`: starts the export on a thread of its own; Lumi's panel shows how far it is and what it kept.
 pub(crate) fn start(app: &AppHandle) -> String {
-    let store = app.try_state::<crate::theme::Store>();
-    let can_read = store.and_then(|s| s.0.lock().ok().map(|p| p.site_capability("chatgpt", "page_read"))).unwrap_or(false);
-    if !can_read {
+    if !can_read(app) {
         return "Turn on `/preference chatgpt.page-read on` first: the export reads your ChatGPT history through its tab.".into();
     }
     let Some(page) = crate::tabs::page_of(app, &["chatgpt"]) else {
@@ -431,9 +435,15 @@ pub(crate) fn start(app: &AppHandle) -> String {
 
 #[tauri::command]
 pub fn chatgpt_run(args: String, app: AppHandle) -> String {
-    match args.trim().to_ascii_lowercase().as_str() {
-        "export" | "exportar" => start(&app),
-        _ => format!("Use /chatgpt export: keeps every ChatGPT conversation and project in {}.", root().display()),
+    let args = args.trim();
+    let (verb, rest) = args.split_once(char::is_whitespace).unwrap_or((args, ""));
+    match (verb.to_ascii_lowercase().as_str(), rest.trim()) {
+        ("export" | "exportar", "") => start(&app),
+        ("save" | "guardar", address) => crate::chatgpt_save::start(&app, address),
+        _ => format!(
+            "Use /chatgpt export: keeps every ChatGPT conversation and project in {}. /chatgpt save [address]: keeps one chat, the one the tab shows or the one at the address, as a markdown file.",
+            root().display()
+        ),
     }
 }
 
