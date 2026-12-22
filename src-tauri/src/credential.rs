@@ -491,6 +491,32 @@ mod tests {
         let _ = os_delete(target);
     }
 
+    /// Removes its targets when it goes out of scope, so a test that fails half-way leaves nothing in the real Credential
+    /// Manager (BUGS `B-credential-test-intermittent-on-the-real-credential-manager`: a failed run left two).
+    struct Cleanup(Vec<String>);
+
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            for target in &self.0 {
+                remove(target);
+            }
+        }
+    }
+
+    #[test]
+    fn targets_are_removed_when_their_guard_goes_even_by_a_panic() {
+        let target = format!("{TARGET}.test-guard-{}", std::process::id());
+        let inner = target.clone();
+        let failed = std::panic::catch_unwind(move || {
+            let _cleanup = Cleanup(vec![inner.clone()]);
+            os_write(&inner, b"made-up").expect("write");
+            assert!(os_read(&inner).expect("read").is_some());
+            panic!("a test failing half-way");
+        });
+        assert!(failed.is_err());
+        assert!(os_read(&target).expect("read after").is_none(), "the guard removed it");
+    }
+
     #[test]
     fn there_are_no_default_rows_and_the_rows_of_the_file_come_in_order_to_this_applications_target() {
         assert!(default_credential_transfers().is_empty());
@@ -542,6 +568,7 @@ mod tests {
         let pid = std::process::id();
         let (own_t, bad_t, good_t) =
             (format!("{TARGET}.test-own-{pid}"), format!("{TARGET}.test-bad-{pid}"), format!("{TARGET}.test-good-{pid}"));
+        let _cleanup = Cleanup(vec![own_t.clone(), bad_t.clone(), good_t.clone()]);
         let own = PlatformCredential::at(&own_t);
         let v = made_up();
         // An unreadable first donor is skipped; the second is copied.
@@ -563,9 +590,6 @@ mod tests {
         // Having one now, a second adoption changes nothing.
         assert_eq!(adopt_from(&donors), Adoption::Own);
         assert!(!format!("{own:?}").contains(&v));
-        for t in [&own_t, &bad_t, &good_t] {
-            remove(t);
-        }
     }
 
     #[test]
