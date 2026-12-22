@@ -65,6 +65,9 @@ pub(crate) const MIGRATIONS: &[&str] = &["
 const GONE: &str = "[redacted]";
 /// Bytes of an answer kept, after the secrets are out.
 const ANSWER_MAX: usize = 8 * 1024 * 1024;
+/// Characters of base64 that hold [`ANSWER_MAX`] bytes. A body longer than this is never decoded whole: a page that sends or
+/// answers a very large body would otherwise make Casement allocate all of it (Codex review, 2026-12-22).
+const PACKED_MAX: usize = ANSWER_MAX / 3 * 4 + 4;
 /// Bytes of a sent body kept, after the secrets are out.
 const SENT_MAX: usize = 256 * 1024;
 /// An answer larger than this on the wire is not asked of the engine: it would cross the interface thread whole.
@@ -389,6 +392,10 @@ fn packed(headers: &Value) -> bool {
 /// The text of a body sent as gzip; `None` for another compression, or one that opens past [`ANSWER_MAX`].
 fn unpacked(bytes: &str) -> Option<String> {
     use base64::Engine as _;
+    // Nothing longer than what [`ANSWER_MAX`] bytes take is decoded: the limit on what gzip opens does not bound this allocation.
+    if bytes.len() > PACKED_MAX {
+        return None;
+    }
     let bytes = base64::engine::general_purpose::STANDARD.decode(bytes).ok()?;
     let text = gunzip(&bytes)?;
     // A page may send gzip twice, the inner one written as a JSON map of its bytes (YouTube's `log_event`, 2026-12-22).
@@ -459,6 +466,8 @@ fn body_of(answer: &str) -> Option<String> {
     if v.get("base64Encoded").and_then(Value::as_bool) != Some(true) {
         return Some(body.to_owned());
     }
+    // Only the start that fits [`ANSWER_MAX`] is decoded, in whole groups of four characters; the rest would be cut anyway.
+    let body = body.get(..body.len().min(PACKED_MAX) / 4 * 4)?;
     let bytes = base64::engine::general_purpose::STANDARD.decode(body).ok()?;
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
@@ -1053,6 +1062,13 @@ mod tests {
         assert_eq!(byte_map(&map).as_deref(), Some(inner.as_slice()));
         let outer = base64::engine::general_purpose::STANDARD.encode(zip(map.as_bytes()));
         assert_eq!(unpacked(&outer).as_deref(), Some(r#"{"events":["page-shown"]}"#));
+        // A body past what the limit takes in base64 is not decoded at all; an answer is decoded only up to the limit.
+        assert!(unpacked(&"A".repeat(PACKED_MAX + 4)).is_none());
+        let long = format!(r#"{{"body":"{}","base64Encoded":true}}"#, "QUJD".repeat(PACKED_MAX / 4 + 10));
+        let read = body_of(&long).unwrap();
+        assert_eq!(read.len(), PACKED_MAX / 4 * 3, "whole groups up to the limit, no more");
+        assert!(read.starts_with("ABCABC"));
+        assert_eq!(body_of(r#"{"body":"QUJD","base64Encoded":true}"#).as_deref(), Some("ABC"));
         // A map with an index missing, a value past a byte, or other first bytes stays the text it is.
         assert!(byte_map(r#"{"0":31,"1":139,"3":8}"#).is_none());
         assert!(byte_map(r#"{"0":31,"1":139,"2":256}"#).is_none());

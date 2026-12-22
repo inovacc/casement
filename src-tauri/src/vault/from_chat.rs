@@ -35,13 +35,22 @@ const READ_MESSAGE: &str = r##"(() => { const m = document.querySelector("#main"
 /// The address, user and password of a message such as "https://site/... Usuario numero do seu cpf Senha xxxx".
 pub(crate) fn parse_message(text: &str) -> Option<Found> {
     let words: Vec<&str> = text.split_whitespace().collect();
-    let url = words.iter().find(|w| w.starts_with("https://"))?;
+    // One address and one password word, no more: with two of either the password could be kept under the wrong site
+    // (Codex review, 2026-12-22), so such a message is not read and the person adds the entry by hand.
+    let mut urls = words.iter().filter(|w| w.starts_with("https://"));
+    let url = urls.next()?;
+    if urls.next().is_some() {
+        return None;
+    }
     let host = tauri::Url::parse(url.trim_end_matches(['.', ',', ')'])).ok()?.host_str()?.to_owned();
     let is = |w: &str, names: &[&str]| {
         let w = w.trim_end_matches(':').to_lowercase();
         names.iter().any(|n| w == *n)
     };
     let pass_at = words.iter().position(|w| is(w, &["senha", "password", "contraseña"]))?;
+    if words.iter().filter(|w| is(w, &["senha", "password", "contraseña"])).count() > 1 {
+        return None;
+    }
     let password = words.get(pass_at + 1)?.trim_start_matches(':').to_owned();
     if password.is_empty() || password.starts_with("https://") {
         return None;
@@ -171,6 +180,9 @@ mod tests {
         assert!(parse_message("senha abc sem endereço").is_none());
         assert!(parse_message("").is_none());
         assert!(parse_message("https://x.example.org senha").is_none());
+        // Two addresses, or two password words: which goes with which is not known, so nothing is read.
+        assert!(parse_message("Veja https://a.example.org e entre em https://b.example.org usuario maria senha abc123").is_none());
+        assert!(parse_message("https://a.example.org usuario maria senha abc123 e a outra senha xyz789").is_none());
     }
 
     #[test]
