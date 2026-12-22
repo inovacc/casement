@@ -49,6 +49,17 @@ tasks:
     cmds:
       - '"$CARGO_TARGET_DIR/debug/casement.exe" {{.CLI_ARGS}}'
 
+  # One line for Lumi given as a variable, so what is inside it (double quotes, a path with spaces, a leading slash) reaches
+  # Casement as typed: through {{.CLI_ARGS}} the inner quotes were lost (BUGS B-lumi-say-loses-inner-quotes).
+  lumi:line:
+    desc: "Hand the running Casement one line for Lumi, kept as typed: task lumi:line LINE='/kb video \"C:\\a b.mp4\" pt' REPLY=r1 (BUILD=release for the release build; the answer is r1.txt in the agent folder of Casement's data root)"
+    requires:
+      vars: [LINE, REPLY]
+    vars:
+      BUILD: '{{.BUILD | default "debug"}}'
+    cmds:
+      - '"${CARGO_TARGET_DIR:-target}/{{.BUILD}}/casement{{exeExt}}" --lumi {{shellQuote .LINE}} --lumi-reply {{shellQuote .REPLY}}'
+
   refine:
     desc: "Hand the running Casement a seed to refine in a ChatGPT project chat: task refine -- <file or text> or task refine -- --project Casement <file or text> (the answer is kept under consults/<tag> in Casement's data root, src-tauri/src/paths.rs)"
     cmds:
