@@ -1608,6 +1608,12 @@ pub(crate) async fn tabs_list(app: AppHandle) -> Result<TabsView, String> {
     with(&app, |i| i.snapshot())
 }
 
+/// Whether a tab that holds `tab_app` in `tab_account` holds something other than `app` in `account`: another application, or
+/// another account of the same one. A tab at Home (no application) holds nothing.
+fn holds_another(tab_app: Option<&str>, tab_account: Option<&str>, app: &str, account: Option<&str>) -> bool {
+    tab_app.is_some_and(|held| held != app || tab_account != account)
+}
+
 /// A new tab, at Home, selected.
 #[tauri::command]
 pub(crate) async fn tab_new(app: AppHandle) -> Result<(), String> {
@@ -1733,6 +1739,16 @@ pub(crate) async fn app_open(id: String, address: Option<String>, account: Optio
             return target.map_or(Ok(()), |url| open_url(&app, url));
         }
     }
+    // The page of another application, or of another account, is not thrown away to make room: this one opens in a new tab
+    // (BUGS B-app-open-replaces-tab: opening YouTube closed the ChatGPT chat the tab was on).
+    with(&app, |i| {
+        let other = i.active_mut().is_some_and(|t| holds_another(t.app.as_deref(), t.account.as_deref(), def.id, account_id.as_deref()));
+        if other {
+            let id = i.fresh();
+            i.tabs.push(Tab::new(id));
+            i.active = id;
+        }
+    })?;
     // A webview of the same profile is kept; one of another profile is taken out of the tab, to be closed below.
     let (tab, keep, stale) = with(&app, |i| {
         i.active_mut().map(|t| {
@@ -1837,6 +1853,16 @@ mod tests {
         assert_eq!(told("https://a.example/p"), "https://a.example/p");
         // a kept value stays encoded, so what is told is still an address
         assert_eq!(told("https://a.example/s?q=rust+programming&sp=Eg%3D%3D"), "https://a.example/s?q=rust+programming&sp=Eg%3D%3D");
+    }
+
+    #[test]
+    fn a_tab_holds_another_page_only_when_its_application_or_its_account_differs() {
+        assert!(!holds_another(None, None, "youtube", None), "a tab at Home is used");
+        assert!(!holds_another(Some("youtube"), None, "youtube", None), "the same application navigates its own tab");
+        assert!(holds_another(Some("chatgpt"), None, "youtube", None), "another application keeps its tab");
+        assert!(holds_another(Some("gmail"), None, "gmail", Some("work")), "another account keeps its tab");
+        assert!(holds_another(Some("gmail"), Some("work"), "gmail", None));
+        assert!(!holds_another(Some("gmail"), Some("work"), "gmail", Some("work")));
     }
 
     #[test]
