@@ -63,7 +63,7 @@ pub(crate) fn goes_on(misses_in_a_row: u32) -> bool {
 }
 
 fn look(app: &AppHandle) -> Result<String, String> {
-    let page = crate::tabs::active_page(app).ok_or("The active tab shows no page.")?;
+    let page = crate::tabs::active_page_or_why(app)?;
     let stamp = ulid::Ulid::new().to_string();
     let folder = crate::agent_lumi::folder();
     std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
@@ -116,7 +116,7 @@ fn find(app: &AppHandle, text: &str) -> Result<String, String> {
     if text.trim().is_empty() || text.len() > 80 {
         return Err("Use /tab find <the whole text of a control, at most 80 characters>.".to_owned());
     }
-    let page = crate::tabs::active_page(app).ok_or("The active tab shows no page.")?;
+    let page = crate::tabs::active_page_or_why(app)?;
     crate::site_map::run::eval(&page, &find_script(text)).map(|v| v.to_string())
 }
 

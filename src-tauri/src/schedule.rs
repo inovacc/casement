@@ -54,6 +54,16 @@ fn refusal(application: &str, command: &str) -> String {
     )
 }
 
+/// The fewest minutes between two runs that a job itself accepts, when it has such a wait: an interval below it is refused,
+/// because every attempt would be declined by the job and `/schedule` would show a next time already past (BUGS
+/// `B-schedule-interval-below-the-start-wait`).
+pub(crate) fn own_wait(application: &str, command: &str) -> Option<i64> {
+    match (application, command) {
+        ("instagram", "collect-at-start") => crate::instagram::WAIT_AFTER_RUN_HOURS.checked_mul(60),
+        _ => None,
+    }
+}
+
 /// The gap between two runs of an every-`minutes` job; `None` when `minutes` is outside [`MIN_EVERY`]..=[`MAX_EVERY`] or the
 /// arithmetic does not fit.
 fn interval(minutes: i64) -> Option<chrono::Duration> {
@@ -221,7 +231,13 @@ pub(crate) fn request_of(
             if !(MIN_EVERY..=MAX_EVERY).contains(&minutes) {
                 return Err(format!("Minutes must be from {MIN_EVERY} to {MAX_EVERY} (a week); {minutes} is not."));
             }
-            Ok(Request::Every { minutes, application: application.to_lowercase(), command: command.to_lowercase() })
+            let (application, command) = (application.to_lowercase(), command.to_lowercase());
+            if let Some(least) = own_wait(&application, &command).filter(|least| minutes < *least) {
+                return Err(format!(
+                    "@{application} {command} waits {least} minutes between its own runs: asked every {minutes} minutes it would only decline. Use {least} or more."
+                ));
+            }
+            Ok(Request::Every { minutes, application, command })
         }
         "at-start" => {
             let (application, command) = named("at-start")?;
@@ -506,7 +522,16 @@ pub(crate) async fn schedule_run(
         Err(why) => return why,
     };
     let offset = *chrono::Local::now().offset();
-    match crate::app_state::blocking(app, move |broker| apply(broker, &request, Utc::now(), offset)).await {
+    let work = move |broker: &Broker| {
+        let text = apply(broker, &request, Utc::now(), offset)?;
+        // The list also says when everything that records its runs last ran: a sync that is not a scheduled job was invisible
+        // to "when did everything last sync" (BUGS `B-scheduler-cannot-say-last-sync`).
+        if matches!(request, Request::List) {
+            return Ok(format!("{text}\n{}", crate::app_state::last_runs_text(&crate::app_state::last_runs(broker)?, offset)));
+        }
+        Ok(text)
+    };
+    match crate::app_state::blocking(app, work).await {
         Ok(text) => text,
         Err(e) => format!("The schedule could not be read or changed: {e}"),
     }
@@ -717,9 +742,17 @@ mod tests {
     fn the_fields_the_panel_sends_become_a_request_or_the_sentence_that_says_what_is_wrong() {
         assert_eq!(request_of("list", None, None, None, None), Ok(Request::List));
         assert_eq!(
-            request_of("every", None, Some(30), Some("Instagram".into()), Some("Collect-At-Start".into())),
-            Ok(Request::Every { minutes: 30, application: "instagram".into(), command: "collect-at-start".into() })
+            request_of("every", None, Some(360), Some("Instagram".into()), Some("Collect-At-Start".into())),
+            Ok(Request::Every { minutes: 360, application: "instagram".into(), command: "collect-at-start".into() }),
+            "exactly the job's own wait is accepted"
         );
+        // One minute below the job's own wait (six hours) is refused, with the least it accepts; a job with no wait of its
+        // own takes any interval in range.
+        let below = request_of("every", None, Some(359), Some("Instagram".into()), Some("Collect-At-Start".into())).unwrap_err();
+        assert!(below.contains("waits 360 minutes") && below.contains("Use 360 or more"), "{below}");
+        assert_eq!(own_wait("instagram", "collect-at-start"), Some(360));
+        assert_eq!(own_wait("instagram", "other"), None);
+        assert!(request_of("every", None, Some(5), Some("a".into()), Some("c".into())).is_ok());
         assert!(request_of("every", None, Some(4), Some("a".into()), Some("c".into())).unwrap_err().contains("from 5 to 10080"));
         assert!(request_of("every", None, Some(10_081), Some("a".into()), Some("c".into())).is_err());
         assert!(request_of("every", None, Some(i64::MAX), Some("a".into()), Some("c".into())).is_err());

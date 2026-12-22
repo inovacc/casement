@@ -346,7 +346,7 @@ pub(crate) fn active_locked(app: &AppHandle) -> bool {
 }
 
 /// Whether tab `id` is closed by the lock. A tab that is gone is not.
-fn closed_tab(app: &AppHandle, id: u32) -> bool {
+pub(crate) fn closed_tab(app: &AppHandle, id: u32) -> bool {
     with(app, |i| i.tabs.iter().find(|t| t.id == id).is_some_and(|t| t.closed)).unwrap_or(false)
 }
 
@@ -426,10 +426,11 @@ impl Drop for Lease {
     }
 }
 
-/// Which tab of `candidates` a job may take: a free one, the active tab first, then the most recently seen. None when every one
-/// is busy or there is none. `(id, busy, active, seen)` per tab that holds the application and shows a page.
+/// Which tab of `candidates` a job may take: a free one that is not the selected tab, the most recently seen first. The selected
+/// tab is the one a person is reading and is never taken (BUGS `B-job-takes-the-tab-a-person-reads`: a refine left the
+/// person's chat for a new one). None when there is none, so a new tab is opened behind the selected one. `(id, busy, active, seen)` per tab that holds the application and shows a page.
 fn free_tab(candidates: &[(u32, bool, bool, u64)]) -> Option<u32> {
-    candidates.iter().filter(|(_, busy, _, _)| !busy).max_by_key(|(_, _, active, seen)| (*active, *seen)).map(|(id, ..)| *id)
+    candidates.iter().filter(|(_, busy, active, _)| !busy && !active).max_by_key(|(_, _, _, seen)| *seen).map(|(id, ..)| *id)
 }
 
 /// The page of a tab of `application` (its default account) for `job`, held by the returned [`Lease`]: a free tab when there is one,
@@ -861,6 +862,8 @@ fn create_view(app: &AppHandle, id: u32, profile: &str, url: Url, top: f64) -> R
     // A webview made under a label an earlier one had (another profile in the same tab) is a new page to tap.
     crate::devtools::untapped(view.label());
     crate::devtools::tap(app, &view, id);
+    // Its calls and their answers, from its first one and for as long as it lives (`calls.rs`).
+    crate::calls::attach(app, &view, id);
     // No advertisements in any page (`page_clean.rs`).
     crate::page_clean::apply(&view);
     save_passwords(&view);
@@ -1262,7 +1265,8 @@ mod sign_in_popup_tests {
         assert_eq!(free_tab(&[]), None);
         assert_eq!(free_tab(&[(1, true, true, 9)]), None, "the only tab is busy: a new one is opened");
         assert_eq!(free_tab(&[(1, true, true, 9), (2, false, false, 3)]), Some(2), "a busy active tab is passed over");
-        assert_eq!(free_tab(&[(1, false, false, 9), (2, false, true, 3)]), Some(2), "the active free tab before a more recent one");
+        assert_eq!(free_tab(&[(1, false, false, 9), (2, false, true, 3)]), Some(1), "the selected tab is a person's: the other free one");
+        assert_eq!(free_tab(&[(2, false, true, 3)]), None, "only the selected tab holds it: a new one is opened");
         assert_eq!(
             free_tab(&[(1, false, false, 3), (2, false, false, 9), (3, true, false, 12)]),
             Some(2),
@@ -1374,7 +1378,55 @@ pub(crate) fn open_new_browser_url(app: &AppHandle, url: Url) -> Result<(), Stri
 pub(crate) async fn tab_url(app: AppHandle) -> Result<String, String> {
     let view = with(&app, |i| i.active().and_then(Tab::page))?
         .ok_or_else(|| active_locked_message(&app).unwrap_or_else(|| "The active tab shows no page.".to_owned()))?;
-    view.url().map(|u| u.to_string()).map_err(|e| e.to_string())
+    view.url().map(|u| told_address(&u)).map_err(|e| e.to_string())
+}
+
+/// The longest query value an address is told with.
+const TOLD_VALUE: usize = 32;
+/// Query names whose value is never told, whatever its length (compared in lower case, as a part of the name).
+const SECRET_NAMES: [&str; 12] =
+    ["token", "key", "secret", "code", "sig", "auth", "session", "password", "passwd", "jwt", "nonce", "state"];
+
+/// An address as `/tab url` tells it (BUGS B-tab-url-prints-a-sign-in-token: a sign-in address was told with its `token=`
+/// value whole, into the reply file and Lumi's panel). The scheme, host and path stay; no user or password; each query name
+/// stays, and its value stays only when it is short and its name does not look like a secret's, otherwise it is told as its
+/// length; a fragment that carries values (`=`) is told as its length too.
+pub(crate) fn told_address(url: &Url) -> String {
+    let mut told = url.clone();
+    let _ = told.set_username("");
+    let _ = told.set_password(None);
+    told.set_query(None);
+    told.set_fragment(None);
+    let mut out = told.to_string();
+    let pairs: Vec<String> = url
+        .query_pairs()
+        .map(|(name, value)| {
+            let lower = name.to_lowercase();
+            let secret = SECRET_NAMES.iter().any(|word| lower.contains(word));
+            let count = value.chars().count();
+            if value.is_empty() {
+                name.into_owned()
+            } else if secret || count > TOLD_VALUE {
+                format!("{name}=<{count} characters>")
+            } else {
+                let kept: String = url::form_urlencoded::byte_serialize(value.as_bytes()).collect();
+                format!("{name}={kept}")
+            }
+        })
+        .collect();
+    if !pairs.is_empty() {
+        out.push('?');
+        out.push_str(&pairs.join("&"));
+    }
+    match url.fragment() {
+        Some(fragment) if fragment.contains('=') => out.push_str(&format!("#<{} characters>", fragment.chars().count())),
+        Some(fragment) if !fragment.is_empty() => {
+            out.push('#');
+            out.push_str(fragment);
+        }
+        _ => {}
+    }
+    out
 }
 
 /// How long `/tab run` waits for a line whose value is a promise.
@@ -1452,9 +1504,83 @@ pub(crate) async fn page_for(app: &AppHandle, target: Option<&str>) -> Result<We
 
 pub(crate) const NO_PAGE: &str = "The active tab shows no page.";
 
+/// The active tab's page, or why there is none: a locked account is said as locked, never as "no page" (BUGS
+/// `B-lock-other-callers-say-no-page`).
+pub(crate) fn active_page_or_why(app: &AppHandle) -> Result<Webview, String> {
+    active_page(app).ok_or_else(|| no_active_page(app))
+}
+
+/// Why the active tab gives no page: the locked sentence when its account is locked, else [`NO_PAGE`].
+pub(crate) fn no_active_page(app: &AppHandle) -> String {
+    active_locked_message(app).unwrap_or_else(|| NO_PAGE.to_owned())
+}
+
+/// What a line is answered when the page took it and said nothing in the wait: its script is busy or hung (BUGS
+/// B-hung-page-cannot-be-seen-or-reloaded: this case used to be reported as a line that is not valid JavaScript).
+pub(crate) const NOT_ANSWERING: &str =
+    "The page gave no answer in 5 s: its script is busy or hung, and the line may still have run (read the page before sending it again). /tab reload [@<app>] loads the page again.";
+
+pub(crate) const RELOAD_USAGE: &str = "Use /tab reload or /tab reload @<app>.";
+
+/// The application `/tab reload` names, when it names one: nothing is the active tab, `@<app>` or `@<app>:<account>` that tab.
+fn reload_target(args: &str) -> Result<Option<&str>, String> {
+    let word = args.trim();
+    match word.strip_prefix('@') {
+        Some(name) if !name.is_empty() && !name.contains(char::is_whitespace) => Ok(Some(name)),
+        None if word.is_empty() => Ok(None),
+        _ => Err(RELOAD_USAGE.to_owned()),
+    }
+}
+
+/// `/tab reload [@<app>]`: the engine loads the page of the active tab, or of that application's tab, again. Asked of the
+/// engine and not of the page, so a page whose script is hung is reloaded too.
+#[tauri::command]
+pub(crate) async fn tab_reload(target: String, app: AppHandle) -> Result<String, String> {
+    let view = page_for(&app, reload_target(&target)?).await?;
+    reload(&view)?;
+    Ok("Asked the engine to load the page again.".to_owned())
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn reload(view: &Webview) -> Result<(), String> {
+    use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
+    use windows::core::HSTRING;
+
+    let (done, wait) = std::sync::mpsc::channel::<Result<(), String>>();
+    view.with_webview(move |platform| {
+        // SAFETY: runs on the interface thread that owns the controller, which `with_webview` hands out live.
+        let asked = unsafe { platform.controller().CoreWebView2() }.and_then(|core| {
+            // Seen 2026-12-22 on the local build: with the page's script in a 60 s loop, `Reload` alone waited behind it and
+            // the page loaded again only when the loop ended. The script that is running is ended first; the engine takes
+            // that as an interrupt, which a busy script cannot hold back. Its answer is not waited for.
+            let ended = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_result, _json| Ok(())));
+            // SAFETY: `core` is live on its own thread; the strings outlive the call and the engine keeps its own reference
+            // to the handler.
+            let _ = unsafe { core.CallDevToolsProtocolMethod(&HSTRING::from("Runtime.terminateExecution"), &HSTRING::from("{}"), &ended) };
+            // SAFETY: as above.
+            unsafe { core.Reload() }
+        });
+        let _ = done.send(asked.map_err(|e| e.message()));
+    })
+    .map_err(|e| e.to_string())?;
+    wait.recv_timeout(std::time::Duration::from_secs(10)).map_err(|_| "The engine did not take the reload in 10 s.".to_owned())?
+}
+
+#[cfg(not(windows))]
+fn reload(_view: &Webview) -> Result<(), String> {
+    Err("Reloading a page from the engine is written for Windows only.".to_owned())
+}
+
 /// Runs one line in `view` and waits for it: `{"value": …}` or `{"error": "…"}`. Blocks; call it off the interface thread.
 pub(crate) fn run_in(view: &Webview, expression: &str) -> Result<serde_json::Value, String> {
-    let not_run = |_| "The page did not run the line: it is not valid JavaScript, or the page refused it.".to_owned();
+    let not_run = |e: String| {
+        if e == crate::site_map::run::NO_ANSWER {
+            NOT_ANSWERING.to_owned()
+        } else {
+            "The page did not run the line: it is not valid JavaScript, or the page refused it.".to_owned()
+        }
+    };
     let mut answer = crate::site_map::run::eval(view, &run_script(expression)).map_err(not_run)?;
     let until = std::time::Instant::now() + RUN_WAIT;
     while answer.get("pending").and_then(serde_json::Value::as_bool) == Some(true) {
@@ -1482,6 +1608,12 @@ fn run_script(expression: &str) -> String {
 #[tauri::command]
 pub(crate) async fn tabs_list(app: AppHandle) -> Result<TabsView, String> {
     with(&app, |i| i.snapshot())
+}
+
+/// Whether a tab that holds `tab_app` in `tab_account` holds something other than `app` in `account`: another application, or
+/// another account of the same one. A tab at Home (no application) holds nothing.
+fn holds_another(tab_app: Option<&str>, tab_account: Option<&str>, app: &str, account: Option<&str>) -> bool {
+    tab_app.is_some_and(|held| held != app || tab_account != account)
 }
 
 /// A new tab, at Home, selected.
@@ -1609,6 +1741,38 @@ pub(crate) async fn app_open(id: String, address: Option<String>, account: Optio
             return target.map_or(Ok(()), |url| open_url(&app, url));
         }
     }
+    // The page of another application, or of another account, is not thrown away to make room: this one opens in a new tab
+    // (BUGS B-app-open-replaces-tab: opening YouTube closed the ChatGPT chat the tab was on).
+    // Asked with no address while the application already has a tab in that account, that tab is selected as it is: a second
+    // tab at the start page would hide the page the first one is on.
+    let selected = with(&app, |i| {
+        let other = i.active_mut().is_some_and(|t| holds_another(t.app.as_deref(), t.account.as_deref(), def.id, account_id.as_deref()));
+        if !other {
+            return false;
+        }
+        let existing = target
+            .is_none()
+            .then(|| {
+                i.tabs.iter().filter(|t| t.app.as_deref() == Some(def.id) && t.account == account_id).max_by_key(|t| t.seen).map(|t| t.id)
+            })
+            .flatten();
+        match existing {
+            Some(id) => {
+                i.active = id;
+                i.stamp();
+                true
+            }
+            None => {
+                let id = i.fresh();
+                i.tabs.push(Tab::new(id));
+                i.active = id;
+                false
+            }
+        }
+    })?;
+    if selected {
+        return changed(&app);
+    }
     // A webview of the same profile is kept; one of another profile is taken out of the tab, to be closed below.
     let (tab, keep, stale) = with(&app, |i| {
         i.active_mut().map(|t| {
@@ -1696,6 +1860,45 @@ pub(crate) async fn browser_start(app: AppHandle) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_address_is_told_without_the_values_a_secret_could_be_in() {
+        let told = |text: &str| told_address(&Url::parse(text).expect("an address"));
+        assert_eq!(told("https://vagas.example/job?id=123&lang=pt"), "https://vagas.example/job?id=123&lang=pt");
+        assert_eq!(told("https://id.example/login?token=abc&continue=x"), "https://id.example/login?token=<3 characters>&continue=x");
+        assert_eq!(told("https://id.example/cb?access_token=a1b2c3"), "https://id.example/cb?access_token=<6 characters>");
+        // 32 characters are told, 33 are not.
+        let (edge, past) = ("a".repeat(32), "a".repeat(33));
+        assert_eq!(told(&format!("https://a.example/?q={edge}")), format!("https://a.example/?q={edge}"));
+        assert_eq!(told(&format!("https://a.example/?q={past}")), "https://a.example/?q=<33 characters>");
+        assert_eq!(told("https://user:pw@a.example/p?flag"), "https://a.example/p?flag");
+        assert_eq!(told("https://a.example/p#section-2"), "https://a.example/p#section-2");
+        assert_eq!(told("https://a.example/p#access_token=abc&x=1"), "https://a.example/p#<20 characters>");
+        assert_eq!(told("https://a.example/p"), "https://a.example/p");
+        // a kept value stays encoded, so what is told is still an address
+        assert_eq!(told("https://a.example/s?q=rust+programming&sp=Eg%3D%3D"), "https://a.example/s?q=rust+programming&sp=Eg%3D%3D");
+    }
+
+    #[test]
+    fn a_tab_holds_another_page_only_when_its_application_or_its_account_differs() {
+        assert!(!holds_another(None, None, "youtube", None), "a tab at Home is used");
+        assert!(!holds_another(Some("youtube"), None, "youtube", None), "the same application navigates its own tab");
+        assert!(holds_another(Some("chatgpt"), None, "youtube", None), "another application keeps its tab");
+        assert!(holds_another(Some("gmail"), None, "gmail", Some("work")), "another account keeps its tab");
+        assert!(holds_another(Some("gmail"), Some("work"), "gmail", None));
+        assert!(!holds_another(Some("gmail"), Some("work"), "gmail", Some("work")));
+    }
+
+    #[test]
+    fn reload_names_the_active_tab_or_one_application() {
+        assert_eq!(reload_target(""), Ok(None));
+        assert_eq!(reload_target("  "), Ok(None));
+        assert_eq!(reload_target("@chatgpt"), Ok(Some("chatgpt")));
+        assert_eq!(reload_target(" @whatsapp:work "), Ok(Some("whatsapp:work")));
+        assert_eq!(reload_target("@"), Err(RELOAD_USAGE.to_owned()));
+        assert_eq!(reload_target("chatgpt"), Err(RELOAD_USAGE.to_owned()));
+        assert_eq!(reload_target("@chatgpt now"), Err(RELOAD_USAGE.to_owned()));
+    }
 
     /// docs/designs/packs-and-page-scripts.md, R-10 step 6 and A-6: the active tab first, else the one active most recently.
     /// The test holds no `Tab`: a tab owns a webview handle, and its drop pulls the window system into the test binary.
@@ -1906,4 +2109,25 @@ mod tests {
         assert!(!of_app(slack, &at("https://notslack.com/")));
         assert!(of_app(apps::find("facebook").expect("facebook"), &at("https://www.messenger.com/t/1")));
     }
+}
+
+/// `/tab allow camera|microphone` (operator, 2026-12-16: a school's enrollment page in the Browser asked for the camera to take
+/// the student's photo and the Browser, which grants nothing, refused it). The person, with the Browser tab on the site, allows
+/// that one host the camera or the microphone; the grant is kept in the settings as `browser:<host>` and read by
+/// `watchers::answer`, for the top page of that host only. Nothing else is granted, and no other site gains anything.
+#[tauri::command]
+pub(crate) async fn tab_allow(media: String, app: AppHandle) -> Result<String, String> {
+    let media = media.trim().to_lowercase();
+    let word = match media.as_str() {
+        "camera" | "câmera" | "cámara" | "camara" => "camera",
+        "microphone" | "microfone" | "micrófono" | "microfono" => "microphone",
+        _ => return Err("Use /tab allow camera or /tab allow microphone, with the Browser tab on the site.".to_owned()),
+    };
+    let page = browser_page(&app)?.ok_or("The Browser tab shows no page.")?;
+    let url = page.url().map_err(|_| "The page's address is unavailable.")?;
+    let host = url.host_str().filter(|_| url.scheme() == "https").ok_or("Only an https page can be allowed.")?.to_owned();
+    let store = app.try_state::<crate::theme::Store>().ok_or("The settings are unavailable.")?;
+    let mut settings = store.0.lock().map_err(|_| "The settings are unavailable right now.")?;
+    settings.set_site_capability(&crate::watchers::browser_grant_key(&host), word, true)?;
+    Ok(format!("The Browser now lets {host} use the {word}. Reload the page so it asks again."))
 }

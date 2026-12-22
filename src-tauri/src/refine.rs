@@ -55,7 +55,7 @@ const CHATGPT_URL: &str = "https://chatgpt.com/";
 const WRITTEN: &str = "refine_run.written";
 
 const USAGE: &str =
-    "Use /refine <text>, /refine file <path>, /refine story <KEY>, /refine status [<tag>] or /refine deliver [<tag>] [again]; put project=<name> first to choose the ChatGPT project (default Casement).";
+    "Use /refine <text>, /refine file <path>, /refine story <KEY>, /refine status [<tag>] or /refine deliver [<tag>] [again]; put project=<name> first to choose the ChatGPT project (default Casement), and attach=<file or folder> (a whole path with no spaces; it may be repeated) to send files with the message.";
 /// The text sent to a run's chat to make ChatGPT deliver the file (the saved prompt's own trigger).
 const DELIVER_TEXT: &str = "ok, generar archivo";
 /// The most characters of a run's tag given to `deliver`.
@@ -108,23 +108,17 @@ pub(crate) enum Seed {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Parsed {
     /// `status [<tag>]`: the run tagged, or the latest.
-    Status {
-        tag: Option<String>,
-    },
+    Status { tag: Option<String> },
     /// `deliver [<tag>] [again]`: the file of a run's chat; no tag is the latest run; `again` asks for the file once more.
-    Deliver {
-        tag: Option<String>,
-        again: bool,
-    },
+    Deliver { tag: Option<String>, again: bool },
     Run {
         project: String,
         seed: Seed,
+        /// The `attach=<file or folder>` words before the seed, as typed: what the message carries as attached files.
+        attach: Vec<PathBuf>,
     },
     /// `story <KEY>`: the Jira story gathered with the knowledge base and sent as one run (`refine_story.rs`).
-    Story {
-        project: String,
-        key: String,
-    },
+    Story { project: String, key: String },
 }
 
 /// A page-supplied or typed name: control characters removed, trimmed, at most [`NAME_MAX`] characters.
@@ -205,11 +199,22 @@ fn is_again(word: &str) -> bool {
 pub(crate) fn parse_args(args: &str) -> Result<Parsed, String> {
     let mut rest = args.trim();
     let mut project = DEFAULT_PROJECT.to_owned();
-    let (first, after) = split_word(rest);
-    if let Some(name) = first.get(..8).filter(|p| p.eq_ignore_ascii_case("project=")).map(|_| &first[8..]) {
-        project = clean_name(name);
-        if project.is_empty() {
-            return Err(format!("The project name is empty. {USAGE}"));
+    let mut attach = Vec::new();
+    // `project=<name>` and `attach=<path>` words come first, in any order; `attach=` may be repeated.
+    loop {
+        let (first, after) = split_word(rest);
+        if let Some(name) = first.get(..8).filter(|p| p.eq_ignore_ascii_case("project=")).map(|_| &first[8..]) {
+            project = clean_name(name);
+            if project.is_empty() {
+                return Err(format!("The project name is empty. {USAGE}"));
+            }
+        } else if let Some(path) = first.get(..7).filter(|p| p.eq_ignore_ascii_case("attach=")).map(|_| &first[7..]) {
+            if path.is_empty() {
+                return Err(format!("attach= needs a path. {USAGE}"));
+            }
+            attach.push(PathBuf::from(path));
+        } else {
+            break;
         }
         rest = after.trim_start();
     }
@@ -251,9 +256,9 @@ pub(crate) fn parse_args(args: &str) -> Result<Parsed, String> {
         if path.is_empty() {
             return Err("Use /refine file <path>; nothing was sent.".into());
         }
-        return Ok(Parsed::Run { project, seed: Seed::File(PathBuf::from(path)) });
+        return Ok(Parsed::Run { project, seed: Seed::File(PathBuf::from(path)), attach });
     }
-    Ok(Parsed::Run { project, seed: Seed::Text(check_seed(rest)?) })
+    Ok(Parsed::Run { project, seed: Seed::Text(check_seed(rest)?), attach })
 }
 
 /// What `casement refine ...` carries.
@@ -1126,7 +1131,65 @@ fn fill_and_send(page: &Webview, message: &str, typed: &mut usize) -> Result<Str
     confirm_sent(page)
 }
 
-fn run(app: &AppHandle, tag: &str, project: &str, message: &str) -> Result<String, Fail> {
+/// The most files one message carries.
+const ATTACH_MAX: usize = 20;
+
+/// How long the form is given to show a file's name after the file was handed to it.
+const ATTACH_WAIT: Duration = Duration::from_secs(30);
+
+/// The files the `attach=` words name, in order: a file is itself, a folder is its own files by name (not the folders in
+/// it). Every path is absolute and every file readable; none, a folder with no file, or more than [`ATTACH_MAX`] is refused,
+/// before anything is opened or sent.
+pub(crate) fn attached(paths: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+    let mut files = Vec::new();
+    for path in paths {
+        if !path.is_absolute() {
+            return Err(format!("attach= takes a whole path (C:\\...); {} is not one. Nothing was sent.", path.display()));
+        }
+        if path.is_dir() {
+            let listed = std::fs::read_dir(path).map_err(|e| format!("{} cannot be read: {e}. Nothing was sent.", path.display()))?;
+            let mut inside: Vec<PathBuf> = listed.filter_map(Result::ok).map(|entry| entry.path()).filter(|p| p.is_file()).collect();
+            if inside.is_empty() {
+                return Err(format!("{} holds no file. Nothing was sent.", path.display()));
+            }
+            inside.sort();
+            files.extend(inside);
+        } else {
+            crate::page_file::size_of(path).map_err(|e| format!("{e} Nothing was sent."))?;
+            files.push(path.clone());
+        }
+    }
+    if files.len() > ATTACH_MAX {
+        return Err(format!("{} files to attach; one message carries {ATTACH_MAX} at most. Nothing was sent.", files.len()));
+    }
+    Ok(files)
+}
+
+/// Hands each file to the form's file input and waits until the form shows its name, one after another (proven on the page
+/// 2026-12-22: after `DOM.setFileInputFiles` the form's text gains the file's name). A failure says how many stay attached.
+fn attach_files(page: &Webview, files: &[PathBuf]) -> Result<(), Fail> {
+    for (done, path) in files.iter().enumerate() {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let stays = |why: String| {
+            fail("attach", format!("{name} was not attached ({why}). No message was sent, but the form is not clean: {done} of {} files this run attached stay in it, and {name} may too. Take them out in the ChatGPT tab before another run, or they go with the next message.", files.len()))
+        };
+        crate::page_file::give(page, path).map_err(&stays)?;
+        let shown = format!("(document.querySelector('form')?.innerText||'').includes({})", serde_json::Value::String(name.clone()));
+        let start = std::time::Instant::now();
+        loop {
+            std::thread::sleep(Duration::from_secs(1));
+            if crate::site_map::run::eval(page, &shown).is_ok_and(|v| v.as_bool() == Some(true)) {
+                break;
+            }
+            if start.elapsed() > ATTACH_WAIT {
+                return Err(stays(format!("the form did not show it in {} s", ATTACH_WAIT.as_secs())));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn run(app: &AppHandle, tag: &str, project: &str, message: &str, files: &[PathBuf]) -> Result<String, Fail> {
     let (page, _lease) = chatgpt_page(app, &format!("refine {tag}"))?;
     open_project(&page, project)?;
     // A draft is a person's and is never touched; only a text an earlier run sent (ChatGPT puts it back as the composer's
@@ -1144,6 +1207,7 @@ fn run(app: &AppHandle, tag: &str, project: &str, message: &str) -> Result<Strin
         cleared = true;
     }
     let before = answers(&page).map_err(|e| fail("box-read", format!("ChatGPT's page could not be read ({e}); nothing was sent.")))?;
+    attach_files(&page, files)?;
     let mut typed = 0usize;
     let path = match fill_and_send(&page, message, &mut typed) {
         Ok(path) => path,
@@ -1385,13 +1449,14 @@ pub(crate) fn say(app: &AppHandle, text: &str) {
 
 /// Starts a run on a thread of its own: checks the grants, reads and screens the seed, takes the one slot and writes the row.
 /// Answers the sentence for a run that started, or the refusal.
-pub(crate) fn start_run(app: &AppHandle, project: &str, seed: Seed, reply: Option<String>) -> Result<String, String> {
+pub(crate) fn start_run(app: &AppHandle, project: &str, seed: Seed, attach: Vec<PathBuf>, reply: Option<String>) -> Result<String, String> {
     let grants = app
         .try_state::<crate::theme::Store>()
         .and_then(|s| s.0.lock().ok().map(|p| (p.site_capability("chatgpt", "page_read"), p.site_capability("chatgpt", "page_actions"))));
     if grants != Some((true, true)) {
         return Err(GRANTS.into());
     }
+    let files = attached(&attach)?;
     let seed = match seed {
         Seed::Text(text) => check_seed(&text)?,
         Seed::File(path) => read_seed(&path)?,
@@ -1406,7 +1471,7 @@ pub(crate) fn start_run(app: &AppHandle, project: &str, seed: Seed, reply: Optio
     let (app, project) = (app.clone(), project.to_owned());
     std::thread::spawn(move || {
         let _held = held;
-        let text = match run(&app, &tag, &project, &message) {
+        let text = match run(&app, &tag, &project, &message, &files) {
             Ok(text) => text,
             Err(f) => {
                 if let Err(e) = write_db(&app, |conn| failed(conn, &tag, f.note, now_secs())) {
@@ -1451,7 +1516,7 @@ pub(crate) fn start(app: &AppHandle, args: &str) -> String {
         Err(e) => e,
         Ok(Parsed::Status { tag }) => status(app, tag.as_deref()),
         Ok(Parsed::Deliver { tag, again }) => start_deliver(app, tag.as_deref(), again).unwrap_or_else(|e| e),
-        Ok(Parsed::Run { project, seed }) => start_run(app, &project, seed, None).unwrap_or_else(|e| e),
+        Ok(Parsed::Run { project, seed, attach }) => start_run(app, &project, seed, attach, None).unwrap_or_else(|e| e),
         Ok(Parsed::Story { project, key }) => crate::refine_story::start(app, &project, &key),
     }
 }
@@ -1466,7 +1531,7 @@ fn run_cli(app: &AppHandle, cli: &Cli, reply: Option<String>, cwd: &Path) -> Res
         return Err("the reply name takes a-z, 0-9 and -, 40 at most".into());
     }
     let project = cli.project.as_deref().map(clean_name).filter(|p| !p.is_empty()).unwrap_or_else(|| DEFAULT_PROJECT.to_owned());
-    start_run(app, &project, seed_of(&cli.arg, cwd), reply)
+    start_run(app, &project, seed_of(&cli.arg, cwd), Vec::new(), reply)
 }
 
 /// The reply name of a refine command line that `parse_cli` refused, when it names a valid one: `--lumi-reply <name>` or
@@ -1507,6 +1572,43 @@ where
             }
             true
         }
+    }
+}
+
+#[cfg(test)]
+mod attach_tests {
+    use super::*;
+
+    #[test]
+    fn the_attached_files_are_whole_paths_a_folder_gives_its_own_files_and_too_many_are_refused() {
+        let folder = std::env::temp_dir().join(format!("casement-attach-{}", ulid::Ulid::new()));
+        std::fs::create_dir_all(folder.join("inner")).unwrap();
+        for name in ["b.md", "a.md"] {
+            std::fs::write(folder.join(name), "x").unwrap();
+        }
+        std::fs::write(folder.join("inner").join("deep.md"), "x").unwrap();
+        assert_eq!(attached(&[]).unwrap(), Vec::<PathBuf>::new());
+        assert_eq!(
+            attached(std::slice::from_ref(&folder)).unwrap(),
+            vec![folder.join("a.md"), folder.join("b.md")],
+            "by name, not the inner folder"
+        );
+        assert_eq!(attached(&[folder.join("b.md")]).unwrap(), vec![folder.join("b.md")]);
+        assert!(attached(&[PathBuf::from("a.md")]).unwrap_err().contains("whole path"));
+        assert!(attached(&[folder.join("missing.md")]).unwrap_err().contains("Nothing was sent"));
+        let empty = folder.join("inner").join("none");
+        std::fs::create_dir_all(&empty).unwrap();
+        assert!(attached(&[empty]).unwrap_err().contains("holds no file"));
+        // Exactly the most is taken; one more is refused.
+        let many = folder.join("many");
+        std::fs::create_dir_all(&many).unwrap();
+        for n in 0..ATTACH_MAX {
+            std::fs::write(many.join(format!("{n:02}.md")), "x").unwrap();
+        }
+        assert_eq!(attached(std::slice::from_ref(&many)).unwrap().len(), ATTACH_MAX);
+        std::fs::write(many.join("zz.md"), "x").unwrap();
+        assert!(attached(&[many]).unwrap_err().contains("at most"));
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 }
 
@@ -1570,20 +1672,35 @@ mod tests {
     #[test]
     fn the_arguments_choose_a_project_a_file_status_or_text() {
         let text = |t: &str| Seed::Text(t.to_owned());
-        assert_eq!(parse_args("an idea").unwrap(), Parsed::Run { project: "Casement".into(), seed: text("an idea") });
-        assert_eq!(parse_args("  project=Other  an idea ").unwrap(), Parsed::Run { project: "Other".into(), seed: text("an idea") });
+        assert_eq!(parse_args("an idea").unwrap(), Parsed::Run { project: "Casement".into(), seed: text("an idea"), attach: vec![] });
+        assert_eq!(
+            parse_args("  project=Other  an idea ").unwrap(),
+            Parsed::Run { project: "Other".into(), seed: text("an idea"), attach: vec![] }
+        );
         assert_eq!(
             parse_args("PROJECT=Other file C:\\a b\\seed.md").unwrap(),
-            Parsed::Run { project: "Other".into(), seed: Seed::File(PathBuf::from("C:\\a b\\seed.md")) }
+            Parsed::Run { project: "Other".into(), seed: Seed::File(PathBuf::from("C:\\a b\\seed.md")), attach: vec![] }
         );
         assert_eq!(
             parse_args("file \"seed.md\"").unwrap(),
-            Parsed::Run { project: "Casement".into(), seed: Seed::File(PathBuf::from("seed.md")) }
+            Parsed::Run { project: "Casement".into(), seed: Seed::File(PathBuf::from("seed.md")), attach: vec![] }
         );
         assert_eq!(parse_args("status").unwrap(), Parsed::Status { tag: None });
         assert_eq!(parse_args("project=X status").unwrap(), Parsed::Status { tag: None });
         assert_eq!(parse_args("status 01ABC").unwrap(), Parsed::Status { tag: Some("01ABC".into()) });
         assert_eq!(parse_args("STATUS  T1 ").unwrap(), Parsed::Status { tag: Some("T1".into()) });
+        // attach= words come before the seed, in any order with project=, and may be repeated; one alone is no seed.
+        assert_eq!(
+            parse_args(r"attach=C:\docs project=Other attach=C:\a.md an idea").unwrap(),
+            Parsed::Run {
+                project: "Other".into(),
+                seed: text("an idea"),
+                attach: vec![PathBuf::from(r"C:\docs"), PathBuf::from(r"C:\a.md")]
+            }
+        );
+        assert!(parse_args("attach= an idea").unwrap_err().contains("attach= needs a path"));
+        assert!(parse_args(r"attach=C:\a.md").unwrap_err().starts_with("Use /refine"));
+        assert!(matches!(parse_args("attachments are many").unwrap(), Parsed::Run { seed: Seed::Text(_), .. }));
         assert!(matches!(parse_args("status of it").unwrap(), Parsed::Run { .. }), "words that are not one tag are a seed");
         assert!(matches!(parse_args("status a-b").unwrap(), Parsed::Run { .. }));
         assert!(matches!(parse_args("status of the app").unwrap(), Parsed::Run { .. }));

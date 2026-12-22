@@ -965,6 +965,12 @@ fn start(app: &AppHandle, file: PathBuf, include_spam_trash: bool) -> String {
             let _ = app.emit_to("lumi", "mail-import", json!({ "text": text, "done": done }));
         };
         let result = import(&broker, &file, now.timestamp(), &corr, include_spam_trash, &attachments_root(), &sources_root(), |d| notify(format!("Reading your mail: {}", progress_line(d)), false));
+        let outcome = match &result {
+            Ok(d) => format!("read: {} messages new or reclassified", d.archived),
+            Err(why) => format!("stopped: {why}"),
+        };
+        // The run is recorded, so `/mail` and `/schedule` can say when mail was last read (BUGS `B-scheduler-cannot-say-last-sync`).
+        crate::app_state::note_ran(&app, "gmail", "import", &crate::history::stamp(now), &outcome);
         let took = (Utc::now() - now).num_seconds();
         match result {
             Ok(d) => notify(
@@ -1036,6 +1042,12 @@ fn start_sync(app: &AppHandle, scope: &str) -> String {
             say(text.clone());
             let _ = app.emit_to("lumi", "mail-import", json!({ "text": text, "done": done }));
         };
+        // A sync that stops before it reads is a run too: without its record `/mail` would show an older sync as the last one
+        // (Codex review, 2026-12-22).
+        let stopped = |text: String| {
+            crate::app_state::note_ran(&app, "gmail", "sync", &crate::history::stamp(now), &format!("stopped: {text}"));
+            notify(text, true);
+        };
         let account = match crate::google_command::gmail_account(&app) {
             Some(account) => Some(account),
             None => {
@@ -1043,7 +1055,7 @@ fn start_sync(app: &AppHandle, scope: &str) -> String {
                 match gmail_account_after_startup(&app) {
                     Some(account) => Some(account),
                     None => {
-                        notify("Gmail account identity is still unavailable after startup; no mail was read. Retry /mail sync after the account is ready.".to_owned(), true);
+                        stopped("Gmail account identity is still unavailable after startup; no mail was read. Retry /mail sync after the account is ready.".to_owned());
                         return;
                     }
                 }
@@ -1052,20 +1064,20 @@ fn start_sync(app: &AppHandle, scope: &str) -> String {
         let known = match linked_gmail(&broker, account.as_deref()) {
             Ok(ids) => ids,
             Err(why) => {
-                notify(format!("Local Gmail links could not be read: {why}"), true);
+                stopped(format!("Local Gmail links could not be read: {why}"));
                 return;
             }
         };
         let local_message_ids = match local_message_ids(&broker) {
             Ok(ids) => ids,
             Err(why) => {
-                notify(format!("Local archive IDs could not be read: {why}"), true);
+                stopped(format!("Local archive IDs could not be read: {why}"));
                 return;
             }
         };
         let saved_ids = if resume {
             let Some(owner) = account.as_deref() else {
-                notify("Casement has no Gmail account identity for resuming the inventory.".to_owned(), true);
+                stopped("Casement has no Gmail account identity for resuming the inventory.".to_owned());
                 return;
             };
             match broker.shell_read(MAIL, |conn| mail_store::gmail_resume_ids(conn, owner).map_err(|e| e.to_string())) {
@@ -1074,11 +1086,11 @@ fn start_sync(app: &AppHandle, scope: &str) -> String {
                     Some((owner.to_owned(), ids))
                 }
                 Ok(None) => {
-                    notify("No uncapped inventory for this account. Use /mail sync all to list Gmail.".to_owned(), true);
+                    stopped("No uncapped inventory for this account. Use /mail sync all to list Gmail.".to_owned());
                     return;
                 }
                 Err(why) => {
-                    notify(format!("The saved inventory could not be read: {why}"), true);
+                    stopped(format!("The saved inventory could not be read: {why}"));
                     return;
                 }
             }
@@ -1104,6 +1116,11 @@ fn start_sync(app: &AppHandle, scope: &str) -> String {
             ).map(|(_, _, listed, linked, left)| (listed - linked, left)),
             |d| notify(format!("Reading Gmail: {}", progress_line(d)), false),
         );
+        let outcome = match &result {
+            Ok((d, left)) => format!("read: {} messages new or reclassified, {left} left beyond the scan", d.archived),
+            Err(why) => format!("stopped: {why}"),
+        };
+        crate::app_state::note_ran(&app, "gmail", "sync", &crate::history::stamp(now), &outcome);
         let took = (Utc::now() - now).num_seconds();
         match result {
             Ok((d, left)) => {
@@ -1402,6 +1419,18 @@ fn archive(broker: &Broker) -> String {
             format!("{n} messages are kept in {}{span}; /mail search <words> searches them.{meaning}", crate::stores::mail_file().display())
         }
     }
+}
+
+/// When Gmail was last read into the archive, by sync and by import, with what each run answered, and whether a mail operation
+/// runs now. Runs before these were recorded (2026-12-22) are not known, and the sentence says so.
+fn last_read(broker: &Broker, offset: chrono::FixedOffset) -> String {
+    let one = |command: &str, name: &str| match crate::app_state::last_run(broker, "gmail", command) {
+        Ok(Some((at, result))) => format!("Last Gmail {name} ended {} ({result}).", crate::app_state::shown(&at, offset)),
+        Ok(None) => format!("No Gmail {name} is recorded (runs are recorded from 2026-12-22)."),
+        Err(why) => format!("The last Gmail {name} could not be read ({why})."),
+    };
+    let running = if RUNNING.load(Ordering::SeqCst) { " A mail operation is running now." } else { "" };
+    format!("{} {}{running}", one("sync", "sync"), one("import", "import"))
 }
 
 /// The size as a person reads it.
@@ -1751,7 +1780,7 @@ pub(crate) async fn mail_run(args: String, app: AppHandle) -> String {
     }
     let limit = rest.parse::<u32>().unwrap_or(30).clamp(1, 500);
     match verb.to_ascii_lowercase().as_str() {
-        "" => format!("{}\n{}", archive(&broker), counts(&broker)),
+        "" => format!("{}\n{}\n{}", archive(&broker), last_read(&broker, *chrono::Local::now().offset()), counts(&broker)),
         "attachments" | "adjuntos" => attachments(&broker, &attachments_root(), rest),
         "source" | "sources" | "fuente" | "fuentes" => source(&broker, &sources_root(), rest),
         "page" | "pagina" | "página" => match rest.split_once(char::is_whitespace) {

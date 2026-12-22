@@ -30,6 +30,7 @@
 mod donor;
 mod error;
 pub(crate) mod fill;
+mod from_chat;
 mod hello;
 mod labels;
 mod recovery;
@@ -203,6 +204,9 @@ pub(crate) async fn vault_run(app: AppHandle, args: Option<String>) -> Result<St
         let vault = vaults.vault.as_ref().ok_or("The vault is not available on this computer.")?;
         let rows = vault.catalogue().map_err(|e| format!("The vault could not be read: {e}"))?;
         let args = args.as_deref().unwrap_or("").trim();
+        if let Some(rest) = args.strip_prefix("from-chat") {
+            return Ok(from_chat::run(&app, rest.trim()));
+        }
         if let Some(found) = rename_target(&rows, args) {
             let (row, to) = match found {
                 Ok(pair) => pair,
@@ -368,7 +372,9 @@ pub(crate) fn answer(
 
 fn list<'a>(rows: impl Iterator<Item = (usize, &'a vault::Listed)>, count: usize, what: &str) -> String {
     if count == 0 {
-        return format!("No entry {what}.");
+        return format!(
+            "No entry {what}. To add one: /vault add <site> (a form opens in the panel; the values are typed there, never in the chat)."
+        );
     }
     let noun = if count == 1 { "entry" } else { "entries" };
     let mut out = vec![format!("{count} {noun} {what} (name · group · type · changed; never a value):")];

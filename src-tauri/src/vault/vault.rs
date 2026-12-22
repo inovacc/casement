@@ -945,7 +945,7 @@ mod tests {
         );
         assert!(text.starts_with("Deleted: agilize"), "{text}");
         assert!(vault.catalogue().expect("catalogue").is_empty());
-        assert_eq!(crate::vault::answer(&[], "", |_| Ok(()), |_, _, _| Ok(()), |_| panic!("no use")), "No entry in the vault.");
+        assert_eq!(crate::vault::answer(&[], "", |_| Ok(()), |_, _, _| Ok(()), |_| panic!("no use")), "No entry in the vault. To add one: /vault add <site> (a form opens in the panel; the values are typed there, never in the chat).");
     }
     #[test]
     fn setup_then_put_has_get_remove_round_trips_across_a_reopen() {

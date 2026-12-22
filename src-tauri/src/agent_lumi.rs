@@ -53,6 +53,19 @@ const KEPT_MAX: usize = 200;
 /// `/agent status`: answered here, from this table, even while a turn holds the panel.
 pub(crate) const STATUS_LINE: &str = "/agent status";
 
+/// `/quit`: answered here and never handed to the panel. It starts the same quit as the tray, in its one order, so a
+/// program that has to put another build in this one's place need not end the process by its number
+/// (BUGS B-no-quit-from-the-agent-channel).
+pub(crate) const QUIT_LINE: &str = "/quit";
+
+/// What the caller of [`QUIT_LINE`] reads in its answer file, written before the quit starts.
+pub(crate) const QUIT_ANSWER: &str = "Casement is closing.";
+
+/// Whether `line` is the quit line and nothing else.
+pub(crate) fn asks_quit(line: &str) -> bool {
+    line.trim() == QUIT_LINE
+}
+
 /// `/agent cancel <n>`: answered here like [`STATUS_LINE`], so it works while line `n` holds the panel.
 pub(crate) const CANCEL_LINE: &str = "/agent cancel";
 
@@ -211,6 +224,15 @@ pub(crate) fn deliver(app: &AppHandle, line: &str, reply: Option<&str>) -> Resul
     if reply.is_some_and(|name| !valid_name(name)) {
         return Err("the reply name takes a-z, 0-9, - and _, 40 at most".into());
     }
+    if asks_quit(line) {
+        if let Some(name) = reply {
+            if let Err(e) = write_reply(name, QUIT_ANSWER) {
+                eprintln!("casement --lumi: the quit answer could not be written: {e}");
+            }
+        }
+        crate::shell::quit_now(app);
+        return Ok(());
+    }
     let pending = app.state::<Pending>();
     if let Some(name) = reply {
         // An answer of an earlier line with this name is not read as this one's.
@@ -270,6 +292,24 @@ pub(crate) fn deliver(app: &AppHandle, line: &str, reply: Option<&str>) -> Resul
         eprintln!("casement --lumi: line {id} kept for the panel; its event failed: {e}");
     }
     Ok(())
+}
+
+/// The reply names of every line still owed an answer; the table is left empty, so a late answer writes nothing.
+fn owed_replies(lines: &mut BTreeMap<u64, Line>) -> Vec<String> {
+    std::mem::take(lines).into_values().filter_map(|line| line.reply).collect()
+}
+
+/// Answers every line still owed an answer with `text`, before an act that ends this instance (the restart after an update):
+/// the panel's own answer would never be written, and the caller would wait with no end (BUGS
+/// `B-update-install-no-agent-reply`). A name that cannot be written is said on standard error and stops nothing.
+pub(crate) fn answer_all(app: &AppHandle, text: &str) {
+    let Some(pending) = app.try_state::<Pending>() else { return };
+    let names = owed_replies(&mut pending.lines.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+    for name in names {
+        if let Err(e) = write_reply(&name, text) {
+            eprintln!("casement --lumi: the answer to {name} could not be written: {e}");
+        }
+    }
 }
 
 /// What a line taken by a panel that is gone is answered: run it again by sending it again, never twice by itself.
@@ -440,5 +480,30 @@ mod tests {
         assert_eq!(asked(["--lumi-reply", "r1"]), None);
         assert_eq!(asked(["--lumi"]), None);
         assert_eq!(asked(["--open", "jobs"]), None);
+    }
+
+    #[test]
+    fn the_lines_owed_an_answer_give_their_reply_names_once_and_leave_the_table_empty() {
+        let line = |reply: Option<&str>| Line {
+            text: "/update install".into(),
+            reply: reply.map(str::to_owned),
+            at: Instant::now(),
+            taken: None,
+            lost: false,
+        };
+        let mut lines = BTreeMap::from([(1, line(Some("uins2"))), (2, line(None)), (3, line(Some("later")))]);
+        assert_eq!(owed_replies(&mut lines), vec!["uins2".to_owned(), "later".to_owned()]);
+        assert!(lines.is_empty());
+        assert!(owed_replies(&mut lines).is_empty(), "a second call has nothing to answer");
+    }
+
+    #[test]
+    fn only_the_quit_line_alone_asks_for_the_quit() {
+        assert!(asks_quit("/quit"));
+        assert!(asks_quit("  /quit\n"));
+        assert!(!asks_quit("/quit now"));
+        assert!(!asks_quit("/quitx"));
+        assert!(!asks_quit("say /quit"));
+        assert!(!asks_quit(""));
     }
 }
