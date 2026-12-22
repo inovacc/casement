@@ -1588,7 +1588,11 @@ mod attach_tests {
         }
         std::fs::write(folder.join("inner").join("deep.md"), "x").unwrap();
         assert_eq!(attached(&[]).unwrap(), Vec::<PathBuf>::new());
-        assert_eq!(attached(&[folder.clone()]).unwrap(), vec![folder.join("a.md"), folder.join("b.md")], "by name, not the inner folder");
+        assert_eq!(
+            attached(std::slice::from_ref(&folder)).unwrap(),
+            vec![folder.join("a.md"), folder.join("b.md")],
+            "by name, not the inner folder"
+        );
         assert_eq!(attached(&[folder.join("b.md")]).unwrap(), vec![folder.join("b.md")]);
         assert!(attached(&[PathBuf::from("a.md")]).unwrap_err().contains("whole path"));
         assert!(attached(&[folder.join("missing.md")]).unwrap_err().contains("Nothing was sent"));
@@ -1601,7 +1605,7 @@ mod attach_tests {
         for n in 0..ATTACH_MAX {
             std::fs::write(many.join(format!("{n:02}.md")), "x").unwrap();
         }
-        assert_eq!(attached(&[many.clone()]).unwrap().len(), ATTACH_MAX);
+        assert_eq!(attached(std::slice::from_ref(&many)).unwrap().len(), ATTACH_MAX);
         std::fs::write(many.join("zz.md"), "x").unwrap();
         assert!(attached(&[many]).unwrap_err().contains("at most"));
         std::fs::remove_dir_all(&folder).unwrap();
