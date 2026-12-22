@@ -1571,8 +1571,9 @@ fn source(broker: &Broker, root: &Path, key: &str) -> String {
 }
 
 /// The answer of `/mail source verify` while a mail operation runs.
-/// What `/mail status` answers at once: the comparison runs as a job (the lines after it are what is already known).
-const STATUS_STARTED: &str = "Comparing Gmail with the local archive: started; it lists every Gmail id and takes minutes. The result arrives here as a note, and /mail shows how far it is. Known now, from the archive and the last comparison:";
+/// What `/mail status` answers at once: the comparison runs as a job. Nothing is read for this answer: the archive count and the saved
+/// inventory took 34 to 100 s on the operator's 153481 messages (run 2026-12-22), which is the wait this answer exists to end.
+const STATUS_STARTED: &str = "Comparing Gmail with the local archive: started; it lists every Gmail id and takes minutes. The result arrives here as a note. Meanwhile /mail shows how far it is and /mail status cached says the last comparison.";
 
 const VERIFY_BUSY: &str = "An import is running; /mail source verify waits until it ends, so that it checks a store that is not changing.";
 /// Sources read from the store per page by `/mail source verify`.
@@ -1756,7 +1757,7 @@ pub(crate) async fn mail_run(args: String, app: AppHandle) -> String {
         // The comparison lists every Gmail id: minutes to over forty of them. It is a job that answers at once and tells its
         // result as a note, like the sync; awaited here it held the panel and every agent line behind it for as long
         // (BUGS `B-mail-status-holds-the-channel-for-over-forty-minutes`, reproduced 2026-12-22).
-        let answer = format!("{STATUS_STARTED}\n{}\n{}", archive(&broker), cached_gmail(&app, &broker));
+        let answer = STATUS_STARTED.to_owned();
         let broker = Arc::clone(&broker);
         let spawned = std::thread::Builder::new().name("mail-status".into()).spawn(move || {
             let _running = Running;
