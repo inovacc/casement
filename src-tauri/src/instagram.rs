@@ -184,27 +184,28 @@ fn write_state(v: &Value) {
 /// 2026-12-09 02:10Z with an empty tab selected (`/tab new`, then `/tab run @instagram …`): the Instagram page answered
 /// `visibilityState` "hidden" with a 1504 by 973 viewport, a post page (`/p/<code>/`) drew its bookmark control
 /// (`svg[aria-label]` "Remove", one match), and the saved feed answered 200 with 21 items.
-pub(crate) fn instagram_page(app: &AppHandle) -> Result<Webview, String> {
+///
+/// The tab is held for the job by the returned [`crate::tabs::Lease`] and is never the selected one: with the Instagram tab
+/// selected the collection ran in it and the person lost the page they were on (the case `ensure_app` did not cover; changed
+/// 2026-12-22). The caller keeps the lease for as long as it works in the page.
+pub(crate) fn instagram_page(app: &AppHandle) -> Result<(Webview, crate::tabs::Lease), String> {
     crate::progress::step(app, "instagram", "Opening Instagram in its tab");
-    crate::tabs::ensure_app(app, "instagram")?;
+    let start: tauri::Url = START_URL.parse().map_err(|e| format!("{e}"))?;
+    let (page, lease, _) = crate::tabs::take_page(app, "instagram", "instagram", Some(start.clone()))?;
     let end = Instant::now() + Duration::from_secs(30);
     loop {
-        if let Some(page) = crate::tabs::page_of(app, &["instagram"]) {
-            let state = crate::web::eval(&page, "location.origin + '|' + document.readyState");
-            if state
-                .as_ref()
-                .and_then(Value::as_str)
-                .is_some_and(|s| s == "https://www.instagram.com|complete" || s == "https://www.instagram.com|interactive")
-            {
-                return Ok(page);
-            }
-            if Instant::now() >= end {
-                let _ = page.navigate(START_URL.parse().map_err(|e| format!("{e}"))?);
-                std::thread::sleep(Duration::from_secs(8));
-                return Ok(page);
-            }
-        } else if Instant::now() >= end {
-            return Err("the Instagram tab could not be opened".to_owned());
+        let state = crate::web::eval(&page, "location.origin + '|' + document.readyState");
+        if state
+            .as_ref()
+            .and_then(Value::as_str)
+            .is_some_and(|s| s == "https://www.instagram.com|complete" || s == "https://www.instagram.com|interactive")
+        {
+            return Ok((page, lease));
+        }
+        if Instant::now() >= end {
+            let _ = page.navigate(start);
+            std::thread::sleep(Duration::from_secs(8));
+            return Ok((page, lease));
         }
         std::thread::sleep(Duration::from_millis(500));
     }
@@ -222,7 +223,7 @@ pub(crate) fn saved_run(app: &AppHandle, again: bool) -> String {
     let mut state = read_state();
     let mut cursor: Option<String> = if again || state["finished"] == true { None } else { state["cursor"].as_str().map(str::to_owned) };
     let resumed = cursor.is_some();
-    let page = match instagram_page(app) {
+    let (page, _held) = match instagram_page(app) {
         Ok(p) => p,
         Err(e) => return format!("Instagram could not be read: {e}."),
     };
@@ -492,7 +493,7 @@ fn release_inner(app: &AppHandle, confirm: bool, limit: usize) -> String {
             todo.len().min(RUN_CAP) * 14 / 60,
         );
     }
-    let page = match instagram_page(app) {
+    let (page, _held) = match instagram_page(app) {
         Ok(p) => p,
         Err(e) => return format!("Instagram could not be opened: {e}."),
     };
