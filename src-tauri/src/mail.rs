@@ -1277,16 +1277,12 @@ fn local_message_ids(broker: &Broker) -> Result<std::collections::HashSet<String
 /// Compares the same parsed archive keys that sync writes, without changing either mailbox.
 fn gmail_status(app: &AppHandle, broker: &Broker, query: &str) -> String {
     let account = crate::google_command::gmail_account(app);
-    let local = broker.shell_read(MAIL, |conn| {
-        let mut stmt = conn.prepare("SELECT message_id FROM message").map_err(|e| e.to_string())?;
-        let rows = stmt.query_map([], |row| row.get::<_, String>(0)).map_err(|e| e.to_string())?;
-        rows.collect::<Result<std::collections::HashSet<_>, _>>().map_err(|e| e.to_string())
-    });
-    let local = match local {
+    let local = match local_message_ids(broker) {
         Ok(local) => local,
         Err(why) => return format!("Local archive could not be read: {why}"),
     };
     let (mut online, mut present, mut missing, mut unreadable, mut excluded) = (0u64, 0u64, 0u64, 0u64, 0u64);
+    let mut matched = 0u64;
     let linked = match linked_gmail(broker, account.as_deref()) {
         Ok(ids) => ids,
         Err(why) => return format!("Local Gmail links could not be read: {why}"),
@@ -1299,7 +1295,9 @@ fn gmail_status(app: &AppHandle, broker: &Broker, query: &str) -> String {
         SYNC_CEILING,
         None,
         &linked,
-        None,
+        // Metadata first, as sync reads: a message whose Message-ID the archive holds is counted without downloading it.
+        // Without this the comparison downloaded every unlinked message whole (B-mail-status-holds-the-channel-for-over-forty-minutes).
+        Some(&local),
         &mut |listed, _| {
             say(format!("Listing Gmail: {listed} provider IDs so far."));
         },
@@ -1314,7 +1312,10 @@ fn gmail_status(app: &AppHandle, broker: &Broker, query: &str) -> String {
         &mut |item| {
             online += 1;
             match item {
-                ArchiveItem::Existing { .. } => present += 1,
+                ArchiveItem::Existing { .. } => {
+                    present += 1;
+                    matched += 1;
+                }
                 ArchiveItem::Whole(whole) => {
                     let labels = mailbox::gmail_labels(&whole.labels);
                     if gmail_excluded(&labels, true) {
@@ -1351,7 +1352,9 @@ fn gmail_status(app: &AppHandle, broker: &Broker, query: &str) -> String {
             } else {
                 format!("Partial: {listed} IDs listed, with at least one result beyond the limit or unavailable during the read.")
             };
-            (Some(total), links as u64, remaining == 0, coverage)
+            // `links` holds the ids already linked and the ones the metadata matched; the walk above counted the second kind
+            // as they arrived, so only the first kind is added below (Codex review, 2026-12-22).
+            (Some(total), (links as u64).saturating_sub(matched), remaining == 0, coverage)
         }
         Err(why) => (None, 0, false, format!("Partial: Gmail inventory or read stopped ({why}).")),
     };
