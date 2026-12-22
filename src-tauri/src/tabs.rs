@@ -1483,10 +1483,23 @@ pub(crate) async fn tab_reload(target: String, app: AppHandle) -> Result<String,
 #[cfg(windows)]
 #[allow(unsafe_code)]
 fn reload(view: &Webview) -> Result<(), String> {
+    use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
+    use windows::core::HSTRING;
+
     let (done, wait) = std::sync::mpsc::channel::<Result<(), String>>();
     view.with_webview(move |platform| {
         // SAFETY: runs on the interface thread that owns the controller, which `with_webview` hands out live.
-        let asked = unsafe { platform.controller().CoreWebView2().and_then(|core| core.Reload()) };
+        let asked = unsafe { platform.controller().CoreWebView2() }.and_then(|core| {
+            // Seen 2026-12-22 on the local build: with the page's script in a 60 s loop, `Reload` alone waited behind it and
+            // the page loaded again only when the loop ended. The script that is running is ended first; the engine takes
+            // that as an interrupt, which a busy script cannot hold back. Its answer is not waited for.
+            let ended = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_result, _json| Ok(())));
+            // SAFETY: `core` is live on its own thread; the strings outlive the call and the engine keeps its own reference
+            // to the handler.
+            let _ = unsafe { core.CallDevToolsProtocolMethod(&HSTRING::from("Runtime.terminateExecution"), &HSTRING::from("{}"), &ended) };
+            // SAFETY: as above.
+            unsafe { core.Reload() }
+        });
         let _ = done.send(asked.map_err(|e| e.message()));
     })
     .map_err(|e| e.to_string())?;
