@@ -205,7 +205,7 @@ pub(crate) async fn jira_record(args: String, app: AppHandle) -> Result<String, 
     if keys.is_empty() || !folder.is_dir() {
         return Err(USAGE.to_owned());
     }
-    let page = crate::tabs::active_page(&app).ok_or_else(|| crate::tabs::NO_PAGE.to_owned())?;
+    let page = crate::tabs::active_page_or_why(&app)?;
     let site =
         page.url().ok().filter(|u| u.host_str().is_some_and(|h| h.ends_with(".atlassian.net"))).map(|u| u.origin().ascii_serialization());
     let Some(site) = site else {

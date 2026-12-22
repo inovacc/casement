@@ -218,7 +218,7 @@ pub(crate) async fn jira_run(args: String, app: AppHandle) -> Result<String, Str
     if !folder.is_dir() {
         return Err(format!("{} is not a folder. {USAGE}", folder.display()));
     }
-    let page = crate::tabs::active_page(&app).ok_or_else(|| crate::tabs::NO_PAGE.to_owned())?;
+    let page = crate::tabs::active_page_or_why(&app)?;
     let on_jira = page.url().ok().and_then(|u| u.host_str().map(|h| h.ends_with(".atlassian.net"))).unwrap_or(false);
     if !on_jira {
         return Err(
