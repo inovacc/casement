@@ -1571,6 +1571,9 @@ fn source(broker: &Broker, root: &Path, key: &str) -> String {
 }
 
 /// The answer of `/mail source verify` while a mail operation runs.
+/// What `/mail status` answers at once: the comparison runs as a job (the lines after it are what is already known).
+const STATUS_STARTED: &str = "Comparing Gmail with the local archive: started; it lists every Gmail id and takes minutes. The result arrives here as a note, and /mail shows how far it is. Known now, from the archive and the last comparison:";
+
 const VERIFY_BUSY: &str = "An import is running; /mail source verify waits until it ends, so that it checks a store that is not changing.";
 /// Sources read from the store per page by `/mail source verify`.
 const VERIFY_PAGE: u32 = 500;
@@ -1750,16 +1753,27 @@ pub(crate) async fn mail_run(args: String, app: AppHandle) -> String {
         if RUNNING.swap(true, Ordering::SeqCst) {
             return format!("A mail operation is running; /mail shows progress.\n{}\n{}", archive(&broker), cached_gmail(&app, &broker));
         }
+        // The comparison lists every Gmail id: minutes to over forty of them. It is a job that answers at once and tells its
+        // result as a note, like the sync; awaited here it held the panel and every agent line behind it for as long
+        // (BUGS `B-mail-status-holds-the-channel-for-over-forty-minutes`, reproduced 2026-12-22).
+        let answer = format!("{STATUS_STARTED}\n{}\n{}", archive(&broker), cached_gmail(&app, &broker));
         let broker = Arc::clone(&broker);
-        let result = tauri::async_runtime::spawn_blocking(move || {
+        let spawned = std::thread::Builder::new().name("mail-status".into()).spawn(move || {
             let _running = Running;
+            let started = crate::history::stamp(Utc::now());
             say("Comparing Gmail with the local archive.".to_owned());
             let report = gmail_status(&app, &broker, &query);
             say(report.clone());
-            report
-        })
-        .await;
-        return result.unwrap_or_else(|why| format!("Gmail status task stopped: {why}"));
+            crate::app_state::note_ran(&app, "gmail", "status", &started, report.lines().next().unwrap_or_default());
+            let _ = app.emit_to("lumi", "mail-import", json!({ "text": report, "done": true }));
+        });
+        return match spawned {
+            Ok(_) => answer,
+            Err(why) => {
+                RUNNING.store(false, Ordering::SeqCst);
+                format!("The comparison with Gmail could not start: {why}")
+            }
+        };
     }
     if matches!(verb.to_ascii_lowercase().as_str(), "source" | "sources" | "fuente" | "fuentes") && rest.eq_ignore_ascii_case("verify") {
         // Not while a mail operation runs, so the store is not changing; the same flag refuses an import started meanwhile.
