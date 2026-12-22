@@ -1045,7 +1045,7 @@ fn run(app: &AppHandle, args: &str) -> Result<String, String> {
                 return Err("Use /sources shape <selector> :: <path>, for example /sources shape script#__NEXT_DATA__ :: props.pageProps."
                     .to_owned());
             }
-            let page = crate::tabs::active_page(app).ok_or("The active tab shows no page.")?;
+            let page = crate::tabs::active_page_or_why(app)?;
             crate::site_map::run::eval(&page, &shape_script(selector, path)).map(|v| v.to_string())
         }
         "record" => record_kept(app, rest),
@@ -1059,7 +1059,7 @@ fn run(app: &AppHandle, args: &str) -> Result<String, String> {
                     .find(|s| s.id == id.trim())
                     .ok_or_else(|| format!("No job source is called “{}”. /sources lists them.", id.trim()))?;
                 let posting = s.posting.clone().ok_or_else(|| format!("{} has no posting rule.", s.id))?;
-                let page = crate::tabs::active_page(app).ok_or("The active tab shows no page.")?;
+                let page = crate::tabs::active_page_or_why(app)?;
                 let rows: Vec<Value> =
                     crate::site_map::run::eval(&page, &postings_script(&posting, s.data.as_ref(), s.employer.as_deref()))?
                         .as_array()
@@ -1080,7 +1080,7 @@ fn run(app: &AppHandle, args: &str) -> Result<String, String> {
             if rule.is_empty() || regex_syntax_ok(rule).is_err() {
                 return Err("Use /sources try <rule>, a regular expression over host and path, for example /sources try ^www\\.catho\\.com\\.br/vagas/[a-z0-9-]+/\\d+/".to_owned());
             }
-            let page = crate::tabs::active_page(app).ok_or("The active tab shows no page.")?;
+            let page = crate::tabs::active_page_or_why(app)?;
             let rows: Vec<Value> =
                 crate::site_map::run::eval(&page, &postings_script(rule, None, None))?.as_array().cloned().unwrap_or_default();
             let mut lines =

@@ -1502,6 +1502,17 @@ pub(crate) async fn page_for(app: &AppHandle, target: Option<&str>) -> Result<We
 
 pub(crate) const NO_PAGE: &str = "The active tab shows no page.";
 
+/// The active tab's page, or why there is none: a locked account is said as locked, never as "no page" (BUGS
+/// `B-lock-other-callers-say-no-page`).
+pub(crate) fn active_page_or_why(app: &AppHandle) -> Result<Webview, String> {
+    active_page(app).ok_or_else(|| no_active_page(app))
+}
+
+/// Why the active tab gives no page: the locked sentence when its account is locked, else [`NO_PAGE`].
+pub(crate) fn no_active_page(app: &AppHandle) -> String {
+    active_locked_message(app).unwrap_or_else(|| NO_PAGE.to_owned())
+}
+
 /// What a line is answered when the page took it and said nothing in the wait: its script is busy or hung (BUGS
 /// B-hung-page-cannot-be-seen-or-reloaded: this case used to be reported as a line that is not valid JavaScript).
 pub(crate) const NOT_ANSWERING: &str =

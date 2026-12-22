@@ -191,7 +191,7 @@ pub(crate) fn for_tab(app: &AppHandle, tab: u32, address: &str) -> Option<Value>
 pub(crate) fn seen_run(app: AppHandle) -> String {
     let Some(tab) = crate::tabs::active_id(&app) else { return "No tab is active.".to_owned() };
     let Some(address) = crate::tabs::page_in(&app, tab).and_then(|p| p.url().ok()) else {
-        return "The active tab shows no page.".to_owned();
+        return crate::tabs::no_active_page(&app);
     };
     let Some(seen) = app.try_state::<Seen>() else { return "The page context is not ready yet.".to_owned() };
     let Some(kept) = seen.of(tab, address.as_str()) else {
