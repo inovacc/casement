@@ -389,11 +389,29 @@ fn packed(headers: &Value) -> bool {
 /// The text of a body sent as gzip; `None` for another compression, or one that opens past [`ANSWER_MAX`].
 fn unpacked(bytes: &str) -> Option<String> {
     use base64::Engine as _;
-    use std::io::Read as _;
     let bytes = base64::engine::general_purpose::STANDARD.decode(bytes).ok()?;
+    let text = gunzip(&bytes)?;
+    // A page may send gzip twice, the inner one written as a JSON map of its bytes (YouTube's `log_event`, 2026-12-22).
+    Some(byte_map(&text).and_then(|inner| gunzip(&inner)).unwrap_or(text))
+}
+
+/// The text gzip bytes hold; `None` when they are not gzip, not text, or open past [`ANSWER_MAX`].
+fn gunzip(bytes: &[u8]) -> Option<String> {
+    use std::io::Read as _;
     let mut out = String::new();
-    let read = flate2::read::GzDecoder::new(bytes.as_slice()).take(ANSWER_MAX as u64 + 1).read_to_string(&mut out).ok()?;
+    let read = flate2::read::GzDecoder::new(bytes).take(ANSWER_MAX as u64 + 1).read_to_string(&mut out).ok()?;
     (read <= ANSWER_MAX).then_some(out)
+}
+
+/// The bytes of a JSON object written as `{"0":31,"1":139,…}` (a byte array a page turned into JSON), when every index from 0 is
+/// there, each value is a byte and the first two are gzip's; `None` for any other text.
+fn byte_map(text: &str) -> Option<Vec<u8>> {
+    if !text.starts_with(r#"{"0":31,"1":139,"#) {
+        return None;
+    }
+    let map = serde_json::from_str::<Value>(text).ok()?;
+    let map = map.as_object()?;
+    (0..map.len()).map(|i| map.get(&i.to_string())?.as_u64().and_then(|b| u8::try_from(b).ok())).collect()
 }
 
 /// The text with its secrets replaced.
@@ -1019,6 +1037,29 @@ mod tests {
         let mut call = Call::new("Fetch", "https://s.example/x");
         call.sent = Some("\u{1f}bytes".into());
         assert!(Row::of(Told { tab: 1, at: "t".into(), call }, "x".into()).sent.is_none());
+    }
+
+    #[test]
+    fn gzip_written_as_a_map_of_bytes_inside_gzip_is_opened_too() {
+        use base64::Engine as _;
+        use std::io::Write as _;
+        let zip = |bytes: &[u8]| {
+            let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+            gz.write_all(bytes).unwrap();
+            gz.finish().unwrap()
+        };
+        let inner = zip(br#"{"events":["page-shown"]}"#);
+        let map = format!("{{{}}}", inner.iter().enumerate().map(|(i, b)| format!(r#""{i}":{b}"#)).collect::<Vec<_>>().join(","));
+        assert_eq!(byte_map(&map).as_deref(), Some(inner.as_slice()));
+        let outer = base64::engine::general_purpose::STANDARD.encode(zip(map.as_bytes()));
+        assert_eq!(unpacked(&outer).as_deref(), Some(r#"{"events":["page-shown"]}"#));
+        // A map with an index missing, a value past a byte, or other first bytes stays the text it is.
+        assert!(byte_map(r#"{"0":31,"1":139,"3":8}"#).is_none());
+        assert!(byte_map(r#"{"0":31,"1":139,"2":256}"#).is_none());
+        assert!(byte_map(r#"{"0":1,"1":2}"#).is_none());
+        assert!(byte_map("").is_none());
+        let plain = base64::engine::general_purpose::STANDARD.encode(zip(br#"{"0":31,"1":139,"2":8}"#));
+        assert_eq!(unpacked(&plain).as_deref(), Some(r#"{"0":31,"1":139,"2":8}"#));
     }
 
     #[test]
