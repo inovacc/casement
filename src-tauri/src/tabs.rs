@@ -1376,7 +1376,54 @@ pub(crate) fn open_new_browser_url(app: &AppHandle, url: Url) -> Result<(), Stri
 pub(crate) async fn tab_url(app: AppHandle) -> Result<String, String> {
     let view = with(&app, |i| i.active().and_then(Tab::page))?
         .ok_or_else(|| active_locked_message(&app).unwrap_or_else(|| "The active tab shows no page.".to_owned()))?;
-    view.url().map(|u| u.to_string()).map_err(|e| e.to_string())
+    view.url().map(|u| told_address(&u)).map_err(|e| e.to_string())
+}
+
+/// The longest query value an address is told with.
+const TOLD_VALUE: usize = 32;
+/// Query names whose value is never told, whatever its length (compared in lower case, as a part of the name).
+const SECRET_NAMES: [&str; 12] =
+    ["token", "key", "secret", "code", "sig", "auth", "session", "password", "passwd", "jwt", "nonce", "state"];
+
+/// An address as `/tab url` tells it (BUGS B-tab-url-prints-a-sign-in-token: a sign-in address was told with its `token=`
+/// value whole, into the reply file and Lumi's panel). The scheme, host and path stay; no user or password; each query name
+/// stays, and its value stays only when it is short and its name does not look like a secret's, otherwise it is told as its
+/// length; a fragment that carries values (`=`) is told as its length too.
+pub(crate) fn told_address(url: &Url) -> String {
+    let mut told = url.clone();
+    let _ = told.set_username("");
+    let _ = told.set_password(None);
+    told.set_query(None);
+    told.set_fragment(None);
+    let mut out = told.to_string();
+    let pairs: Vec<String> = url
+        .query_pairs()
+        .map(|(name, value)| {
+            let lower = name.to_lowercase();
+            let secret = SECRET_NAMES.iter().any(|word| lower.contains(word));
+            let count = value.chars().count();
+            if value.is_empty() {
+                name.into_owned()
+            } else if secret || count > TOLD_VALUE {
+                format!("{name}=<{count} characters>")
+            } else {
+                format!("{name}={value}")
+            }
+        })
+        .collect();
+    if !pairs.is_empty() {
+        out.push('?');
+        out.push_str(&pairs.join("&"));
+    }
+    match url.fragment() {
+        Some(fragment) if fragment.contains('=') => out.push_str(&format!("#<{} characters>", fragment.chars().count())),
+        Some(fragment) if !fragment.is_empty() => {
+            out.push('#');
+            out.push_str(fragment);
+        }
+        _ => {}
+    }
+    out
 }
 
 /// How long `/tab run` waits for a line whose value is a promise.
@@ -1457,7 +1504,7 @@ pub(crate) const NO_PAGE: &str = "The active tab shows no page.";
 /// What a line is answered when the page took it and said nothing in the wait: its script is busy or hung (BUGS
 /// B-hung-page-cannot-be-seen-or-reloaded: this case used to be reported as a line that is not valid JavaScript).
 pub(crate) const NOT_ANSWERING: &str =
-    "The page did not answer in 5 s: its script is busy or hung. /tab reload [@<app>] loads the page again.";
+    "The page gave no answer in 5 s: its script is busy or hung, and the line may still have run (read the page before sending it again). /tab reload [@<app>] loads the page again.";
 
 pub(crate) const RELOAD_USAGE: &str = "Use /tab reload or /tab reload @<app>.";
 
@@ -1761,6 +1808,22 @@ pub(crate) async fn browser_start(app: AppHandle) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_address_is_told_without_the_values_a_secret_could_be_in() {
+        let told = |text: &str| told_address(&Url::parse(text).expect("an address"));
+        assert_eq!(told("https://vagas.example/job?id=123&lang=pt"), "https://vagas.example/job?id=123&lang=pt");
+        assert_eq!(told("https://id.example/login?token=abc&continue=x"), "https://id.example/login?token=<3 characters>&continue=x");
+        assert_eq!(told("https://id.example/cb?access_token=a1b2c3"), "https://id.example/cb?access_token=<6 characters>");
+        // 32 characters are told, 33 are not.
+        let (edge, past) = ("a".repeat(32), "a".repeat(33));
+        assert_eq!(told(&format!("https://a.example/?q={edge}")), format!("https://a.example/?q={edge}"));
+        assert_eq!(told(&format!("https://a.example/?q={past}")), "https://a.example/?q=<33 characters>");
+        assert_eq!(told("https://user:pw@a.example/p?flag"), "https://a.example/p?flag");
+        assert_eq!(told("https://a.example/p#section-2"), "https://a.example/p#section-2");
+        assert_eq!(told("https://a.example/p#access_token=abc&x=1"), "https://a.example/p#<20 characters>");
+        assert_eq!(told("https://a.example/p"), "https://a.example/p");
+    }
 
     #[test]
     fn reload_names_the_active_tab_or_one_application() {

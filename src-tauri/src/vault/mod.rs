@@ -372,7 +372,9 @@ pub(crate) fn answer(
 
 fn list<'a>(rows: impl Iterator<Item = (usize, &'a vault::Listed)>, count: usize, what: &str) -> String {
     if count == 0 {
-        return format!("No entry {what}.");
+        return format!(
+            "No entry {what}. To add one: /vault add <site> (a form opens in the panel; the values are typed there, never in the chat)."
+        );
     }
     let noun = if count == 1 { "entry" } else { "entries" };
     let mut out = vec![format!("{count} {noun} {what} (name · group · type · changed; never a value):")];
