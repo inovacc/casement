@@ -72,6 +72,7 @@ mod page_clean;
 mod page_context;
 mod page_dom;
 mod page_download;
+mod page_file;
 mod page_host;
 mod page_images;
 mod page_look;
@@ -576,6 +577,7 @@ pub fn run() {
             tabs::tab_run,
             tabs::tab_allow,
             page_dom::tab_dom,
+            page_file::tab_file,
             page_images::tab_images,
             page_images::images_run,
             knowledge::kb_knowledge,
