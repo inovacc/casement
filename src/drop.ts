@@ -7,6 +7,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import type { NoteEvent } from "lumi";
+import { inWords } from "./errors";
 
 const RECORDING = ["mp4", "mkv", "webm", "mov", "m4a", "mp3", "wav"];
 const DOCUMENT = ["txt", "md", "docx", "vtt", "srt"];
@@ -45,7 +46,7 @@ export function dropNotes(listener: (event: NoteEvent) => void): () => void {
         try {
           say(await invoke<string>(run.command, { args: run.args }));
         } catch (error) {
-          say(`${name}: ${String(error).replace(/^Error:\s*/, "")}`);
+          say(`${name}: ${inWords(error)}`);
         }
       }
     })

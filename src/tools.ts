@@ -3,6 +3,7 @@
 // runs no turn and nothing of it is sent to the AI: it is the same path a turn's tool call takes, asked by the person, and it is recorded
 // as a step of the audit history with counts and no content.
 import { invoke } from "@tauri-apps/api/core";
+import { inWords } from "./errors";
 
 type Tool = { name: string; domain: string; class: string; request: string; description: string };
 type Listing = { registry: number; tools: Tool[] };
@@ -91,6 +92,6 @@ export async function toolsCommand(args: string): Promise<string> {
     if (match === null) return USAGE;
     return await call(match[1], (match[2] ?? "").trim());
   } catch (error) {
-    return typeof error === "string" ? error : `The tool could not be called: ${String(error)}`;
+    return typeof error === "string" ? inWords(error) : `The tool could not be called: ${inWords(error)}`;
   }
 }

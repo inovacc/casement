@@ -7,15 +7,19 @@
 import "./styles.css";
 import "./dial.css";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { emitTo, listen } from "@tauri-apps/api/event";
 import { setDialShown, startDial } from "./dial";
 import { setHomeShown, startHome } from "./home";
 import { showLock } from "./lock-screen";
 import { startTabs, type TabInfo, type TabsView } from "./tabs";
 import { NEXT, startTheme, type Choice } from "./theme";
+import { inWords, onTechnical } from "./errors";
 
 const address = document.getElementById("address") as HTMLInputElement;
 const error = document.getElementById("error") as HTMLParagraphElement;
+
+// `/debug` belongs to the panel, another webview: the technical text of an error told here is kept there.
+onTechnical((text) => void emitTo("lumi", "technical-text", text).catch(() => undefined));
 
 function show(message: string | null): void {
   error.hidden = message === null;
@@ -27,7 +31,7 @@ async function act(command: string, args?: Record<string, unknown>): Promise<voi
     await invoke(command, args);
     show(null);
   } catch (e) {
-    show(String(e));
+    show(inWords(e));
   }
 }
 
@@ -68,7 +72,7 @@ void listen<string>("browser-url", (ev) => {
     address.value = ev.payload === "about:blank" ? "" : ev.payload;
   }
 });
-void startHome(show).catch((e) => show(String(e)));
+void startHome(show).catch((e) => show(inWords(e)));
 void startTabs(showTab, show);
 // The ready handshake (`spec/04-startup.md` R-4.2): the start page's first read has been made, so the bar's screen is
 // mounted; the Rust side now shows this window and closes the splash (`src-tauri/src/splash.rs`). A failure is not

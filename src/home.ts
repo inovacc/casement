@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
 import { appIcon, builtInMarks, followIcons } from "./icons";
+import { inWords } from "./errors";
 
 /** A tile's mark: the application's icon (`icons.ts`), or its initial while it has none. */
 function drawMark(mark: HTMLElement, app: AppInfo): void {
@@ -101,7 +102,7 @@ function wordsButton(box: HTMLElement, onError: (message: string) => void): HTML
       })
       .catch((e) => {
         button.disabled = false;
-        onError(String(e));
+        onError(inWords(e));
       });
   });
   return button;
@@ -196,7 +197,7 @@ export async function startHome(onError: (message: string) => void): Promise<voi
     marks.set(app.id, { mark, app });
     tile.append(mark, el("span", "apps__name", app.name));
     tile.addEventListener("click", () => {
-      invoke("app_open", { id: app.id }).catch((e) => onError(String(e)));
+      invoke("app_open", { id: app.id }).catch((e) => onError(inWords(e)));
     });
     const item = el("li");
     item.dataset.category = app.category;

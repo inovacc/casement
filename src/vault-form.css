@@ -1,0 +1,10 @@
+/* The vault's secret form (`vault-form.html`), in the design system's tokens (`vault-form.ts` imports them). */
+body { margin: 20px; background: var(--lumi-surface-panel); color: var(--lumi-text); font: 14px var(--lumi-font-ui); }
+label { display: block; margin: 12px 0 4px; font-weight: 600; }
+input { width: 100%; box-sizing: border-box; padding: 8px; border: 1px solid var(--lumi-border); border-radius: var(--lumi-radius-sm); background: var(--lumi-surface-card); color: inherit; font: inherit; }
+.row { display: flex; gap: 8px; justify-content: flex-end; margin-top: 18px; }
+button { padding: 8px 16px; border: 1px solid var(--lumi-border); border-radius: var(--lumi-radius-sm); background: var(--lumi-surface-card); color: inherit; font: inherit; cursor: pointer; }
+button[type="submit"] { border-color: var(--lumi-accent); background: var(--lumi-accent); color: var(--lumi-on-accent); }
+input:focus-visible, button:focus-visible { outline: 2px solid var(--lumi-accent); outline-offset: 1px; }
+p.note { font-size: 12px; color: var(--lumi-muted); }
+p#status { min-height: 1.2em; }

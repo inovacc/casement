@@ -5,6 +5,7 @@
 // Plain TypeScript, like the bar. Every title and address is set as text, never as markup.
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { inWords } from "./errors";
 
 type Tile = { id: string; title: string; url: string; site: string };
 type Engine = "google" | "bing" | "duckduckgo" | "brave";
@@ -44,7 +45,7 @@ async function call<T>(command: string, args?: Record<string, unknown>): Promise
     show(null);
     return out;
   } catch (e) {
-    show(String(e));
+    show(inWords(e));
     return null;
   }
 }

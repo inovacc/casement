@@ -2,6 +2,7 @@
 // checked by the guard when the application starts. This file asks for them and writes one line per pack. It runs no turn, evaluates
 // no script and records no step (docs/designs/packs-and-page-scripts.md, R-23).
 import { invoke } from "@tauri-apps/api/core";
+import { inWords } from "./errors";
 
 type Script = { name: string; hash: string };
 type Loaded = { id: string; version: string; state: "loaded"; scripts: Script[] };
@@ -25,6 +26,6 @@ export async function packsCommand(): Promise<string> {
     if (packs.length === 0) return "No pack is compiled into this build.";
     return packs.map(packLine).join("\n");
   } catch (error) {
-    return typeof error === "string" ? error : `The packs could not be read: ${String(error)}`;
+    return typeof error === "string" ? inWords(error) : `The packs could not be read: ${inWords(error)}`;
   }
 }

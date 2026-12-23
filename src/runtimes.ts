@@ -5,6 +5,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { NoteEvent } from "lumi";
+import { inWords } from "./errors";
 
 type Runtime = {
   domain: string;
@@ -88,7 +89,7 @@ export async function runtimesCommand(args: string): Promise<string> {
     }
     return USAGE;
   } catch (error) {
-    return typeof error === "string" ? error : `The runtimes could not be read: ${String(error)}`;
+    return typeof error === "string" ? inWords(error) : `The runtimes could not be read: ${inWords(error)}`;
   }
 }
 

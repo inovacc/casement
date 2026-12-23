@@ -5,6 +5,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { NoteEvent, PanelHost } from "lumi";
+import { inWords, technicalText } from "./errors";
 
 type Line = { id: number };
 
@@ -23,7 +24,8 @@ export async function answerLine(host: PanelHost, text: string): Promise<string>
     const word = args.toLocaleLowerCase();
     if (word !== "on" && word !== "off" && word !== "status" && word !== "") return "Use /debug on, /debug off or /debug status.";
     const on = await host.debugMode(word === "on" ? true : word === "off" ? false : undefined);
-    return `Session debug ${on ? "on" : "off"}.`;
+    const technical = technicalText();
+    return `Session debug ${on ? "on" : "off"}.${technical === null ? "" : `\nTechnical text of the last error: ${technical}`}`;
   }
   // `/help`: the commands this channel takes, as the panel lists them (BUGS B-help-not-on-the-agent-channel).
   // `/help <command>`: that command's usage, as the panel knows it. A session cannot open the panel's `/` list, and the list of
@@ -106,7 +108,7 @@ export function agentLines(host: PanelHost, note: (event: NoteEvent) => void): (
     cancels.set(id, cancel);
     try {
       const out = await limited(
-        answerLine(host, text).catch((error: unknown) => String(error).replace(/^Error:\s*/, "")),
+        answerLine(host, text).catch((error: unknown) => inWords(error)),
         LINE_LIMIT_MS,
         cancelled,
       );

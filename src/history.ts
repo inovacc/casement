@@ -1,6 +1,7 @@
 // The host command of the audit history: `/history [YYYY-MM-DD]`. The Rust side (`src-tauri/src/history.rs`) keeps every step Lumi makes
 // in a file of its own; this file asks for one local day and writes it as plain text lines. Reading the history runs no turn and records no step.
 import { invoke } from "@tauri-apps/api/core";
+import { inWords } from "./errors";
 
 type Step = {
   at: string;
@@ -104,6 +105,6 @@ export async function historyCommand(args: string): Promise<string> {
     if (others.length) lines.push("", `Other days kept: ${others.join(", ")}`);
     return lines.join("\n");
   } catch (error) {
-    return `The history could not be read: ${String(error)}`;
+    return `The history could not be read: ${inWords(error)}`;
   }
 }

@@ -2,6 +2,7 @@
 // stores the measurements; this file asks and writes the figures as plain text lines.
 import { invoke } from "@tauri-apps/api/core";
 import { identityLines, runNumbersLine } from "./shell";
+import { inWords } from "./errors";
 
 type Stat = { n: number; p50: number; p95: number; min: number; max: number };
 type Summary = { total: number; phases: Record<string, Stat>; outcomes: Record<string, Record<string, number>> };
@@ -21,6 +22,6 @@ export async function measureCommand(): Promise<string> {
     lines.push(...(await identityLines()));
     return lines.join("\n");
   } catch (error) {
-    return `The measurement could not be read: ${String(error)}`;
+    return `The measurement could not be read: ${inWords(error)}`;
   }
 }

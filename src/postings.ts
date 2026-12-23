@@ -2,6 +2,7 @@
 // records the read in the audit history, asks the `jobs` domain's runtime, which asks the shell's broker, and hands back one page.
 // It runs no turn.
 import { invoke } from "@tauri-apps/api/core";
+import { inWords } from "./errors";
 
 type Cursor = { saved_at: number; row: number };
 type Posting = { title: string | null; company: string | null; place: string | null; saved_at: number; link: string | null };
@@ -52,6 +53,6 @@ export async function postingsCommand(args: string): Promise<string> {
     lines.push(held === null ? "That is the end of the list." : "/postings more shows the next page.");
     return [...lines, ...note].join("\n");
   } catch (error) {
-    return typeof error === "string" ? error : `The saved postings could not be read: ${String(error)}`;
+    return typeof error === "string" ? inWords(error) : `The saved postings could not be read: ${inWords(error)}`;
   }
 }

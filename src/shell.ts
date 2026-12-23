@@ -3,6 +3,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { NoteEvent } from "lumi";
+import { inWords } from "./errors";
 
 const TRAY_NOTICE_EVENT = "shell-tray-notice";
 const TRAY_NOTE = "shell-tray";
@@ -15,7 +16,7 @@ export async function startupCommand(args: string): Promise<string> {
   try {
     return await invoke<string>("startup_run", { args });
   } catch (error) {
-    return `The start with Windows could not be read or changed: ${String(error)}`;
+    return `The start with Windows could not be read or changed: ${inWords(error)}`;
   }
 }
 
@@ -27,7 +28,7 @@ export async function identityLines(): Promise<string[]> {
     const i = await invoke<Identity>("identity_status");
     return [`identifier ${i.identifier}`, `kind ${i.kind}`, `data folder ${i.data ?? "not named by the system"}`, `local data folder ${i.local ?? "not named by the system"}`];
   } catch (error) {
-    return [`This build's identifier could not be read: ${String(error)}`];
+    return [`This build's identifier could not be read: ${inWords(error)}`];
   }
 }
 
@@ -39,7 +40,7 @@ export async function runNumbersLine(): Promise<string> {
     const memory = n.shell_private_bytes === null ? "memory not read" : `the shell holds ${(n.shell_private_bytes / BYTES_PER_MIB).toFixed(1)} MiB private (its web views are other processes)`;
     return `This run: ${windowPart}; ${memory}.`;
   } catch (error) {
-    return `This run's numbers could not be read: ${String(error)}`;
+    return `This run's numbers could not be read: ${inWords(error)}`;
   }
 }
 

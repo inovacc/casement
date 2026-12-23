@@ -10,6 +10,7 @@
 import { useEffect, useRef, useState, type ReactElement } from "react";
 import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
+import { inWords } from "./errors";
 
 const OPEN = "casement-vault-login";
 
@@ -81,7 +82,7 @@ export function VaultLogin() {
       window.setTimeout(() => setInfo(""), 6000);
     } catch (error) {
       for (const box of [pass, check]) if (box.current) box.current.value = "";
-      setInfo(String(error).replace(/^Error:\s*/, ""));
+      setInfo(inWords(error));
     } finally {
       setBusy(false);
     }
