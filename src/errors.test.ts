@@ -1,6 +1,6 @@
 // What a person reads when something fails. Each left side is a text a library writes, or a real reply of the application.
 import { afterEach, describe, expect, it } from "vitest";
-import { debugText, inWords, showTechnical, switchDebug, technicalShown, technicalText } from "./errors";
+import { answerInWords, debugText, inWords, showTechnical, switchDebug, technicalShown, technicalText } from "./errors";
 
 afterEach(() => showTechnical(false));
 
@@ -78,5 +78,23 @@ describe("/debug", () => {
   it("is what the other side remembers after the panel is loaded again", async () => {
     expect(await switchDebug(undefined, () => Promise.resolve(true))).toBe(true);
     expect(technicalShown()).toBe(true);
+  });
+});
+
+describe("a command that gives its refusal back as an answer", () => {
+  it("is told in words when its one line carries a code of Windows", () => {
+    const told = answerInWords("The file could not be read (The system cannot find the path specified. (os error 3)); nothing was sent.");
+    expect(told).not.toMatch(/os error|system cannot/);
+    expect(told).toContain("nothing was sent");
+    expect(answerInWords("The window did not open (0x80070005).")).not.toContain("0x");
+  });
+  it("leaves content as it is: several lines, data, and a line with no code", () => {
+    for (const content of [
+      "2 errors kept:\nno-existe.md (os error 2)\nother",
+      '{"value":"C:\\\\x (os error 2)"}',
+      "Session debug on.",
+      "",
+      "  Kept 4 turns.  ",
+    ]) expect(answerInWords(content)).toBe(content);
   });
 });

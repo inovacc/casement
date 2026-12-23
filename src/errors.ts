@@ -181,3 +181,13 @@ export async function switchDebug(enabled: boolean | undefined, hand: (enabled?:
   }
   return enabled;
 }
+
+/**
+ * A command's answer as the person is told it. Many commands give a refusal back as their answer instead of failing, so `inWords` never saw it:
+ * one line that carries a code of Windows is told in words. A longer answer, or data, is content and stays as it is.
+ */
+export function answerInWords(answer: string): string {
+  const line = answer.trim();
+  const refusal = !line.includes("\n") && !/^[{[]/.test(line) && /\((?:os error \d+|0x[0-9A-F]{8})\)/i.test(line);
+  return refusal ? inWords(line) : answer;
+}

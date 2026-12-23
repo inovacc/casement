@@ -24,6 +24,8 @@ body[data-kind="browser"] .bar__error { top: calc(var(--casement-tabs) + var(--c
 /* Every new message scrolls the list to a mark that stands before the card, so an open card would go under the edge
    (B-open-card-goes-out-of-sight): it is kept at the bottom of what is seen, and leaves a quarter of it free, so that a second open card can be reached. */
 .vault-login { display: flex; flex-direction: column; gap: var(--lumi-space-2-5); position: sticky; bottom: 0; z-index: 1; flex-shrink: 0; box-sizing: border-box; max-height: 75%; overflow-y: auto; }
+/* The mark itself goes after the cards, so that scrolling to it leaves the last message above them and not behind them. */
+.lumi-messages > div:empty { order: 1; }
 .vault-login__title { font-weight: 600; }
 .vault-login__note, .vault-login__info { font-size: 12px; line-height: 16px; color: var(--lumi-muted); }
 .vault-login label { display: flex; flex-direction: column; gap: var(--lumi-space-2); font-size: 12px; color: var(--lumi-muted); }

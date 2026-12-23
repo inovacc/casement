@@ -9,6 +9,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Manager, State, Webview};
 
+/// Said by what needs the desktop hand when it is not on. `/debug` can be on without it (`src/errors.ts`, `switchDebug`).
+const NO_HAND: &str = "The desktop hand is not on. /debug on starts it, and says why when it cannot.";
+
 pub(crate) const PAGE_LEARN: &str = "page_learn";
 /// Lumi's own hand, its first form: typing words into the open page's search field and sending them.
 pub(crate) const PAGE_SEARCH: &str = "page_search";
@@ -111,9 +114,9 @@ pub(crate) fn search_entry(app: AppHandle) -> Entry {
 
 pub(crate) fn entry(app: AppHandle) -> Entry {
     Entry::read(PAGE_LEARN, "When session debug is on, observes the selected web page using a bounded JSON array of read-only count/inspect operations. Never reads form values, cookies or storage; never runs arbitrary JavaScript.", json!({"recipe":{"type":"string","required":true,"description":"A JSON array of 1-12 {op: count|inspect, selector: CSS selector} operations; at most 8192 bytes."}}), Box::new(move |_scope, args| {
-        let state = app.try_state::<DebugState>().ok_or_else(|| ToolError::reason("learning.disabled", "enable session debug with /debug on first"))?;
+        let state = app.try_state::<DebugState>().ok_or_else(|| ToolError::reason("learning.disabled", NO_HAND))?;
         let hand = state.0.lock().map_err(|_| ToolError::reason("desktop.unavailable", "The desktop hand's state is unavailable"))?;
-        let Some(hand) = hand.as_ref().cloned() else { return Err(ToolError::reason("learning.disabled", "enable session debug with /debug on first")); };
+        let Some(hand) = hand.as_ref().cloned() else { return Err(ToolError::reason("learning.disabled", NO_HAND)); };
         let mut output = run_recipe(&app, args["recipe"].as_str().unwrap_or_default())?;
         if let Value::Object(map) = &mut output.json { map.insert("hand".into(), json!({"motus": hand.version})); }
         Ok(output)
@@ -220,13 +223,8 @@ pub(crate) async fn lumi_hand_action(
     if webview.label() != "lumi" {
         return Err("The desktop hand's commands are available only from Lumi.".into());
     }
-    let hand = state
-        .0
-        .lock()
-        .map_err(|_| "Debug mode state is unavailable".to_owned())?
-        .as_ref()
-        .cloned()
-        .ok_or_else(|| "Enable session debug first with /debug on.".to_owned())?;
+    let hand =
+        state.0.lock().map_err(|_| "Debug mode state is unavailable".to_owned())?.as_ref().cloned().ok_or_else(|| NO_HAND.to_owned())?;
     let (tool, args) = crate::motus_bin::action(&action, &arguments)?;
     if let Some(text) = args["text"].as_str() {
         crate::composer_screen(text)?;
@@ -247,7 +245,7 @@ pub(crate) async fn lumi_page_click(
     }
     let debug = state.0.lock().map_err(|_| "Debug mode state is unavailable".to_owned())?;
     if debug.is_none() {
-        return Err("Enable session debug first with /debug on.".into());
+        return Err(NO_HAND.into());
     }
     if selector.trim().is_empty() || selector.len() > 256 || selector.contains('\0') {
         return Err("Selector must be 1 to 256 bytes.".into());
@@ -306,7 +304,7 @@ pub(crate) async fn lumi_page_type(
         return Err("Page actions are available only from Lumi.".into());
     }
     if state.0.lock().map_err(|_| "Debug mode state is unavailable".to_owned())?.is_none() {
-        return Err("Enable session debug first with /debug on.".into());
+        return Err(NO_HAND.into());
     }
     type_in_page(&app, &selector, &text, send)
 }
@@ -358,7 +356,7 @@ pub(crate) fn lumi_learn_save(
     }
     let debug = state.0.lock().map_err(|_| "Debug mode state is unavailable".to_owned())?;
     if debug.is_none() {
-        return Err("Enable session debug first with /debug on.".into());
+        return Err(NO_HAND.into());
     }
     if !valid_recipe_name(&name) {
         return Err("Recipe names start with a lowercase letter and use up to 40 lowercase letters, digits, _ or -.".into());
@@ -405,7 +403,7 @@ pub(crate) fn lumi_learn_recipes(webview: Webview, state: State<'_, DebugState>)
         return Err("Learning recipes are listed only from Lumi.".into());
     }
     if state.0.lock().map_err(|_| "Debug mode state is unavailable".to_owned())?.is_none() {
-        return Err("Enable session debug first with /debug on.".into());
+        return Err(NO_HAND.into());
     }
     let recipes = state.1.lock().map_err(|_| "Learning recipe store is unavailable".to_owned())?;
     let mut names = recipes.iter().map(|(name, recipe)| json!({"name":name,"steps":recipe.steps.len()})).collect::<Vec<_>>();
@@ -425,7 +423,7 @@ pub(crate) async fn lumi_learn_replay(
         return Err("Learning recipes replay only from Lumi.".into());
     }
     if !enabled(&app) {
-        return Err("Enable session debug first with /debug on.".into());
+        return Err(NO_HAND.into());
     }
     let recipe = state
         .1
@@ -487,7 +485,7 @@ pub(crate) async fn lumi_learn(
     }
     let hand = state.0.lock().map_err(|_| "Debug mode state is unavailable".to_owned())?;
     if hand.is_none() {
-        return Err("Enable session debug first with /debug on.".into());
+        return Err(NO_HAND.into());
     }
     run_recipe(&app, &recipe).map(|output| output.json).map_err(|error| format!("{}: {}", error.code, error.detail))
 }

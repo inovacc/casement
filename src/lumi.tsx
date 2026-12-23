@@ -32,7 +32,7 @@ import { LockForm, openLockForm } from "./lock-form";
 import { openPlatformSetup, PlatformSetup, READY } from "./setup-form";
 import { useEffect, useState } from "react";
 import { LumiPanel, type HostCommand, type NoteEvent, type PanelHost, type ProgressEvent, type TurnAnswer } from "lumi";
-import { debugText, inWords, keepTechnical, switchDebug } from "./errors";
+import { answerInWords, debugText, inWords, keepTechnical, switchDebug } from "./errors";
 import { keepKeyboardInField } from "./keyboard";
 
 /** Subscribes to a Tauri event for the panel; the returned function unsubscribes, also when called before `listen` resolves. */
@@ -1005,7 +1005,13 @@ Use /app <name> [words], or /app close <name>.`;
       kind: "action",
       run: (args) => startupCommand(args),
     },
-  ] satisfies HostCommand[]).map(withWorking),
+  ] satisfies HostCommand[]).map(withWorking).map((command) => ({
+    ...command,
+    run: async (args: string) => {
+      const answer = await command.run(args);
+      return typeof answer === "string" ? answerInWords(answer) : answer;
+    },
+  })),
 };
 
 const labels: Record<string, string> = { page_read: "Reading the open page" };

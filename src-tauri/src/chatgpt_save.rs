@@ -18,6 +18,8 @@
 //! - A turn that comes into view is drawn with its question alone, and its answer about a second later or more (after a
 //!   jump: 32 letters of question, then 7313 of answer 1.1 s later, the scroll height from 21038 to 27382). The first
 //!   save of a chat of four turns ended in that gap and lost the last answer.
+//! - Its last blocks come later still (46 letters at 0.2 s, 7252 at 0.5 s, 7346 at 1.3 s), so the reading moves on only after
+//!   a read that found nothing new.
 //! - The page shows no time for a turn, so the file has none.
 
 use std::path::PathBuf;
@@ -43,6 +45,8 @@ const MOST_IDLE: u8 = 40;
 const QUIET: u8 = 2;
 /// The same when the last question has no answer drawn: about 20 s, then it is kept and named as one without an answer.
 const QUIET_UNANSWERED: u8 = 14;
+/// Reads given to a turn of which the page shows nothing yet, or its question alone, before the reading moves on.
+const UNDRAWN: u8 = 3;
 
 /// The turns in the page and the element that scrolls them, for the three scripts below.
 macro_rules! page_head {
@@ -95,6 +99,51 @@ fn blank(read: &Value) -> bool {
 /// turn with only its question is given longer, since the page draws the answer after it.
 fn at_the_end(quiet: u8, last: Option<&Turn>) -> bool {
     quiet >= if last.is_some_and(answered) { QUIET } else { QUIET_UNANSWERED }
+}
+
+/// What follows a read of the page.
+#[derive(Debug, PartialEq)]
+enum Next {
+    /// Read again without moving: what is in view is still being drawn.
+    Read,
+    /// One step down.
+    Step,
+    /// The chat was read to its end.
+    Whole,
+    /// The page keeps going back: the reading ends and the file says so.
+    GiveUp,
+}
+
+/// The reads in a row that found nothing new: `idle` anywhere in the chat, `quiet` at its end.
+#[derive(Default)]
+struct Walk {
+    idle: u8,
+    quiet: u8,
+}
+
+impl Walk {
+    /// What follows `read`, which brought `changed` turns that are new or longer than before. The page moves only after a read
+    /// with nothing new: a turn is drawn in parts, its blocks last, and one left after its first read lost a block of three lines
+    /// (2026-12-23: 46 letters at 0.2 s, 7252 at 0.5 s, 7346 at 1.3 s).
+    fn after(&mut self, read: &Value, changed: usize, last: Option<&Turn>) -> Next {
+        if changed > 0 {
+            *self = Self::default();
+            return Next::Read;
+        }
+        self.quiet = if read["ends"] == true && !blank(read) { self.quiet + 1 } else { 0 };
+        if at_the_end(self.quiet, last) {
+            return Next::Whole;
+        }
+        self.idle += 1;
+        let undrawn = blank(read) || last.is_some_and(|t| !answered(t));
+        if self.idle >= MOST_IDLE {
+            Next::GiveUp
+        } else if undrawn && self.idle < UNDRAWN {
+            Next::Read
+        } else {
+            Next::Step
+        }
+    }
 }
 
 fn letters(turn: &Turn) -> usize {
@@ -226,7 +275,7 @@ fn save(page: &Webview, root: &std::path::Path, address: Option<&Url>, note: &dy
     std::thread::sleep(SETTLE);
 
     let mut kept: Vec<Turn> = Vec::new();
-    let (mut title, mut whole, mut idle, mut quiet) = (String::new(), false, 0u8, 0u8);
+    let (mut title, mut whole, mut walk) = (String::new(), false, Walk::default());
     for step in 0..MOST_STEPS {
         let now = read(page)?;
         if chat_id(now["path"].as_str().unwrap_or_default()) != Some(id.as_str()) {
@@ -236,20 +285,20 @@ fn save(page: &Webview, root: &std::path::Path, address: Option<&Url>, note: &dy
             title = t.to_owned();
         }
         let changed = take(&mut kept, &now);
-        quiet = if now["ends"] == true && changed == 0 && !blank(&now) { quiet + 1 } else { 0 };
-        if at_the_end(quiet, kept.last()) {
-            whole = true;
-            break;
-        }
-        // The page keeps going back: the reading ends there and the file says so.
-        idle = if changed == 0 { idle + 1 } else { 0 };
-        if idle >= MOST_IDLE {
-            break;
+        match walk.after(&now, changed, kept.last()) {
+            Next::Read => {}
+            Next::Step => {
+                ask(page, NEXT)?;
+            }
+            Next::Whole => {
+                whole = true;
+                break;
+            }
+            Next::GiveUp => break,
         }
         if step % 10 == 9 {
             note(format!("Reading the chat: {} turns so far.", kept.len()));
         }
-        ask(page, NEXT)?;
         std::thread::sleep(SETTLE);
     }
     if kept.is_empty() {
@@ -394,6 +443,50 @@ mod tests {
         let named = markdown("x", "https://chatgpt.com/c/abc", "t", &[whole.clone(), asked], true);
         assert!(named.contains("- Turns with no answer in the page: 1\n"), "{named}");
         assert!(!markdown("x", "https://chatgpt.com/c/abc", "t", &[whole], true).contains("no answer"));
+    }
+
+    /// The reads of a real turn (2026-12-23), whose last block arrives after most of its text.
+    #[test]
+    fn the_page_moves_only_when_a_read_brings_nothing_new() {
+        let (mut kept, mut walk) = (Vec::new(), Walk::default());
+        let mut after = |parts: &[(&str, &str)], ends: bool| {
+            let read = json!({ "turns": [turn("a", parts)], "ends": ends });
+            let changed = take(&mut kept, &read);
+            (walk.after(&read, changed, kept.last()), kept.last().map_or(0, letters))
+        };
+        assert_eq!(after(&[("user", "que huecos ves")], false), (Next::Read, 14));
+        assert_eq!(after(&[("user", "que huecos ves"), ("assistant", "Falta un mapa.")], false), (Next::Read, 28));
+        assert_eq!(after(&[("user", "que huecos ves"), ("assistant", "Falta un mapa. Tarjetas")], false), (Next::Read, 37));
+        assert_eq!(after(&[("user", "que huecos ves"), ("assistant", "Falta un mapa. Tarjetas")], false), (Next::Step, 37));
+        // At the end of the chat, the quiet reads that make it whole.
+        for _ in 1..QUIET {
+            assert_eq!(after(&[("user", "que huecos ves"), ("assistant", "Falta un mapa. Tarjetas")], true).0, Next::Step);
+        }
+        assert_eq!(after(&[("user", "que huecos ves"), ("assistant", "Falta un mapa. Tarjetas")], true).0, Next::Whole);
+    }
+
+    #[test]
+    fn a_question_drawn_alone_is_waited_for_and_then_left() {
+        let asked = Turn { key: "a".into(), parts: vec![("user".into(), "Hola".into())] };
+        let read = json!({ "turns": [turn("a", &[("user", "Hola")])], "ends": false });
+        let mut walk = Walk::default();
+        for _ in 1..UNDRAWN {
+            assert_eq!(walk.after(&read, 0, Some(&asked)), Next::Read);
+        }
+        assert_eq!(walk.after(&read, 0, Some(&asked)), Next::Step);
+        // A turn with nothing drawn at all is waited for the same way.
+        let empty = json!({ "turns": [turn("b", &[])], "ends": false });
+        assert_eq!(Walk::default().after(&empty, 0, None), Next::Read);
+    }
+
+    #[test]
+    fn a_page_that_brings_nothing_new_and_no_end_is_given_up() {
+        let read = json!({ "turns": [turn("a", &[("user", "Hola")])], "ends": false });
+        let mut walk = Walk::default();
+        for _ in 1..MOST_IDLE {
+            assert_eq!(walk.after(&read, 0, None), Next::Step);
+        }
+        assert_eq!(walk.after(&read, 0, None), Next::GiveUp);
     }
 
     #[test]
