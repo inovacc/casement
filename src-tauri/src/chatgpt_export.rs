@@ -39,6 +39,23 @@ const MOST_PAGES: usize = 200;
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
 
+/// The turn of the ChatGPT tab: `/chatgpt export` and `/chatgpt save` both drive the same page, so only one runs. It is
+/// given back when dropped, by a panic too.
+pub(crate) struct TabTurn(());
+
+impl TabTurn {
+    pub(crate) fn take() -> Option<Self> {
+        // `then`, not `then_some`: a turn built and dropped on a refusal would give back the one in use.
+        (!RUNNING.swap(true, Ordering::SeqCst)).then(|| Self(()))
+    }
+}
+
+impl Drop for TabTurn {
+    fn drop(&mut self) {
+        RUNNING.store(false, Ordering::SeqCst);
+    }
+}
+
 /// One request made by the page with its session, and its answer: the HTTP status and the JSON it gave.
 fn get(page: &Webview, key: &str, path: &str) -> Result<(u16, Value), String> {
     let var = format!("__casement_export_{key}");
@@ -401,27 +418,31 @@ fn export(page: &Webview, root: &Path, note: &dyn Fn(String)) -> Result<String, 
     Ok(answer)
 }
 
+/// Whether the person lets Casement read ChatGPT's page (`/preference chatgpt.page-read on`).
+pub(crate) fn can_read(app: &AppHandle) -> bool {
+    let store = app.try_state::<crate::theme::Store>();
+    store.and_then(|s| s.0.lock().ok().map(|p| p.site_capability("chatgpt", "page_read"))).unwrap_or(false)
+}
+
 /// `/chatgpt export`: starts the export on a thread of its own; Lumi's panel shows how far it is and what it kept.
 pub(crate) fn start(app: &AppHandle) -> String {
-    let store = app.try_state::<crate::theme::Store>();
-    let can_read = store.and_then(|s| s.0.lock().ok().map(|p| p.site_capability("chatgpt", "page_read"))).unwrap_or(false);
-    if !can_read {
+    if !can_read(app) {
         return "Turn on `/preference chatgpt.page-read on` first: the export reads your ChatGPT history through its tab.".into();
     }
     let Some(page) = crate::tabs::page_of(app, &["chatgpt"]) else {
         return "Open ChatGPT first (/app open chatgpt), signed in; then /chatgpt export.".into();
     };
-    if RUNNING.swap(true, Ordering::SeqCst) {
-        return "An export is already running; its note shows how far it is.".into();
-    }
+    let Some(turn) = TabTurn::take() else {
+        return "An export or a save is already reading the ChatGPT tab; its note shows how far it is.".into();
+    };
     let app = app.clone();
     std::thread::spawn(move || {
+        let _turn = turn;
         let note = |text: String| {
             let _ = app.emit_to("lumi", "chatgpt-export", json!({ "text": text }));
         };
         let result = export(&page, &root(), &note);
         note(result.unwrap_or_else(|e| format!("ChatGPT export stopped: {e}.")));
-        RUNNING.store(false, Ordering::SeqCst);
     });
     format!(
         "Exporting your ChatGPT history to {} through its tab; the note shows how far it is. Leave the ChatGPT tab open.",
@@ -431,9 +452,15 @@ pub(crate) fn start(app: &AppHandle) -> String {
 
 #[tauri::command]
 pub fn chatgpt_run(args: String, app: AppHandle) -> String {
-    match args.trim().to_ascii_lowercase().as_str() {
-        "export" | "exportar" => start(&app),
-        _ => format!("Use /chatgpt export: keeps every ChatGPT conversation and project in {}.", root().display()),
+    let args = args.trim();
+    let (verb, rest) = args.split_once(char::is_whitespace).unwrap_or((args, ""));
+    match (verb.to_ascii_lowercase().as_str(), rest.trim()) {
+        ("export" | "exportar", "") => start(&app),
+        ("save" | "guardar", address) => crate::chatgpt_save::start(&app, address),
+        _ => format!(
+            "Use /chatgpt export: keeps every ChatGPT conversation and project in {}. /chatgpt save [address]: keeps one chat, the one the tab shows or the one at the address, as a markdown file.",
+            root().display()
+        ),
     }
 }
 
@@ -460,6 +487,20 @@ mod tests {
         assert!(
             md.starts_with("# Ideia") && md.contains("- Project: Casement") && md.contains("2026-10-01") && !md.contains("ramo antigo")
         );
+    }
+
+    #[test]
+    fn only_one_command_reads_the_tab_and_a_panic_gives_the_turn_back() {
+        let first = TabTurn::take().expect("free");
+        assert!(TabTurn::take().is_none());
+        assert!(TabTurn::take().is_none(), "a refusal must not free the tab");
+        drop(first);
+        let held = std::thread::spawn(|| {
+            let _turn = TabTurn::take().expect("free again");
+            panic!("the reading failed");
+        });
+        assert!(held.join().is_err());
+        assert!(TabTurn::take().is_some());
     }
 
     #[test]

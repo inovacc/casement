@@ -1368,8 +1368,7 @@ pub(crate) fn open_url(app: &AppHandle, url: Url) -> Result<(), String> {
 
 /// Opens a user-requested HTTPS address in a fresh in-app Browser tab, preserving the current site tab.
 pub(crate) fn open_new_browser_url(app: &AppHandle, url: Url) -> Result<(), String> {
-    tauri::async_runtime::block_on(tab_new(app.clone()))?;
-    tauri::async_runtime::block_on(app_open("browser".to_owned(), Some(url.to_string()), None, app.clone()))
+    tauri::async_runtime::block_on(tab_new(Some(url.to_string()), app.clone()))
 }
 
 /// The address the active tab's page is on now, read from its webview (2026-11-29, BUGS.md B-tab-url-unreadable: a site
@@ -1616,15 +1615,21 @@ fn holds_another(tab_app: Option<&str>, tab_account: Option<&str>, app: &str, ac
     tab_app.is_some_and(|held| held != app || tab_account != account)
 }
 
-/// A new tab, at Home, selected.
+/// A new tab, selected: at Home, or a Browser tab at `address` (BUGS `B-tab-new-takes-no-address`). An address that is not
+/// one is refused before a tab is made.
 #[tauri::command]
-pub(crate) async fn tab_new(app: AppHandle) -> Result<(), String> {
+pub(crate) async fn tab_new(address: Option<String>, app: AppHandle) -> Result<(), String> {
+    let url = address.as_deref().map(crate::normalize).transpose()?;
     with(&app, |i| {
         let id = i.fresh();
         i.tabs.push(Tab::new(id));
         i.active = id;
     })?;
-    changed(&app)
+    changed(&app)?;
+    match url {
+        Some(url) => app_open("browser".to_owned(), Some(url.to_string()), None, app).await,
+        None => Ok(()),
+    }
 }
 
 #[tauri::command]
