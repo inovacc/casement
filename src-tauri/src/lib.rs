@@ -34,6 +34,7 @@ mod devtools;
 mod diagnose;
 mod dial;
 mod dossier;
+mod downloads;
 mod engine;
 mod extensions;
 mod first_start;
@@ -580,6 +581,7 @@ pub fn run() {
             tabs::tab_reload,
             page_dom::tab_dom,
             page_file::tab_file,
+            downloads::tab_downloads,
             page_images::tab_images,
             page_images::images_run,
             knowledge::kb_knowledge,

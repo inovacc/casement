@@ -736,6 +736,8 @@ fn page_builder(app: &AppHandle, id: u32, profile: &str, url: Url) -> Result<Web
         .initialization_script(if without("adjust") { empty() } else { crate::adjust::script() })
         // A request no watcher refused reaches the browser layer: recorded as `uncaught` and refused (27.4).
         .on_permission_request(crate::watchers::browser_layer(app.clone()))
+        // What the page downloads: into the folder chosen for this tab, and its end is said (`downloads.rs`).
+        .on_download(crate::downloads::handler(app.clone()))
         // The browser's own new tab page does not exist in WebView2: a page that moves its tab there ends on an error page
         // (2026-12-09, recorded with `/diagnose act @jira 12 /jira rovo open newtab`: Rovo's new_tab_page.html asked for
         // chrome-search://local-ntp/local-ntp.html and got net::ERR_INVALID_URL). That navigation is refused and the page stays.
