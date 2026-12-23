@@ -50,6 +50,14 @@ describe("what the panel shows of a program's answer", () => {
     const cut = "[cut: 40000 characters of 449454; ask for a place inside it]";
     expect(shownOf(`$ of call 38257:\n{\n  "Id": "Shell\n${cut}`)).toBe(`$ of call 38257:\n${cut}\n${counted(2)}`);
   });
+  it("counts the same with Windows line ends", () => {
+    const place = JSON.stringify({ Id: "ShellExcelOnline" }, null, 2).replace(/\n/g, "\r\n");
+    expect(shownOf(`$ of call 38257:\r\n${place}\r\nThe end.`)).toBe(`$ of call 38257:\nThe end.\n${counted(3)}`);
+  });
+  it("says what follows a block that never closes", () => {
+    expect(shownOf("{\nPermission denied")).toBe(`Permission denied\n${counted(1)}`);
+    expect(shownOf('[\n  1,\nThe page closed.\nTry again.')).toBe(`The page closed.\nTry again.\n${counted(2)}`);
+  });
   it("shows the plain value a page gave, and counts one that is data itself", () => {
     expect(shownOf('{"value":"no esta"}')).toBe("no esta");
     expect(shownOf('{"value":32}')).toBe("32");

@@ -86,13 +86,13 @@ function dataOf(text: string): object | undefined {
 export function shownOf(reply: string): string {
   const said: string[] = [];
   let data = 0;
-  // Data written over several lines (`/calls show`): from a line that is only its opening to the one that is only its closing, or to
-  // where the answer was cut.
+  // Data written over several lines (`/calls show`): from a line that is only its opening, while the lines are indented, to the one that
+  // is only its closing. A line at the margin is said, so a block that never closes hides nothing after it.
   let inside = false;
-  for (const line of reply.split("\n")) {
-    if (inside && !line.startsWith("[cut:")) {
+  for (const line of reply.split(/\r?\n/)) {
+    if (inside && (/^\s/.test(line) || line === "}" || line === "]")) {
       data += 1;
-      inside = line !== "}" && line !== "]";
+      inside = /^\s/.test(line);
       continue;
     }
     inside = line === "{" || line === "[";

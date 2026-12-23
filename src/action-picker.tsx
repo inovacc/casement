@@ -9,7 +9,8 @@
 // messages change (same file, the `endRef.current?.scrollIntoView` effect), and while `/action` waits its "Working on" note
 // changes every second (`working.ts`). A card after the anchor was pushed below the visible part every second: mounted by
 // the app's own log, never seen in two desktop-hand captures (2026-12-04). So the card's holder goes right before the anchor; the
-// panel's new messages go before the anchor too, so they land below the card, as a later message would.
+// panel's new messages go before the anchor too, so they land below the card, as a later message would. `.vault-login` (`styles.css`)
+// keeps the card at the bottom of what is seen while they arrive; for that the holder has no box of its own.
 import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 
@@ -28,7 +29,11 @@ export function pickSources(offer: Offer): Promise<string[] | null> {
 export function ActionPicker() {
   const [asked, setAsked] = useState<Asked | null>(null);
   const [ticked, setTicked] = useState<string[]>([]);
-  const holder = useMemo(() => document.createElement("div"), []);
+  const holder = useMemo(() => {
+    const made = document.createElement("div");
+    made.style.display = "contents";
+    return made;
+  }, []);
   useEffect(() => {
     const on = (e: Event) => {
       setTicked([]);
@@ -42,7 +47,7 @@ export function ActionPicker() {
     const list = document.querySelector(".lumi-messages");
     if (list) {
       list.insertBefore(holder, list.lastElementChild);
-      holder.scrollIntoView({ block: "end" });
+      holder.firstElementChild?.scrollIntoView({ block: "end" });
     }
     const late = window.setTimeout(() => {
       asked.answer(null);
