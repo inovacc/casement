@@ -714,6 +714,30 @@ fn prune(broker: &Broker) -> Result<(), String> {
     })
 }
 
+/// The JSON of an answer. Some sites put a guard line before it (`)]}'`).
+fn json_of(body: &str) -> Option<Value> {
+    serde_json::from_str(&body[body.find(['{', '['])?..]).ok()
+}
+
+/// What stands at the place `rest` of `v`, with `rest` written as [`places`] writes it after the `$`. The names of the object are tried
+/// one by one, so one that has a dot in it is found too.
+fn at_place<'a>(v: &'a Value, rest: &str) -> Option<&'a Value> {
+    if rest.is_empty() {
+        return Some(v);
+    }
+    match v {
+        Value::Object(all) => {
+            let rest = rest.strip_prefix('.')?;
+            all.iter().find_map(|(k, v)| at_place(v, rest.strip_prefix(k.as_str())?))
+        }
+        Value::Array(all) => {
+            let (i, rest) = rest.strip_prefix('[')?.split_once(']')?;
+            at_place(all.get(i.parse::<usize>().ok()?)?, rest)
+        }
+        _ => None,
+    }
+}
+
 /// The places of a JSON answer whose value holds `words`, as paths (`$.items[0].name`), five at most.
 fn places(body: &str, words: &str) -> Vec<String> {
     fn walk(v: &Value, at: &str, words: &str, out: &mut Vec<String>) {
@@ -729,9 +753,7 @@ fn places(body: &str, words: &str) -> Vec<String> {
         }
     }
     let mut out = Vec::new();
-    // Some sites put a guard line before the JSON (`)]}'`).
-    let json = body.find(['{', '[']).map_or("", |i| &body[i..]);
-    if let Ok(v) = serde_json::from_str::<Value>(json) {
+    if let Some(v) = json_of(body) {
         walk(&v, "$", &words.to_lowercase(), &mut out);
     }
     out
@@ -753,15 +775,27 @@ fn line((seq, at, app, kind, method, url, status, chars, note): &Head) -> String
     format!("{seq} {} {app} {kind} {method} {status} {short} [{answer}]{note}", at.get(11..19).unwrap_or(at))
 }
 
-const USAGE: &str = "Usage: /calls [app] | /calls show <number> | /calls find <text>";
+const USAGE: &str = "Usage: /calls [app] | /calls show <number> [place] | /calls find <text>";
+/// Characters shown of each part of a call.
+const PART_MAX: usize = 4_000;
+/// Characters shown of one place of an answer.
+const PLACE_MAX: usize = 40_000;
 
-/// `/calls`: what is kept, the last data calls of an application, one call whole, or the calls whose answer holds a text.
+/// `/calls`: what is kept, the last data calls of an application, one call, one place of its answer, or the calls whose answer holds a text.
 fn answer(broker: &Broker, args: &str, dropped: u64) -> Result<String, String> {
     let args = args.trim();
     let (word, rest) = args.split_once(char::is_whitespace).map_or((args, ""), |(a, b)| (a, b.trim()));
     match word {
         "" => summary(broker, dropped),
-        "show" => show(broker, rest.parse().map_err(|_| USAGE.to_owned())?),
+        "show" => {
+            let (seq, place) = rest.split_once(char::is_whitespace).map_or((rest, ""), |(a, b)| (a, b.trim()));
+            let seq = seq.parse().map_err(|_| USAGE.to_owned())?;
+            if place.is_empty() {
+                show(broker, seq)
+            } else {
+                show_place(broker, seq, place)
+            }
+        }
         "find" if rest.is_empty() => Err(USAGE.to_owned()),
         "find" => find(broker, rest),
         app if rest.is_empty() => of_app(broker, &app.to_lowercase()),
@@ -814,8 +848,14 @@ fn show(broker: &Broker, seq: i64) -> Result<String, String> {
             .query_row(&sql, params![seq], |r| {
                 let part = |name: &str, body: Option<String>| {
                     let body = body.unwrap_or_else(|| "none kept".to_owned());
-                    let shown: String = body.chars().take(4_000).collect();
-                    let more = if shown.len() < body.len() { "\n[the rest is in the database]" } else { "" };
+                    let shown: String = body.chars().take(PART_MAX).collect();
+                    let more = if shown.len() == body.len() {
+                        String::new()
+                    } else if name == "Answer" {
+                        format!("\n[cut: `/calls show {seq} <place>` gives one place of a JSON answer, as `/calls find` writes it, such as $.items[0]; $ is all of it]")
+                    } else {
+                        "\n[cut: the rest is in the database]".to_owned()
+                    };
                     format!("\n\n{name}:\n{shown}{more}")
                 };
                 let ms: i64 = r.get(13)?;
@@ -832,6 +872,33 @@ fn show(broker: &Broker, seq: i64) -> Result<String, String> {
             .map_err(|e| e.to_string())?;
         found.ok_or_else(|| format!("No call {seq} is kept."))
     })
+}
+
+/// One place of the answer of call `seq`: a text as it is, anything else as JSON.
+fn show_place(broker: &Broker, seq: i64, place: &str) -> Result<String, String> {
+    use rusqlite::OptionalExtension as _;
+    let kept: Option<Option<String>> = broker.shell_read(DOMAIN, |conn| {
+        conn.query_row("SELECT response_body FROM page_call WHERE seq = ?1", params![seq], |r| r.get(0))
+            .optional()
+            .map_err(|e| e.to_string())
+    })?;
+    let body = kept.ok_or_else(|| format!("No call {seq} is kept."))?.ok_or_else(|| format!("No answer of call {seq} is kept."))?;
+    let whole = json_of(&body).ok_or_else(|| format!("The answer of call {seq} is not JSON, so it has no places."))?;
+    let found = place
+        .strip_prefix('$')
+        .and_then(|rest| at_place(&whole, rest))
+        .ok_or_else(|| format!("The answer of call {seq} has nothing at {place}. `/calls find <text>` says the places of a text."))?;
+    let told = match found {
+        Value::String(s) => s.clone(),
+        other => serde_json::to_string_pretty(other).map_err(|e| e.to_string())?,
+    };
+    let shown: String = told.chars().take(PLACE_MAX).collect();
+    let more = if shown.len() < told.len() {
+        format!("\n[cut: {PLACE_MAX} characters of {}; ask for a place inside it]", told.chars().count())
+    } else {
+        String::new()
+    };
+    Ok(format!("{place} of call {seq}:\n{shown}{more}"))
 }
 
 fn find(broker: &Broker, words: &str) -> Result<String, String> {
@@ -856,7 +923,7 @@ fn find(broker: &Broker, words: &str) -> Result<String, String> {
     })
 }
 
-/// `/calls [app] | show <number> | find <text>`.
+/// `/calls [app] | show <number> [place] | find <text>`.
 #[tauri::command]
 pub(crate) async fn calls_run(args: String, app: AppHandle) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -1161,20 +1228,20 @@ mod tests {
         let hidden = ["Zq", "91", "vK"].concat().repeat(3);
         let jwt = format!("{}{}.{}.{}", "ey", "Jhbcdefgh", "abcdefghijk", "sigsigsig");
         for body in [
-            format!(r#"{{"user":"ana","password":"{hidden}\"x","n":1}}"#),
-            format!(r#"{{"inner":"{{\"user\":\"ana\",\"accessToken\":\"{hidden}\"}}"}}"#),
-            format!("user=ana&senha={hidden}&n=1"),
-            format!("f.req=%7B%22user%22%3A%22ana%22%2C%22password%22%3A%22{hidden}%22%7D"),
-            format!("https://s.example/a?user=ana&access_token={hidden}#x"),
-            format!("--b\r\nContent-Disposition: form-data; name=\"password\"\r\n\r\n{hidden}\r\n--b user ana"),
-            format!(r#"<p>ana</p><input type="hidden" name="csrf_token" value="{hidden}">"#),
-            format!("ana {} {hidden}", "Bearer"),
+            format!(r#"{{"user":"REDACTED","password":"REDACTED","n":1}}"#),
+            format!(r#"{{"inner":"{{\"user\":\"REDACTED\",\"accessToken\":\"{hidden}\"}}"}}"#),
+            format!("user=REDACTEDREDACTED&n=1"),
+            format!("f.req=%7B%22user%22%3A%22REDACTED%22%2C%22password%22%3A%22{hidden}%22%7D"),
+            format!("https://s.example/a?user=REDACTEDREDACTED#x"),
+            format!("--b\r\nContent-Disposition: form-data; name=\"password\"\r\n\r\n{hidden}\r\n--b user REDACTED"),
+            format!(r#"<p>REDACTED</p><input type="hidden" name="csrf_token" value="{hidden}">"#),
+            format!("REDACTED {} {hidden}", "Bearer"),
         ] {
             let out = clean(&body);
             assert!(!out.contains(&hidden), "{out}");
-            assert!(out.contains("ana") && out.contains(GONE), "{out}");
+            assert!(out.contains("REDACTED") && out.contains(GONE), "{out}");
         }
-        assert!(!clean(&format!("ana {jwt}")).contains(&jwt));
+        assert!(!clean(&format!("REDACTED {jwt}")).contains(&jwt));
         assert_eq!(clean(r#"{"cvv":123,"total":45}"#), format!(r#"{{"cvv":"{GONE}","total":45}}"#));
         let plain = r#"{"title":"Vaga","items":[{"id":7,"city":"São Paulo"}]}"#;
         assert_eq!(clean(plain), plain);
@@ -1233,5 +1300,27 @@ mod tests {
         assert!(answer(&broker, "", 0).unwrap().contains("s: 1 calls, 1 of data, 1 with their answer"));
         assert!(answer(&broker, "find nada de esto", 0).unwrap().starts_with("No kept answer"));
         assert!(answer(&broker, "show x", 0).is_err());
+        // BUGS `B-calls-show-cuts-the-answer`: a place `find` names is read with `show`.
+        assert_eq!(answer(&broker, "show 1 $.items[1].name", 0).unwrap(), "$.items[1].name of call 1:\nVaga Rust");
+        assert!(answer(&broker, "show 1 $", 0).unwrap().contains("Primera"));
+        for nowhere in ["$.items[2]", "$.items[1].nam", "$.items[1].names", "$.items[-1]", "$.items[1", "items[1]", "$."] {
+            assert!(answer(&broker, &format!("show 1 {nowhere}"), 0).unwrap_err().contains("has nothing at"), "{nowhere}");
+        }
+        assert!(answer(&broker, "show 9 $", 0).unwrap_err().contains("No call 9"));
+    }
+
+    /// Every place `places` gives leads back to its value, names with a dot or a bracket in them too.
+    #[test]
+    fn a_place_leads_back_to_its_value() {
+        let body = r#"{"a":{"b":"no"},"a.b":[["x"],{"c[0]":"here"}],"":{"d":"here too"}}"#;
+        let whole = json_of(body).unwrap();
+        let found = places(body, "here");
+        assert_eq!(found.len(), 2, "{found:?}");
+        for place in found {
+            let value = at_place(&whole, place.strip_prefix('$').unwrap()).and_then(Value::as_str);
+            assert!(value.is_some_and(|v| v.starts_with("here")), "{place}");
+        }
+        assert_eq!(json_of("no json here"), None);
+        assert_eq!(json_of(""), None);
     }
 }

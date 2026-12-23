@@ -587,8 +587,8 @@ Use /app <name> [words], or /app close <name>.`;
     {
       name: "calls",
       aliases: ["llamadas"],
-      line: "Shows the web calls the open applications made and what each answered, always kept on this machine: the count per application, the last ones of one, one whole, or the ones whose answer holds a text.",
-      usage: "/calls [app] | /calls show <number> | /calls find <text>",
+      line: "Shows the web calls the open applications made and what each answered, always kept on this machine: the count per application, the last ones of one, one with its answer or one place of that answer (a place is written as /calls find gives it, such as $.items[0].name), or the ones whose answer holds a text.",
+      usage: "/calls [app] | /calls show <number> [place] | /calls find <text>",
       kind: "action",
       run: async (args) => {
         try { return await invoke<string>("calls_run", { args }); }

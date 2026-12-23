@@ -52,6 +52,7 @@ pub(crate) fn open_form(app: &AppHandle, site: &str, field: &str, replace: bool)
     };
     let url = format!("vault-form.html?site={}&field={}&mode={}", enc(site), enc(field), if replace { "replace" } else { "add" });
     owned(app, tauri::WebviewWindowBuilder::new(app, FORM, tauri::WebviewUrl::App(url.into())))?
+        .additional_browser_args(crate::engine_args::ENGINE_ARGS)
         .title("Vault")
         .inner_size(420.0, 380.0)
         .resizable(false)

@@ -690,7 +690,9 @@ fn page_builder(app: &AppHandle, id: u32, profile: &str, url: Url) -> Result<Web
     let reporter = app.clone();
     // The page handles its own drag and drop (a file dropped on an upload area, an element moved): on Windows Tauri takes
     // WebView2's handler unless it is turned off (`tauri-2.12.7/src/webview/mod.rs:1050`).
-    let builder = WebviewBuilder::new(format!("page-{id}"), WebviewUrl::External(url)).disable_drag_drop_handler();
+    let builder = WebviewBuilder::new(format!("page-{id}"), WebviewUrl::External(url))
+        .additional_browser_args(crate::engine_args::ENGINE_ARGS)
+        .disable_drag_drop_handler();
     #[cfg(windows)]
     let builder = if profile == "jira" {
         if let Some(extension_root) = crate::jira_rovo::enabled_extension_root(app)? {

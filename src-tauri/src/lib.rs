@@ -36,6 +36,7 @@ mod dial;
 mod dossier;
 mod downloads;
 mod engine;
+mod engine_args;
 mod extensions;
 mod first_start;
 mod gmail_page;
@@ -730,7 +731,9 @@ pub fn run() {
             let first = theme::resolve(choice, None);
             let declared = app.config().app.windows.clone();
             for config in &declared {
-                let mut builder = WebviewWindowBuilder::from_config(app.handle(), config)?.background_color(theme::panel_of(first));
+                let mut builder = WebviewWindowBuilder::from_config(app.handle(), config)?
+                    .additional_browser_args(crate::engine_args::ENGINE_ARGS)
+                    .background_color(theme::panel_of(first));
                 if config.label == "main" {
                     builder = builder.content_protected(content_protection);
                 }
@@ -835,7 +838,9 @@ pub fn run() {
                 // Transparent (alpha 0, honoured by WebView2 on Windows 8 and newer): where the panel draws nothing, the
                 // content below shows through instead of the webview's own background.
                 with_theme_script(
-                    WebviewBuilder::new("lumi", WebviewUrl::App("lumi.html".into())).background_color(Color(0, 0, 0, 0)),
+                    WebviewBuilder::new("lumi", WebviewUrl::App("lumi.html".into()))
+                        .additional_browser_args(crate::engine_args::ENGINE_ARGS)
+                        .background_color(Color(0, 0, 0, 0)),
                     choice,
                 ),
                 LogicalPosition::new(0.0, 0.0),
