@@ -149,3 +149,22 @@ export function keepTechnical(text: string): void {
 export function technicalText(): string | null {
   return shown ? last : null;
 }
+
+/**
+ * `/debug on|off`, or its state. It is two things: the technical text, which is the panel's own, and the desktop hand (`hand`), another program
+ * that may not start. The text never waits for the hand: one that does not start is said as the last error, and `/debug` is on without it.
+ */
+export async function switchDebug(enabled: boolean | undefined, hand: (enabled?: boolean) => Promise<boolean>): Promise<boolean> {
+  if (enabled === undefined) {
+    // After a reload of the panel only the other side remembers.
+    shown = shown || (await hand());
+    return shown;
+  }
+  shown = enabled;
+  try {
+    await hand(enabled);
+  } catch (error) {
+    last = redacted(raw(error));
+  }
+  return enabled;
+}

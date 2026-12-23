@@ -1,6 +1,6 @@
 // What a person reads when something fails. Each left side is a text a library writes, or a real reply of the application.
 import { afterEach, describe, expect, it } from "vitest";
-import { inWords, showTechnical, technicalText } from "./errors";
+import { inWords, showTechnical, switchDebug, technicalShown, technicalText } from "./errors";
 
 afterEach(() => showTechnical(false));
 
@@ -54,5 +54,26 @@ describe("an error in words", () => {
     showTechnical(true);
     expect(technicalText()).toBe("error sending request for url (https://gmail.googleapis.com/x?…)");
     expect(inWords(failed)).toContain("\nTechnical text: error sending request for url (https://gmail.googleapis.com/x?…)");
+  });
+});
+
+describe("/debug", () => {
+  const starts = (enabled?: boolean) => Promise.resolve(enabled ?? false);
+  const refuses = () => Promise.reject("The desktop hand could not start: Motus v0.3.5 ended before it answered (exit code: 0)");
+
+  it("shows the technical text though the desktop hand does not start, and says why it did not", async () => {
+    expect(await switchDebug(true, refuses)).toBe(true);
+    expect(technicalShown()).toBe(true);
+    expect(technicalText()).toContain("Motus v0.3.5 ended before it answered");
+    expect(await switchDebug(undefined, starts)).toBe(true);
+  });
+  it("is off after /debug off, whatever the hand answers", async () => {
+    await switchDebug(true, starts);
+    expect(await switchDebug(false, refuses)).toBe(false);
+    expect(technicalShown()).toBe(false);
+  });
+  it("is what the other side remembers after the panel is loaded again", async () => {
+    expect(await switchDebug(undefined, () => Promise.resolve(true))).toBe(true);
+    expect(technicalShown()).toBe(true);
   });
 });

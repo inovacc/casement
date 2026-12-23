@@ -115,24 +115,27 @@ impl Motus {
         command
     }
 
-    fn listening(&self) -> bool {
-        self.command().arg("status").output().map(|o| o.status.success()).unwrap_or(false)
+    /// Whether a server answers on Motus's port; when none does, what `motus status` wrote about it.
+    fn listening(&self) -> Result<(), String> {
+        let output = self.command().arg("status").output().map_err(|e| e.to_string())?;
+        if output.status.success() {
+            return Ok(());
+        }
+        Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
     }
 
     /// A Motus server answering on its port: the one already running, or `motus run` started here.
     pub(crate) fn serve(&self) -> Result<(), String> {
-        if self.listening() {
+        if self.listening().is_ok() {
             return Ok(());
         }
         let mut child = self.command().arg("run").spawn().map_err(|e| format!("Motus {} could not start: {e}", self.version))?;
         let start = Instant::now();
         while start.elapsed() < START_WAIT {
             std::thread::sleep(Duration::from_millis(500));
-            if self.listening() {
-                return Ok(());
-            }
+            let Err(said) = self.listening() else { return Ok(()) };
             if let Ok(Some(status)) = child.try_wait() {
-                return Err(format!("Motus {} ended before it answered ({status})", self.version));
+                return Err(format!("Motus {} ended before it answered ({status}){}", self.version, why(&said)));
             }
         }
         // The server this call started is not left behind: a later `/debug on` would start another one.
@@ -146,6 +149,15 @@ impl Motus {
         let output = self.command().args(["tool", name, &arguments.to_string()]).output().map_err(|e| format!("Motus did not run: {e}"))?;
         report(name, &output)
     }
+}
+
+/// Why a Motus does not answer, from what its `status` wrote: nothing when it wrote nothing. A published Motus refuses the settings file
+/// that a newer one on the same computer wrote (seen 2026-12-23: v0.3.5 and `grid`).
+fn why(said: &str) -> String {
+    if said.contains("config.toml") {
+        return ": this version cannot read Motus's settings file on this computer (config.toml)".to_owned();
+    }
+    said.lines().next().map(|line| format!(": {}", line.chars().take(200).collect::<String>())).unwrap_or_default()
 }
 
 /// A tool's report: an error when Motus exited unsuccessfully or its report says `is_error`.
@@ -204,6 +216,15 @@ mod tests {
         assert_eq!(digest_of(&"a".repeat(63)), None);
         assert_eq!(digest_of(&"a".repeat(65)), None);
         assert_eq!(digest_of(&"g".repeat(64)), None);
+    }
+
+    #[test]
+    fn a_motus_that_does_not_answer_says_why() {
+        let refused = "motus: C:\\Users\\x\\AppData\\Local\\Motus\\config.toml: TOML parse error at line 13, column 1\n   |\n13 | grid = false\nunknown field `grid`";
+        assert_eq!(why(refused), ": this version cannot read Motus's settings file on this computer (config.toml)");
+        assert_eq!(why("motus: no server answers\nstart it with motus run"), ": motus: no server answers");
+        assert_eq!(why(&"a".repeat(201)).chars().count(), 202, "two of the colon and the space, 200 of the line");
+        assert_eq!(why(""), "");
     }
 
     #[test]

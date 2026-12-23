@@ -32,7 +32,7 @@ import { LockForm, openLockForm } from "./lock-form";
 import { openPlatformSetup, PlatformSetup, READY } from "./setup-form";
 import { useEffect, useState } from "react";
 import { LumiPanel, type HostCommand, type NoteEvent, type PanelHost, type ProgressEvent, type TurnAnswer } from "lumi";
-import { inWords, keepTechnical, showTechnical, technicalText } from "./errors";
+import { inWords, keepTechnical, switchDebug, technicalText } from "./errors";
 import { keepKeyboardInField } from "./keyboard";
 
 /** Subscribes to a Tauri event for the panel; the returned function unsubscribes, also when called before `listen` resolves. */
@@ -166,10 +166,11 @@ const host: PanelHost = {
     debugOn = on;
     console.debug("[Lumi debug] diagnostics", on ? "on" : "off");
   },
-  // Session debug is a separate switch: it lazily owns the desktop hand and gates `/learn`.
+  // Session debug is a separate switch: the technical text of the errors, and the desktop hand that `/hand` and `/learn` need.
   debugMode: async (enabled) => {
-    const on = await (enabled === undefined ? invoke<boolean>("lumi_debug_status") : invoke<boolean>("lumi_debug_mode", { enabled }));
-    showTechnical(on);
+    const on = await switchDebug(enabled, (wanted) =>
+      wanted === undefined ? invoke<boolean>("lumi_debug_status") : invoke<boolean>("lumi_debug_mode", { enabled: wanted }),
+    );
     if (enabled !== undefined) showLast();
     return on;
   },
