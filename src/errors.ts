@@ -76,7 +76,7 @@ const KINDS: Kind[] = [
 function raw(error: unknown): string {
   if (typeof error === "object" && error !== null && !(error instanceof Error)) {
     const message = (error as { message?: unknown }).message;
-    return typeof message === "string" ? message : JSON.stringify(error);
+    return typeof message === "string" ? message : (JSON.stringify(error) ?? String(error));
   }
   return String(error).replace(/^Error:\s*/, "");
 }
