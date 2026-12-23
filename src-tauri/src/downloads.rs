@@ -178,6 +178,8 @@ fn same(a: &Path, b: &Path) -> bool {
 
 /// `name` in `folder`, or the first `name (2)`, `name (3)` that is not `taken`: a download never writes over a file.
 fn free(folder: &Path, name: &Path, taken: impl Fn(&Path) -> bool) -> PathBuf {
+    // A folder typed with `/` is written with the separator of this system: the engine stops a download whose path mixes both.
+    let folder: PathBuf = folder.components().collect();
     let first = folder.join(name);
     if !taken(&first) {
         return first;
@@ -460,6 +462,14 @@ mod tests {
             offered,
             "a folder that is gone"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_typed_with_forward_slashes_is_written_with_this_systems_separator() {
+        assert_eq!(free(Path::new("C:/d/sub"), Path::new("a.eml"), |_| false), PathBuf::from(r"C:\d\sub\a.eml"));
+        let first = Path::new(r"C:\d\sub\a.eml");
+        assert_eq!(free(Path::new("C:/d/sub"), Path::new("a.eml"), |p| p == first), PathBuf::from(r"C:\d\sub\a (2).eml"));
     }
 
     #[test]
