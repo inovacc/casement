@@ -173,7 +173,9 @@ impl Book {
 
 /// Whether two paths name one file: Windows does not tell `A.pdf` from `a.pdf`.
 fn same(a: &Path, b: &Path) -> bool {
-    a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
+    // By their parts, so that `C:/d/a` and `C:\d\a` are one file too.
+    let parts = |p: &Path| p.components().map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase()).collect::<Vec<_>>();
+    parts(a) == parts(b)
 }
 
 /// `name` in `folder`, or the first `name (2)`, `name (3)` that is not `taken`: a download never writes over a file.
@@ -467,9 +469,12 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_folder_typed_with_forward_slashes_is_written_with_this_systems_separator() {
-        assert_eq!(free(Path::new("C:/d/sub"), Path::new("a.eml"), |_| false), PathBuf::from(r"C:\d\sub\a.eml"));
-        let first = Path::new(r"C:\d\sub\a.eml");
-        assert_eq!(free(Path::new("C:/d/sub"), Path::new("a.eml"), |p| p == first), PathBuf::from(r"C:\d\sub\a (2).eml"));
+        // As text: two paths that differ only in their separator are equal as paths.
+        assert_eq!(free(Path::new("C:/d/sub"), Path::new("a.eml"), |_| false).to_string_lossy(), r"C:\d\sub\a.eml");
+        let first = |p: &Path| p.to_string_lossy() == r"C:\d\sub\a.eml";
+        assert_eq!(free(Path::new("C:/d/sub"), Path::new("a.eml"), first).to_string_lossy(), r"C:\d\sub\a (2).eml");
+        assert!(same(Path::new("C:/d/A.eml"), Path::new(r"c:\d\a.eml")));
+        assert!(!same(Path::new(r"C:\d\a.eml"), Path::new(r"C:\d\b.eml")));
     }
 
     #[test]
