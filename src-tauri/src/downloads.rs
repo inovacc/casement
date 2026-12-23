@@ -261,11 +261,18 @@ pub(crate) fn refused(app: &AppHandle, view: &Webview) {
     );
     book().keep(view.label(), &text);
     tell(app, text);
+    ask_again(view, page);
+}
+
+/// Takes what the profile keeps about several downloads for the origin of `page` away, so that the engine asks again and is answered by
+/// `watchers.rs`. Done for each new tab at its application's start address: a refusal an earlier build left there is silent for good (read
+/// in ChatGPT's profile on 2026-12-23: `automatic_downloads`, `chatgpt.com`, block, saved 2026-12-10), and a leave given with a folder ends
+/// with its tab. Queued from another thread, so that it reaches the engine after a refusal being answered now.
+pub(crate) fn ask_again(view: &Webview, page: Url) {
     let view = view.clone();
-    // From another thread, so that it reaches the engine after the refusal it takes back.
     tauri::async_runtime::spawn_blocking(move || {
         if let Err(e) = save_several(&view, &page, false) {
-            eprintln!("downloads: the refusal stays in the profile: {e}");
+            eprintln!("downloads: what the profile keeps about several downloads stays: {e}");
         }
     });
 }
