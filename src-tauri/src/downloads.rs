@@ -223,8 +223,10 @@ pub(crate) fn handler(app: AppHandle) -> impl Fn(Webview, DownloadEvent<'_>) -> 
 }
 
 fn ended(app: &AppHandle, view: &str, url: &Url, path: Option<PathBuf>, success: bool) {
-    let Some(run) = book().end(view, url) else { return };
-    let path = path.unwrap_or(run.path);
+    // An end with no start on record is said too (Codex review, 2026-12-23): a download the engine took up again, for one.
+    let run = book().end(view, url);
+    let started_at = run.as_ref().map_or_else(crate::app_state::stamp_now, |r| r.started_at.clone());
+    let path = path.or_else(|| run.map(|r| r.path)).unwrap_or_default();
     // The engine's word that it ended is not enough: the file is looked at.
     let bytes = if success { std::fs::metadata(&path).ok().map(|m| m.len()) } else { None };
     let (what, where_) = ended_lines(&path, bytes, locked(app, view));
@@ -238,7 +240,7 @@ fn ended(app: &AppHandle, view: &str, url: &Url, path: Option<PathBuf>, success:
         let app = app.clone();
         // Off the interface thread: the database can be busy with an import.
         tauri::async_runtime::spawn_blocking(move || {
-            crate::app_state::note_ran(&app, &application, "download", &run.started_at, &text);
+            crate::app_state::note_ran(&app, &application, "download", &started_at, &text);
         });
     }
 }
