@@ -73,7 +73,7 @@ fn keep(d: Decision) {
 
 /// A text as it may leave: the secret filter's redaction of it.
 fn screened(text: &str) -> Result<String, String> {
-    let filter = lumi::host::secret_filter::Filter::default();
+    let filter = crate::secret_rules::filter();
     filter.redact_outbound(text).map(|r| r.text).map_err(|_| "the secret filter could not run, so nothing was sent".to_owned())
 }
 

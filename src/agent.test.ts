@@ -4,7 +4,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 
 import type { PanelHost } from "lumi";
-import { answerLine, CANCELLED, dialogRefusal, helpText, limited, TIMED_OUT } from "./agent";
+import { answerLine, CANCELLED, dialogRefusal, helpText, limited, shownOf, TIMED_OUT } from "./agent";
 
 const never = new Promise<void>(() => {});
 
@@ -33,6 +33,38 @@ describe("a command that opens a file dialog, from the agent channel", () => {
     expect(dialogRefusal("google", "cliente C:\\a\\x.json")).toBeUndefined();
     expect(dialogRefusal("google", "estado")).toBeUndefined();
     expect(await answerLine(host, "/google estado")).toBe("opened");
+  });
+});
+
+describe("what the panel shows of a program's answer", () => {
+  const counted = (n: number) => `(${n} ${n === 1 ? "line" : "lines"} of data, only in the program's answer; /debug on shows them here)`;
+
+  it("keeps the sentences and counts the lines of data", () => {
+    const sample = '{"host":{"size":[1504,933],"at":[0,76]},"page":{"y":0}}';
+    const look = ["Looked at localhost/plan.html for 2500 ms.", sample, sample, "Screenshots: D:\\casement\\agent\\look-b.png"].join("\n");
+    expect(shownOf(look)).toBe(`Looked at localhost/plan.html for 2500 ms.\nScreenshots: D:\\casement\\agent\\look-b.png\n${counted(2)}`);
+  });
+  it("counts data written over several lines, whole or cut", () => {
+    const place = JSON.stringify({ Id: "ShellExcelOnline", links: ["a", "b"] }, null, 2);
+    expect(shownOf(`$.links[3] of call 38257:\n${place}\nThe end.`)).toBe(`$.links[3] of call 38257:\nThe end.\n${counted(7)}`);
+    const cut = "[cut: 40000 characters of 449454; ask for a place inside it]";
+    expect(shownOf(`$ of call 38257:\n{\n  "Id": "Shell\n${cut}`)).toBe(`$ of call 38257:\n${cut}\n${counted(2)}`);
+  });
+  it("counts the same with Windows line ends", () => {
+    const place = JSON.stringify({ Id: "ShellExcelOnline" }, null, 2).replace(/\n/g, "\r\n");
+    expect(shownOf(`$ of call 38257:\r\n${place}\r\nThe end.`)).toBe(`$ of call 38257:\nThe end.\n${counted(3)}`);
+  });
+  it("says what follows a block that never closes", () => {
+    expect(shownOf("{\nPermission denied")).toBe(`Permission denied\n${counted(1)}`);
+    expect(shownOf('[\n  1,\nThe page closed.\nTry again.')).toBe(`The page closed.\nTry again.\n${counted(2)}`);
+  });
+  it("shows the plain value a page gave, and counts one that is data itself", () => {
+    expect(shownOf('{"value":"no esta"}')).toBe("no esta");
+    expect(shownOf('{"value":32}')).toBe("32");
+    expect(shownOf(JSON.stringify({ value: JSON.stringify({ rows: 32 }) }))).toBe(counted(1));
+  });
+  it("leaves sentences as they are, with braces or empty", () => {
+    for (const text of ["Use /tab run [@<app>] <js>.", "[cut: 1 of 2]", "{ not data", "one\n\ntwo", ""]) expect(shownOf(text)).toBe(text);
   });
 });
 

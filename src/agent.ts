@@ -5,6 +5,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { NoteEvent, PanelHost } from "lumi";
+import { debugText, inWords, technicalShown } from "./errors";
 
 type Line = { id: number };
 
@@ -23,7 +24,8 @@ export async function answerLine(host: PanelHost, text: string): Promise<string>
     const word = args.toLocaleLowerCase();
     if (word !== "on" && word !== "off" && word !== "status" && word !== "") return "Use /debug on, /debug off or /debug status.";
     const on = await host.debugMode(word === "on" ? true : word === "off" ? false : undefined);
-    return `Session debug ${on ? "on" : "off"}.`;
+    const said = debugText();
+    return `Session debug ${on ? "on" : "off"}.${said === null ? "" : `\n${said}`}`;
   }
   // `/help`: the commands this channel takes, as the panel lists them (BUGS B-help-not-on-the-agent-channel).
   // `/help <command>`: that command's usage, as the panel knows it. A session cannot open the panel's `/` list, and the list of
@@ -67,6 +69,50 @@ export function helpText(host: PanelHost): string {
   return `Through casement --lumi: ${[...names, ...own].join(", ")}, or a plain question. /help <command> says how one is used.`;
 }
 
+/** The object or array the line `text` is in JSON, or `undefined`. */
+function dataOf(text: string): object | undefined {
+  if (!/^\s*[{[]/.test(text)) return undefined;
+  try {
+    return JSON.parse(text) as object;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * What the panel shows of a program's answer: its sentences. The program gets the whole answer in its reply file; the person is told how
+ * many lines of it are data. `{"value": …}`, the answer of `/tab run`, is shown as its value when that is one plain value.
+ */
+export function shownOf(reply: string): string {
+  const said: string[] = [];
+  let data = 0;
+  // Data written over several lines (`/calls show`): from a line that is only its opening, while the lines are indented, to the one that
+  // is only its closing. A line at the margin is said, so a block that never closes hides nothing after it.
+  let inside = false;
+  for (const line of reply.split(/\r?\n/)) {
+    if (inside && (/^\s/.test(line) || line === "}" || line === "]")) {
+      data += 1;
+      inside = /^\s/.test(line);
+      continue;
+    }
+    inside = line === "{" || line === "[";
+    if (inside) {
+      data += 1;
+      continue;
+    }
+    const value = dataOf(line);
+    if (value === undefined) {
+      said.push(line);
+      continue;
+    }
+    const only = Object.keys(value).length === 1 ? (value as { value?: unknown }).value : undefined;
+    if ((typeof only === "string" && dataOf(only) === undefined) || typeof only === "number" || typeof only === "boolean") said.push(String(only));
+    else data += 1;
+  }
+  if (data > 0) said.push(`(${data} ${data === 1 ? "line" : "lines"} of data, only in the program's answer; /debug on shows them here)`);
+  return said.join("\n");
+}
+
 /** How long a line may run before its caller is told to stop waiting and the next line runs (wave 2, decision 4). */
 export const LINE_LIMIT_MS = 15 * 60 * 1000;
 export const TIMED_OUT: unique symbol = Symbol("timed out");
@@ -106,7 +152,7 @@ export function agentLines(host: PanelHost, note: (event: NoteEvent) => void): (
     cancels.set(id, cancel);
     try {
       const out = await limited(
-        answerLine(host, text).catch((error: unknown) => String(error).replace(/^Error:\s*/, "")),
+        answerLine(host, text).catch((error: unknown) => inWords(error)),
         LINE_LIMIT_MS,
         cancelled,
       );
@@ -116,7 +162,8 @@ export function agentLines(host: PanelHost, note: (event: NoteEvent) => void): (
     } finally {
       cancels.delete(id);
     }
-    const shown = reply.length > 2000 ? `${reply.slice(0, 2000)}…` : reply;
+    const told = technicalShown() ? reply : shownOf(reply);
+    const shown = told.length > 2000 ? `${told.slice(0, 2000)}…` : told;
     note({ kind: "show", note: { id: `agent-line-${id}`, text: `${text}\n\n${shown}`, mark: "a line a program on this computer handed Lumi through casement --lumi; you did not type it" } });
     for (let attempt = 0; attempt < 2; attempt++) {
       try {

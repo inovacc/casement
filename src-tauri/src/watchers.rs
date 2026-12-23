@@ -218,6 +218,10 @@ fn own_domains<'a>(app_id: &str, start_host: &'a str) -> Vec<&'a str> {
 /// `permissions.rs:474`).
 fn answer(app: &AppHandle, view: &Webview<Wry>, kind: PermissionKind) -> Decision {
     let Some(app_id) = crate::tabs::app_for_page_label(app, view.label()) else { return Decision::Deny };
+    // Several files from a page whose files were given a folder, in the Browser too (`/tab downloads to`).
+    if kind == PermissionKind::AutomaticDownloads && crate::downloads::lets_several(view) {
+        return Decision::Allow;
+    }
     if app_id == "browser" {
         return browser_answer(app, view, kind);
     }
@@ -250,6 +254,9 @@ pub fn browser_layer(app: AppHandle) -> impl Fn(Webview<Wry>, PermissionKind) ->
         if carries_pages(view.label()) && within_rate() {
             let url = view.url().ok().map(|u| u.to_string());
             measure::record(&app, uncaught(kind, url.as_deref()));
+            if kind == PermissionKind::AutomaticDownloads {
+                crate::downloads::refused(&app, &view);
+            }
         }
         PermissionResponse::Deny
     }

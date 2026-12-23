@@ -23,6 +23,7 @@ mod chat2chat;
 mod chatgpt_consult;
 mod chatgpt_export;
 mod chatgpt_lumi;
+mod chatgpt_save;
 mod companion;
 mod consent;
 mod control;
@@ -33,7 +34,9 @@ mod devtools;
 mod diagnose;
 mod dial;
 mod dossier;
+mod downloads;
 mod engine;
+mod engine_args;
 mod extensions;
 mod first_start;
 mod gmail_page;
@@ -67,6 +70,7 @@ mod measure;
 mod motus_bin;
 mod observer;
 mod outbound;
+mod outlook_save;
 mod pack_host;
 mod page_clean;
 mod page_context;
@@ -95,6 +99,7 @@ mod release_manifest;
 mod schedule;
 mod sealed;
 mod seam;
+mod secret_rules;
 mod shell;
 mod site_ledger;
 mod site_map;
@@ -419,14 +424,17 @@ pub(crate) async fn phone_turn(app: &AppHandle, text: String) {
 }
 
 /// The composer's message through the library's secret filter: `Ok` when clean; an error naming only the kinds found (never a value) when
-/// held, or when the filter could not read it.
+/// held, and the line of the first one in a text of several, or when the filter could not read it.
 pub(crate) fn composer_screen(text: &str) -> Result<(), String> {
-    use lumi::host::secret_filter::{Filter, Screened, VaultState};
-    match Filter::new().screen_message(text, VaultState::Unavailable) {
+    use lumi::host::secret_filter::{Screened, VaultState};
+    let filter = secret_rules::filter();
+    match filter.screen_message(text, VaultState::Unavailable) {
         Ok(Screened::Clean(_)) => Ok(()),
         Ok(Screened::Held(held)) => {
             let kinds: Vec<String> = held.kinds().iter().map(|k| k.as_str().to_owned()).collect();
-            Err(format!("The message was held on this computer: it contains a secret ({}). Nothing was sent.", kinds.join(", ")))
+            let first = filter.scan(text).ok().and_then(|found| found.first().map(|f| text[..f.span.start].matches('\n').count() + 1));
+            let line = first.filter(|_| text.contains('\n')).map(|n| format!(", line {n}")).unwrap_or_default();
+            Err(format!("The message was held on this computer: it contains a secret ({}{line}). Nothing was sent.", kinds.join(", ")))
         }
         Err(_) => Err("The message was held on this computer: the secret filter could not read it. Nothing was sent.".to_owned()),
     }
@@ -579,6 +587,7 @@ pub fn run() {
             tabs::tab_reload,
             page_dom::tab_dom,
             page_file::tab_file,
+            downloads::tab_downloads,
             page_images::tab_images,
             page_images::images_run,
             knowledge::kb_knowledge,
@@ -723,7 +732,9 @@ pub fn run() {
             let first = theme::resolve(choice, None);
             let declared = app.config().app.windows.clone();
             for config in &declared {
-                let mut builder = WebviewWindowBuilder::from_config(app.handle(), config)?.background_color(theme::panel_of(first));
+                let mut builder = WebviewWindowBuilder::from_config(app.handle(), config)?
+                    .additional_browser_args(crate::engine_args::ENGINE_ARGS)
+                    .background_color(theme::panel_of(first));
                 if config.label == "main" {
                     builder = builder.content_protected(content_protection);
                 }
@@ -828,7 +839,9 @@ pub fn run() {
                 // Transparent (alpha 0, honoured by WebView2 on Windows 8 and newer): where the panel draws nothing, the
                 // content below shows through instead of the webview's own background.
                 with_theme_script(
-                    WebviewBuilder::new("lumi", WebviewUrl::App("lumi.html".into())).background_color(Color(0, 0, 0, 0)),
+                    WebviewBuilder::new("lumi", WebviewUrl::App("lumi.html".into()))
+                        .additional_browser_args(crate::engine_args::ENGINE_ARGS)
+                        .background_color(Color(0, 0, 0, 0)),
                     choice,
                 ),
                 LogicalPosition::new(0.0, 0.0),
@@ -879,6 +892,8 @@ pub fn run() {
             // The scheduler runs the jobs the `schedule` table holds: the rows marked at start once, the interval rows when due.
             // Instagram's collect, when set up here, is the row the table starts with (`schedule.rs`).
             schedule::start(app.handle());
+            // The videos the platform was still processing when Casement closed.
+            video_kb::take_up(app.handle());
             // `casement refine <file or text>` on this first start: the same run a second start hands in (`refine.rs`).
             if let Ok(cwd) = std::env::current_dir() {
                 refine::command_line(app.handle(), std::env::args().skip(1), &cwd);
@@ -942,5 +957,13 @@ mod composer_tests {
         let err = composer_screen(&format!("my card is {card}, pay with it")).unwrap_err();
         assert!(err.contains("Nothing was sent"), "{err}");
         assert!(!err.contains(&card), "the value must not appear in the error");
+    }
+
+    /// Until 2026-12-23 a token passed: the filter knew two kinds only. In a text of several lines the person is told where to look.
+    #[test]
+    fn a_message_with_a_token_is_held_and_the_error_says_the_line_and_not_the_value() {
+        let token = format!("gh{}{}", "p_", "aB3xK9mQ2zLp7WvR4tYn8Cd5Hf6GjS1eU0oI");
+        let err = composer_screen(&format!("read this:\n\nmy key is {token}")).unwrap_err();
+        assert_eq!(err, "The message was held on this computer: it contains a secret (credential, line 3). Nothing was sent.");
     }
 }

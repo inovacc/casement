@@ -24,26 +24,30 @@ const INPUT: &str = "(() => { const all = [...document.querySelectorAll('input[t
 /// The longest the engine is waited for.
 const WAIT: Duration = Duration::from_secs(20);
 
-/// The target word (what follows `@`), when there is one, and the path, as typed, without the quotes around it.
-fn parse(args: &str) -> Result<(Option<&str>, PathBuf), String> {
+/// The target word (what follows `@`), when there is one, and the rest of the line.
+pub(crate) fn split_target(args: &str) -> (Option<&str>, &str) {
     let args = args.trim();
-    let (target, rest) = match args.strip_prefix('@') {
+    match args.strip_prefix('@') {
         Some(after) => {
             let end = after.find(char::is_whitespace).unwrap_or(after.len());
             (Some(&after[..end]), after[end..].trim())
         }
         None => (None, args),
-    };
-    // A quoted path is the whole argument: text after its closing quote, or a quote that never closes, is a wrong use and is
-    // said as one, not as a file that cannot be found (Codex review, 2026-12-22).
-    let path = match rest.strip_prefix('"') {
-        Some(inner) => match inner.find('"') {
-            Some(end) if inner[end + 1..].trim().is_empty() => &inner[..end],
-            _ => return Err(USAGE.to_owned()),
-        },
-        None => rest,
     }
-    .trim();
+}
+
+/// A path as typed, without the quotes around it. A quoted path is the whole text: with words after its closing quote, or a quote
+/// that never closes, it is a wrong use and is said as one, not as a file that cannot be found (Codex review, 2026-12-22).
+pub(crate) fn unquoted(text: &str) -> Option<&str> {
+    let Some(inner) = text.strip_prefix('"') else { return Some(text.trim()) };
+    let end = inner.find('"')?;
+    inner[end + 1..].trim().is_empty().then(|| inner[..end].trim())
+}
+
+/// The target, when there is one, and the path.
+fn parse(args: &str) -> Result<(Option<&str>, PathBuf), String> {
+    let (target, rest) = split_target(args);
+    let path = unquoted(rest).ok_or_else(|| USAGE.to_owned())?;
     if path.is_empty() || target == Some("") {
         return Err(USAGE.to_owned());
     }

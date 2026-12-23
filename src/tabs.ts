@@ -6,6 +6,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { followIcons, tabIcon } from "./icons";
 import { badgeLabel, badgeSpeech } from "./unread";
+import { inWords } from "./errors";
 
 export type TabKind = "home" | "browser" | "site";
 /** `start` is true for a Browser tab whose start page (search box and site grid) is shown. */
@@ -67,7 +68,7 @@ export async function startTabs(onChange: (view: TabsView) => void, onError: (me
     try {
       await invoke(command, args);
     } catch (e) {
-      onError(String(e));
+      onError(inWords(e));
     }
   };
 
@@ -128,6 +129,6 @@ export async function startTabs(onChange: (view: TabsView) => void, onError: (me
     place(await invoke<HomeLayout>("home_state"));
     draw(await invoke<TabsView>("tabs_list"));
   } catch (e) {
-    onError(String(e));
+    onError(inWords(e));
   }
 }

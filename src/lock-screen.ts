@@ -5,6 +5,7 @@
 // error words are shown. Text is set as text, never as markup.
 import { invoke } from "@tauri-apps/api/core";
 import type { TabInfo } from "./tabs";
+import { inWords } from "./errors";
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag);
@@ -56,7 +57,7 @@ form.addEventListener("submit", (ev) => {
   button.disabled = true;
   invoke<string>("lock_unlock", { application: tab.app, account: tab.account, pin: typed })
     .then(() => say(null))
-    .catch((e) => say(String(e).replace(/^Error:\s*/, "")))
+    .catch((e) => say(inWords(e)))
     .finally(() => {
       button.disabled = false;
       box.focus();

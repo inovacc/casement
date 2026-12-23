@@ -690,7 +690,9 @@ fn page_builder(app: &AppHandle, id: u32, profile: &str, url: Url) -> Result<Web
     let reporter = app.clone();
     // The page handles its own drag and drop (a file dropped on an upload area, an element moved): on Windows Tauri takes
     // WebView2's handler unless it is turned off (`tauri-2.12.7/src/webview/mod.rs:1050`).
-    let builder = WebviewBuilder::new(format!("page-{id}"), WebviewUrl::External(url)).disable_drag_drop_handler();
+    let builder = WebviewBuilder::new(format!("page-{id}"), WebviewUrl::External(url))
+        .additional_browser_args(crate::engine_args::ENGINE_ARGS)
+        .disable_drag_drop_handler();
     #[cfg(windows)]
     let builder = if profile == "jira" {
         if let Some(extension_root) = crate::jira_rovo::enabled_extension_root(app)? {
@@ -736,6 +738,8 @@ fn page_builder(app: &AppHandle, id: u32, profile: &str, url: Url) -> Result<Web
         .initialization_script(if without("adjust") { empty() } else { crate::adjust::script() })
         // A request no watcher refused reaches the browser layer: recorded as `uncaught` and refused (27.4).
         .on_permission_request(crate::watchers::browser_layer(app.clone()))
+        // What the page downloads: into the folder chosen for this tab, and its end is said (`downloads.rs`).
+        .on_download(crate::downloads::handler(app.clone()))
         // The browser's own new tab page does not exist in WebView2: a page that moves its tab there ends on an error page
         // (2026-12-09, recorded with `/diagnose act @jira 12 /jira rovo open newtab`: Rovo's new_tab_page.html asked for
         // chrome-search://local-ntp/local-ntp.html and got net::ERR_INVALID_URL). That navigation is refused and the page stays.
@@ -873,6 +877,9 @@ fn create_view(app: &AppHandle, id: u32, profile: &str, url: Url, top: f64) -> R
     let held = with(app, |i| i.tabs.iter().find(|t| t.id == id).and_then(|t| t.app.clone())).ok().flatten();
     if let Some(def) = held.as_deref().and_then(apps::find).or_else(|| apps::app_of_profile(profile)) {
         crate::page_notify::attach(app, &view, id, def);
+        if let Some(start) = def.start.and_then(|start| Url::parse(start).ok()) {
+            crate::downloads::ask_again(&view, &start);
+        }
     }
     Ok(view)
 }
@@ -1368,8 +1375,7 @@ pub(crate) fn open_url(app: &AppHandle, url: Url) -> Result<(), String> {
 
 /// Opens a user-requested HTTPS address in a fresh in-app Browser tab, preserving the current site tab.
 pub(crate) fn open_new_browser_url(app: &AppHandle, url: Url) -> Result<(), String> {
-    tauri::async_runtime::block_on(tab_new(app.clone()))?;
-    tauri::async_runtime::block_on(app_open("browser".to_owned(), Some(url.to_string()), None, app.clone()))
+    tauri::async_runtime::block_on(tab_new(Some(url.to_string()), app.clone()))
 }
 
 /// The address the active tab's page is on now, read from its webview (2026-11-29, BUGS.md B-tab-url-unreadable: a site
@@ -1616,15 +1622,21 @@ fn holds_another(tab_app: Option<&str>, tab_account: Option<&str>, app: &str, ac
     tab_app.is_some_and(|held| held != app || tab_account != account)
 }
 
-/// A new tab, at Home, selected.
+/// A new tab, selected: at Home, or a Browser tab at `address` (BUGS `B-tab-new-takes-no-address`). An address that is not
+/// one is refused before a tab is made.
 #[tauri::command]
-pub(crate) async fn tab_new(app: AppHandle) -> Result<(), String> {
+pub(crate) async fn tab_new(address: Option<String>, app: AppHandle) -> Result<(), String> {
+    let url = address.as_deref().map(crate::normalize).transpose()?;
     with(&app, |i| {
         let id = i.fresh();
         i.tabs.push(Tab::new(id));
         i.active = id;
     })?;
-    changed(&app)
+    changed(&app)?;
+    match url {
+        Some(url) => app_open("browser".to_owned(), Some(url.to_string()), None, app).await,
+        None => Ok(()),
+    }
 }
 
 #[tauri::command]

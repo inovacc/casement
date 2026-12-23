@@ -32,6 +32,8 @@ import { LockForm, openLockForm } from "./lock-form";
 import { openPlatformSetup, PlatformSetup, READY } from "./setup-form";
 import { useEffect, useState } from "react";
 import { LumiPanel, type HostCommand, type NoteEvent, type PanelHost, type ProgressEvent, type TurnAnswer } from "lumi";
+import { answerInWords, debugText, inWords, keepTechnical, switchDebug } from "./errors";
+import { keepKeyboardInField } from "./keyboard";
 
 /** Subscribes to a Tauri event for the panel; the returned function unsubscribes, also when called before `listen` resolves. */
 function subscribe<T>(name: string, listener: (payload: T) => void): () => void {
@@ -48,6 +50,14 @@ function subscribe<T>(name: string, listener: (payload: T) => void): () => void 
 }
 
 let debugOn = false;
+let note: ((event: NoteEvent) => void) | undefined;
+
+/** Shows what `/debug` has to say, the technical text of the last error among it, while `/debug` is on; takes it away when it is off (`errors.ts`). */
+function showLast() {
+  const text = debugText();
+  if (text === null) note?.({ kind: "remove", id: "technical-text" });
+  else note?.({ kind: "show", note: { id: "technical-text", text, mark: "shown because /debug is on; nothing was sent" } });
+}
 
 const host: PanelHost = {
   // `/setup` (spec/13 R-13.31): the card that takes the platform key (`setup-form.tsx`).
@@ -72,6 +82,12 @@ const host: PanelHost = {
   // something wrong in it, is said here without being asked.
   // The shell adds one more: the first time the window was closed to the tray.
   onNote: (listener) => {
+    note = listener;
+    // An error the bar told in words: its technical text comes here, where `/debug` is (`bar.ts`).
+    const offTechnical = subscribe<string>("technical-text", (text) => {
+      keepTechnical(text);
+      showLast();
+    });
     const offRuntimes = runtimeNotes(listener);
     const offWorking = workingNotes(listener);
     const offShell = shellNotes(listener);
@@ -84,6 +100,10 @@ const host: PanelHost = {
     // The import of the person's mail (`src-tauri/src/mail.rs`): how far it is, then what it kept.
     const offMail = subscribe<{ text: string; done: boolean }>("mail-import", (read) => {
       listener({ kind: "show", note: { id: "mail-import", text: read.text, mark: "read on this computer; nothing was sent" } });
+    });
+    // What a page downloads (`src-tauri/src/downloads.rs`): that it began, then where the file is or that there is none.
+    const offDownload = subscribe<{ text: string }>("page-download", (read) => {
+      listener({ kind: "show", note: { id: "page-download", text: read.text, mark: "said by Casement about a file a page downloaded; nothing was sent" } });
     });
     // The export of the ChatGPT history (`src-tauri/src/chatgpt_export.rs`): how far it is, then what it kept.
     const offChatgpt = subscribe<{ text: string }>("chatgpt-export", (read) => {
@@ -129,12 +149,15 @@ const host: PanelHost = {
       offShell();
       offPage();
       offMail();
+      offDownload();
       offChatgpt();
       offConsult();
       offRefine();
       offPair();
       offCompanionQr();
       offCompanionNote();
+      offTechnical();
+      note = undefined;
     };
   },
   capabilities: { stop: false, capture: false, voice: false },
@@ -143,10 +166,13 @@ const host: PanelHost = {
     debugOn = on;
     console.debug("[Lumi debug] diagnostics", on ? "on" : "off");
   },
-  // Session debug is a separate switch: it lazily owns the desktop hand and gates `/learn`.
+  // Session debug is a separate switch: the technical text of the errors, and the desktop hand that `/hand` and `/learn` need.
   debugMode: async (enabled) => {
-    if (enabled === undefined) return invoke<boolean>("lumi_debug_status");
-    return invoke<boolean>("lumi_debug_mode", { enabled });
+    const on = await switchDebug(enabled, (wanted) =>
+      wanted === undefined ? invoke<boolean>("lumi_debug_status") : invoke<boolean>("lumi_debug_mode", { enabled: wanted }),
+    );
+    if (enabled !== undefined) showLast();
+    return on;
   },
   // Closed, the panel's webview shrinks to the edge tab and the page webview reaches the window's right edge (spec/13 R-13.3).
   setCollapsed: (collapsed) => void invoke("lumi_collapse", { collapsed }),
@@ -174,23 +200,23 @@ const host: PanelHost = {
       run: async (args) => {
         if (args.trim().toLowerCase() === "recipes") {
           try { return JSON.stringify(await invoke("lumi_learn_recipes")); }
-          catch (error) { return String(error).replace(/^Error:\s*/, ""); }
+          catch (error) { return inWords(error); }
         }
         const save = /^save\s+([a-z][a-z0-9_-]{0,39})\s+([\s\S]+)$/i.exec(args.trim());
         if (save) {
           try { return JSON.stringify(await invoke("lumi_learn_save", { name: save[1].toLowerCase(), recipe: save[2] })); }
-          catch (error) { return String(error).replace(/^Error:\s*/, ""); }
+          catch (error) { return inWords(error); }
         }
         const replay = /^replay\s+([a-z][a-z0-9_-]{0,39})$/i.exec(args.trim());
         if (replay) {
           try { return JSON.stringify(await invoke("lumi_learn_replay", { name: replay[1].toLowerCase() })); }
-          catch (error) { return String(error).replace(/^Error:\s*/, ""); }
+          catch (error) { return inWords(error); }
         }
         // `/learn type <selector> :: <text>` types into one search field; `/learn search` also sends it.
         const typed = /^(type|search)\s+([\s\S]+?)\s+::\s+(.+)$/i.exec(args.trim());
         if (typed) {
           try { return JSON.stringify(await invoke("lumi_page_type", { selector: typed[2], text: typed[3], send: typed[1].toLowerCase() === "search" })); }
-          catch (error) { return String(error).replace(/^Error:\s*/, ""); }
+          catch (error) { return inWords(error); }
         }
         const click = /^click\s+([\s\S]+)$/i.exec(args.trim());
         if (click) {
@@ -198,7 +224,7 @@ const host: PanelHost = {
             const result = await invoke("lumi_page_click", { selector: click[1] });
             return JSON.stringify(result);
           } catch (error) {
-            return String(error).replace(/^Error:\s*/, "");
+            return inWords(error);
           }
         }
         const match = /^(inspect|script)\s+([\s\S]+)$/i.exec(args.trim());
@@ -208,7 +234,7 @@ const host: PanelHost = {
           const result = await invoke("lumi_learn", { recipe });
           return JSON.stringify(result);
         } catch (error) {
-          return String(error).replace(/^Error:\s*/, "");
+          return inWords(error);
         }
       },
     },
@@ -232,7 +258,7 @@ const host: PanelHost = {
           const result = await invoke("lumi_hand_action", { action, arguments: arguments_ });
           return JSON.stringify(result);
         } catch (error) {
-          return String(error).replace(/^Error:\s*/, "");
+          return inWords(error);
         }
       },
     },
@@ -281,7 +307,7 @@ Use /app <name> [words], or /app close <name>.`;
           if (target.words) return `Opened ${target.label}'s search for “${target.words}” at ${target.address}.`;
           return target.address ? `Opened ${target.label} at ${target.address}.` : `Opened ${target.label}.`;
         } catch (error) {
-          return String(error).replace(/^Error:\s*/, "");
+          return inWords(error);
         }
       },
     },
@@ -316,7 +342,7 @@ Use /app <name> [words], or /app close <name>.`;
               return `The PIN card is open above the message box: type the PIN there to ${request.kind === "off" ? "take the lock off" : "unlock"} ${request.label}.`;
           }
         } catch (error) {
-          return String(error).replace(/^Error:\s*/, "");
+          return inWords(error);
         }
       },
     },
@@ -334,7 +360,7 @@ Use /app <name> [words], or /app close <name>.`;
           if (ticked === null) return "Nothing was swept.";
           return await invoke<string>("action_run", { label: offer.label, from: offer.from, to: offer.to, sources: ticked });
         } catch (error) {
-          return String(error).replace(/^Error:\s*/, "");
+          return inWords(error);
         }
       },
     },
@@ -349,7 +375,7 @@ Use /app <name> [words], or /app close <name>.`;
           if (/^rovo(?:\s|$)/i.test(args.trim())) return await invoke<string>("jira_rovo", { args });
           return await invoke<string>("jira_run", { args });
         }
-        catch (error) { return String(error).replace(/^Error:\s*/, ""); }
+        catch (error) { return inWords(error); }
       },
     },
     // The calibration lab (B-140): a loopback web server with test pages that report what they received; started and stopped
@@ -387,14 +413,14 @@ Use /app <name> [words], or /app close <name>.`;
         const verb = (args.trim().split(/\s+/)[0] ?? "").toLocaleLowerCase();
         const command = verb === "add" || verb === "about" || verb === "list" || verb === "sync" ? "kb_knowledge" : "kb_run";
         try { return await invoke<string>(command, { args }); }
-        catch (error) { return String(error).replace(/^Error:\s*/, ""); }
+        catch (error) { return inWords(error); }
       },
     },
     {
       name: "tab",
       aliases: [],
       line: "Says the address the active tab's page is on now, read from the page itself.",
-      usage: "/tab new | url | look | dom [@<app>] | images [@<app>] [#tag ...] | find <text> | run [@<app>] <javascript> | file [@<app>] <path> | reload [@<app>] | allow camera|microphone",
+      usage: "/tab new [address] | url | look | dom [@<app>] | images [@<app>] [#tag ...] | find <text> | run [@<app>] <javascript> | file [@<app>] <path> | downloads [[@<app>] to <folder>|default] | reload [@<app>] | allow camera|microphone",
       kind: "action",
       run: async (args) => {
         const [first, ...rest] = args.trim().split(/\s+/);
@@ -403,26 +429,35 @@ Use /app <name> [words], or /app close <name>.`;
         // the line as typed, its spaces and line breaks kept
         const line = args.trim().slice((first ?? "").length).trim();
         // `/tab new`: a new tab at Home, selected; the tabs that were open keep their pages (BUGS B-app-open-replaces-the-selected-tab).
-        if (verb === "new" && !text) {
-          try { await invoke("tab_new"); return "Opened a new tab."; }
-          catch (error) { return String(error).replace(/^Error:\s*/, ""); }
+        // `/tab new <address>`: that address in a new Browser tab. The answer does not repeat it: an address can carry a token.
+        if (verb === "new") {
+          try {
+            await invoke("tab_new", { address: text || null });
+            return text ? "Opened the address in a new Browser tab. /tab url says where it is." : "Opened a new tab.";
+          }
+          catch (error) { return inWords(error); }
         }
         // `/tab allow camera|microphone`: the Browser lets the site of its tab use that device (`src-tauri/src/tabs.rs`, `tab_allow`).
         if (verb === "allow" && text) {
           try { return await invoke<string>("tab_allow", { media: text }); }
-          catch (error) { return String(error).replace(/^Error:\s*/, ""); }
+          catch (error) { return inWords(error); }
         }
         // `/tab file [@<app>] <path>`: a file of this computer given to the page's file input (`src-tauri/src/page_file.rs`).
+        // `/tab downloads [[@<app>] to <folder>|default]`: what the pages downloaded, and where a tab's files go (`src-tauri/src/downloads.rs`).
+        if (verb === "downloads") {
+          try { return await invoke<string>("tab_downloads", { args: line }); }
+          catch (error) { return inWords(error); }
+        }
         // `/tab reload [@<app>]`: the engine loads the page again, a hung one too (`tab_reload` in `src-tauri/src/tabs.rs`).
         if (verb === "reload") {
           try { return await invoke<string>("tab_reload", { target: text }); }
-          catch (error) { return String(error).replace(/^Error:\s*/, ""); }
+          catch (error) { return inWords(error); }
         }
         if (verb === "file" && text) {
           try { return await invoke<string>("tab_file", { args: line }); }
-          catch (error) { return String(error).replace(/^Error:\s*/, ""); }
+          catch (error) { return inWords(error); }
         }
-        if (!(verb === "url" || verb === "look" || verb === "dom" || verb === "images" || ((verb === "find" || verb === "run") && text))) return "Use /tab url, /tab look (what the page measures over three seconds, with two screenshots), /tab find <text> (where the page keeps a control with that text), /tab dom [@<app>] (keeps the whole DOM of the page, without script text, field values, typed text in editable areas or values of attributes with secret-looking names, as a compressed file and says where it is), /tab images [@<app>] [#tag ...] (walks the live page and keeps each image of 256 px or more on a side as its own file at its original size, with a row and tags in the database; see /images), or /tab run [@<app>] <javascript> (runs the line in the active tab's page and says its value, or with @<app>, as in /tab run @instagram document.title, in that application's tab without selecting it; print counts and booleans, never a field's value or a token). Also /tab file [@<app>] <path> (gives a file of this computer to the page's file input; nothing is sent), /tab reload [@<app>] (the engine loads the page again, a hung one too), /tab new (a new tab at Home) and /tab allow camera|microphone (the Browser lets the site of its tab use that device).";
+        if (!(verb === "url" || verb === "look" || verb === "dom" || verb === "images" || ((verb === "find" || verb === "run") && text))) return "Use /tab url, /tab look (what the page measures over three seconds, with two screenshots), /tab find <text> (where the page keeps a control with that text), /tab dom [@<app>] (keeps the whole DOM of the page, without script text, field values, typed text in editable areas or values of attributes with secret-looking names, as a compressed file and says where it is), /tab images [@<app>] [#tag ...] (walks the live page and keeps each image of 256 px or more on a side as its own file at its original size, with a row and tags in the database; see /images), or /tab run [@<app>] <javascript> (runs the line in the active tab's page and says its value, or with @<app>, as in /tab run @instagram document.title, in that application's tab without selecting it; print counts and booleans, never a field's value or a token). Also /tab file [@<app>] <path> (gives a file of this computer to the page's file input; nothing is sent), /tab downloads (what the pages downloaded), /tab downloads [@<app>] to <folder> (the files of that tab go there, several in a row too; to default ends it), /tab reload [@<app>] (the engine loads the page again, a hung one too), /tab new (a new tab at Home) and /tab allow camera|microphone (the Browser lets the site of its tab use that device).";
         try {
           if (verb === "run") return await invoke<string>("tab_run", { expression: line });
           if (verb === "dom") return await invoke<string>("tab_dom", { target: line });
@@ -430,7 +465,7 @@ Use /app <name> [words], or /app close <name>.`;
           if (verb === "images") return await invoke<string>("tab_images", { args: line });
           return await (verb === "url" ? invoke<string>("tab_url") : invoke<string>("tab_look", { findText: verb === "find" ? text : null }));
         } catch (error) {
-          return String(error).replace(/^Error:\s*/, "");
+          return inWords(error);
         }
       },
     },
@@ -442,18 +477,18 @@ Use /app <name> [words], or /app close <name>.`;
       kind: "action",
       run: async (args) => {
         try { return await invoke<string>("images_run", { args }); }
-        catch (error) { return String(error).replace(/^Error:\s*/, ""); }
+        catch (error) { return inWords(error); }
       },
     },
     {
       name: "chatgpt",
       aliases: [],
-      line: "Keeps your whole ChatGPT history (every conversation and project) in the chatgpt folder of Casement's data folder, read through the ChatGPT tab.",
-      usage: "/chatgpt export",
+      line: "Keeps your whole ChatGPT history (every conversation and project) in the chatgpt folder of Casement's data folder, read through the ChatGPT tab. save keeps one chat, the one shown or the one at an address, as a markdown file.",
+      usage: "/chatgpt export | save [address of a chat]",
       kind: "action",
       run: async (args) => {
         try { return await invoke<string>("chatgpt_run", { args }); }
-        catch (error) { return String(error).replace(/^Error:\s*/, ""); }
+        catch (error) { return inWords(error); }
       },
     },
     {
@@ -464,7 +499,7 @@ Use /app <name> [words], or /app close <name>.`;
       kind: "action",
       run: async (args) => {
         try { return await invoke<string>("update_run", { args: args.trim() }); }
-        catch (error) { return String(error).replace(/^Error:\s*/, ""); }
+        catch (error) { return inWords(error); }
       },
     },
     {
@@ -475,7 +510,7 @@ Use /app <name> [words], or /app close <name>.`;
       kind: "action",
       run: async (args) => {
         try { return await invoke<string>("companion_run", { args: args.trim() || null }); }
-        catch (error) { return String(error).replace(/^Error:\s*/, ""); }
+        catch (error) { return inWords(error); }
       },
     },
     {
@@ -486,7 +521,7 @@ Use /app <name> [words], or /app close <name>.`;
       kind: "action",
       run: async (args) => {
         try { return await invoke<string>("consult_run", { args }); }
-        catch (error) { return String(error).replace(/^Error:\s*/, ""); }
+        catch (error) { return inWords(error); }
       },
     },
     {
@@ -497,7 +532,7 @@ Use /app <name> [words], or /app close <name>.`;
       kind: "action",
       run: async (args) => {
         try { return await invoke<string>("refine_run", { args }); }
-        catch (error) { return String(error).replace(/^Error:\s*/, ""); }
+        catch (error) { return inWords(error); }
       },
     },
     {
@@ -508,7 +543,7 @@ Use /app <name> [words], or /app close <name>.`;
       kind: "action",
       run: async (args) => {
         try { return await invoke<string>("control_run", { args }); }
-        catch (error) { return String(error).replace(/^Error:\s*/, ""); }
+        catch (error) { return inWords(error); }
       },
     },
     {
@@ -520,7 +555,7 @@ Use /app <name> [words], or /app close <name>.`;
       run: async (args) => {
         if (!args.trim()) return "Use /chat2chat <message> to send exactly that message to the active ChatGPT app, or /chat2chat inspect to inspect visible input-control attributes without sending a message.";
         try { return await invoke<string>("chatgpt_chat2chat", { message: args }); }
-        catch (error) { return String(error).replace(/^Error:\s*/, ""); }
+        catch (error) { return inWords(error); }
       },
     },
     {
@@ -532,8 +567,8 @@ Use /app <name> [words], or /app close <name>.`;
       run: async (args) => {
         try { return await invoke<string>("platform_run", { args }); }
         catch (error) {
-          if (debugOn) console.warn("[Lumi debug] /platform IPC failure", String(error));
-          if (debugOn) return `Diagnóstico de Casement: ${String(error)}. Reinicia Casement; si continúa, comparte este diagnóstico con soporte.`;
+          const told = inWords(error);
+          if (debugOn) return told;
           return "No pude iniciar la consulta del estado de plataforma. Reinicia Casement y vuelve a intentarlo; si continúa, comparte este mensaje con soporte.";
         }
       },
@@ -547,19 +582,19 @@ Use /app <name> [words], or /app close <name>.`;
       kind: "action",
       run: async (args) => {
         try { return await invoke<string>("pagelog_run", { args }); }
-        catch (error) { return String(error).replace(/^Error:\s*/, ""); }
+        catch (error) { return inWords(error); }
       },
     },
     // The calls every page makes, with their answers (`src-tauri/src/calls.rs`): always kept, with no switch; no model reads them.
     {
       name: "calls",
       aliases: ["llamadas"],
-      line: "Shows the web calls the open applications made and what each answered, always kept on this machine: the count per application, the last ones of one, one whole, or the ones whose answer holds a text.",
-      usage: "/calls [app] | /calls show <number> | /calls find <text>",
+      line: "Shows the web calls the open applications made and what each answered, always kept on this machine: the count per application, the last ones of one, one with its answer or one place of that answer (a place is written as /calls find gives it, such as $.items[0].name), or the ones whose answer holds a text.",
+      usage: "/calls [app] | /calls show <number> [place] | /calls find <text>",
       kind: "action",
       run: async (args) => {
         try { return await invoke<string>("calls_run", { args }); }
-        catch (error) { return String(error).replace(/^Error:\s*/, ""); }
+        catch (error) { return inWords(error); }
       },
     },
     // `/schedule` (`src-tauri/src/schedule.rs`): the jobs the application runs by itself are rows of the database; this lists them and
@@ -576,7 +611,7 @@ Use /app <name> [words], or /app close <name>.`;
         try {
           return await invoke<string>("schedule_run", { ...request });
         } catch (error) {
-          return String(error).replace(/^Error:\s*/, "");
+          return inWords(error);
         }
       },
     },
@@ -591,7 +626,7 @@ Use /app <name> [words], or /app close <name>.`;
       usage: `/diagnose [@<app>[:<account>]] [seconds] | ${DIAGNOSE_ACT_USAGE} | /diagnose worker <extension id | name> [seconds] [@<app>] | /diagnose targets [@<app>] | /diagnose last | /diagnose show <id>`,
       kind: "action",
       run: async (args) => {
-        const clean = (error: unknown) => String(error).replace(/^Error:\s*/, "");
+        const clean = (error: unknown) => inWords(error);
         const act = /^act(?:\s+(.*))?$/is.exec(args.trim());
         if (!act) {
           try { return await invoke<string>("diagnose_run", { args }); }
@@ -624,7 +659,7 @@ Use /app <name> [words], or /app close <name>.`;
       kind: "action",
       run: async (args) => {
         try { return await invoke<string>("conversations_run", { args: args.trim() || null }); }
-        catch (error) { return String(error).replace(/^Error:\s*/, ""); }
+        catch (error) { return inWords(error); }
       },
     },
     // The vault (spec/26 R-13.38, R-10.64; specs H-193): its entries by name, group, type and date, never a value. The app runs it in every state of Lumi.
@@ -650,7 +685,7 @@ Use /app <name> [words], or /app close <name>.`;
             if (r.outcome === "no-donor") return `${source}: not found on this computer, 0 brought, 0 already there, 0 failed${r.detail ? ` (${r.detail})` : ""}.`;
             if (r.outcome === "needs-hello") return `${source}: 0 brought, 0 already there, 0 failed; its vault opens with Windows Hello, which this command does not ask.`;
             return `${source}: 0 brought, 0 already there, 1 failed${r.detail ? ` (${r.detail})` : ""}.`;
-          } catch (error) { return String(error).replace(/^Error:\s*/, ""); }
+          } catch (error) { return inWords(error); }
         }
         // `add`, or `add <page>` with no field: the form inside the panel, page, user name and password in one step (B-vault-form-in-lumi).
         const login = /^add(?:\s+(?:site:)?(\S+))?$/i.exec(args.trim());
@@ -670,18 +705,18 @@ Use /app <name> [words], or /app close <name>.`;
           return "The vault form is open above the message box: page, user name and password; the values go to the vault only.";
         }
         try { return await invoke<string>("vault_run", { args: args.trim() || null }); }
-        catch (error) { return String(error).replace(/^Error:\s*/, ""); }
+        catch (error) { return inWords(error); }
       },
     },
     {
       name: "mail",
       aliases: ["correo"],
       line: "Reads your exported mail (Google Takeout .mbox) into database.sqlite in Casement's data folder, searches it by words and by meaning, and lists the employment mail.",
-      usage: "/mail [page [p<N>] <Gmail query, read in the signed-in Gmail app> | page check <Gmail query, the page against the Gmail API> | status [cached or Gmail query] | sync [all, resume or Gmail query] | import [--all] <file.mbox> | search <words> | attachments [message id or row] | source [message id, row or hash start | verify] | meaning | recruiters | jobs [n] | <class> [n]]",
+      usage: "/mail [page [p<N>] <Gmail query, read in the signed-in Gmail app> | page check <Gmail query, the page against the Gmail API> | status [cached or Gmail query] | sync [all, resume or Gmail query] | save @outlook <words of the subject> [#<n>] [to <folder>] | import [--all] <file.mbox> | search <words> | attachments [message id or row] | source [message id, row or hash start | verify] | meaning | recruiters | jobs [n] | <class> [n]]",
       kind: "action",
       run: async (args) => {
         try { return await invoke<string>("mail_run", { args }); }
-        catch (error) { return String(error).replace(/^Error:\s*/, ""); }
+        catch (error) { return inWords(error); }
       },
     },
     {
@@ -692,7 +727,7 @@ Use /app <name> [words], or /app close <name>.`;
       kind: "action",
       run: async (args) => {
         try { return await invoke<string>("google_run", { args }); }
-        catch (error) { return String(error).replace(/^Error:\s*/, ""); }
+        catch (error) { return inWords(error); }
       },
     },
     {
@@ -703,7 +738,7 @@ Use /app <name> [words], or /app close <name>.`;
       kind: "action",
       run: async (args) => {
         try { return await invoke<string>("boletos_run", { args }); }
-        catch (error) { return String(error).replace(/^Error:\s*/, ""); }
+        catch (error) { return inWords(error); }
       },
     },
     {
@@ -714,7 +749,7 @@ Use /app <name> [words], or /app close <name>.`;
       kind: "action",
       run: async (args) => {
         try { return await invoke<string>("hunter_run", { args }); }
-        catch (error) { return String(error).replace(/^Error:\s*/, ""); }
+        catch (error) { return inWords(error); }
       },
     },
     {
@@ -726,7 +761,7 @@ Use /app <name> [words], or /app close <name>.`;
       run: async (args) => {
         try {
           return await invoke<string>("linkedin_run", { args: args.trim() || null });
-        } catch (error) { return String(error).replace(/^Error:\s*/, ""); }
+        } catch (error) { return inWords(error); }
       },
     },
     {
@@ -738,7 +773,7 @@ Use /app <name> [words], or /app close <name>.`;
       run: async (args) => {
         try {
           return await invoke<string>("extension_run", { args: args.trim() || null });
-        } catch (error) { return String(error).replace(/^Error:\s*/, ""); }
+        } catch (error) { return inWords(error); }
       },
     },
     {
@@ -750,7 +785,7 @@ Use /app <name> [words], or /app close <name>.`;
       run: async (args) => {
         try {
           return await invoke<string>("instagram_run", { args: args.trim() || null });
-        } catch (error) { return String(error).replace(/^Error:\s*/, ""); }
+        } catch (error) { return inWords(error); }
       },
     },
     {
@@ -764,7 +799,7 @@ Use /app <name> [words], or /app close <name>.`;
       run: async (args) => {
         try {
           return await invoke<string>("links_run", { args: args.trim() || null });
-        } catch (error) { return String(error).replace(/^Error:\s*/, ""); }
+        } catch (error) { return inWords(error); }
       },
     },
     {
@@ -776,7 +811,7 @@ Use /app <name> [words], or /app close <name>.`;
       run: async (args) => {
         try {
           return await invoke<string>("peers_run", { args: args.trim() || null });
-        } catch (error) { return String(error).replace(/^Error:\s*/, ""); }
+        } catch (error) { return inWords(error); }
       },
     },
     {
@@ -793,7 +828,7 @@ Use /app <name> [words], or /app close <name>.`;
           const head = `Collector ${r.on ? "on" : "off"} · ${r.count} exchanges · ${kb(r.sent_bytes)} sent · ${kb(r.received_bytes)} received · ${r.folder}${r.unwritten ? ` · ${r.unwritten} could not be written` : ""}`;
           const rows = r.last.map((l) => `${l.at} · ${l.purpose} · ${l.status ?? l.failure} · ${kb(l.out)} out · ${kb(l.in)} in${l.images ? ` · ${l.images} file(s)` : ""} · ${l.ms} ms · ${l.folder}`);
           return [head, ...rows].join("\n");
-        } catch (error) { return String(error).replace(/^Error:\s*/, ""); }
+        } catch (error) { return inWords(error); }
       },
     },
     {
@@ -807,7 +842,7 @@ Use /app <name> [words], or /app close <name>.`;
           const rows = await invoke<{ at: string; host: string; outcome: string; pressed: string | null }[]>("consent_recent");
           if (!rows.length) return "No cookie banner was decided since Casement started.";
           return rows.map((r) => `${r.at} · ${r.host} · ${r.outcome}${r.pressed ? ` · pressed "${r.pressed}"` : ""}`).join("\n");
-        } catch (error) { return String(error).replace(/^Error:\s*/, ""); }
+        } catch (error) { return inWords(error); }
       },
     },
     {
@@ -818,7 +853,7 @@ Use /app <name> [words], or /app close <name>.`;
       kind: "action",
       run: async () => {
         try { return await invoke<string>("seen_run"); }
-        catch (error) { return String(error).replace(/^Error:\s*/, ""); }
+        catch (error) { return inWords(error); }
       },
     },
     {
@@ -829,7 +864,7 @@ Use /app <name> [words], or /app close <name>.`;
       kind: "action",
       run: async (args) => {
         try { return await invoke<string>("devtools_open", { args }); }
-        catch (error) { return String(error).replace(/^Error:\s*/, ""); }
+        catch (error) { return inWords(error); }
       },
     },
     // Light and dark (PROPOSED, spec/13 section 4.4, R-13.46): `/theme system|light|dark` names the value, `/theme` alone answers with the current
@@ -855,7 +890,7 @@ Use /app <name> [words], or /app close <name>.`;
         try {
           return await invoke<string>("map_run", { args });
         } catch (error) {
-          return String(error);
+          return inWords(error);
         }
       },
     },
@@ -872,7 +907,7 @@ Use /app <name> [words], or /app close <name>.`;
         try {
           return await invoke<string>("sitemap_run", { args });
         } catch (error) {
-          return String(error);
+          return inWords(error);
         }
       },
     },
@@ -886,7 +921,7 @@ Use /app <name> [words], or /app close <name>.`;
       kind: "action",
       run: async (args) => {
         try { return await invoke<string>("sources_run", { args }); }
-        catch (error) { return String(error).replace(/^Error:\s*/, ""); }
+        catch (error) { return inWords(error); }
       },
     },
     // A person's file on one matter, kept on D:\casement\dossiers (src-tauri/src/dossier.rs): its mail and WhatsApp chats, read by Lumi.
@@ -900,7 +935,7 @@ Use /app <name> [words], or /app close <name>.`;
         try {
           return await invoke<string>("dossier_run", { args });
         } catch (error) {
-          return String(error);
+          return inWords(error);
         }
       },
     },
@@ -970,7 +1005,13 @@ Use /app <name> [words], or /app close <name>.`;
       kind: "action",
       run: (args) => startupCommand(args),
     },
-  ] satisfies HostCommand[]).map(withWorking),
+  ] satisfies HostCommand[]).map(withWorking).map((command) => ({
+    ...command,
+    run: async (args: string) => {
+      const answer = await command.run(args);
+      return typeof answer === "string" ? answerInWords(answer) : answer;
+    },
+  })),
 };
 
 const labels: Record<string, string> = { page_read: "Reading the open page" };
@@ -989,6 +1030,7 @@ function Panel() {
   return <LumiPanel key={round} host={host} flags={{ "q-26-26": true }} locale="en" context="Browser: the open page" toolLabel={(id) => labels[id] ?? id} />;
 }
 
+keepKeyboardInField();
 createRoot(document.getElementById("root")!).render(
   <>
     <Panel />

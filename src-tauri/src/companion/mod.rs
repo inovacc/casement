@@ -281,7 +281,7 @@ impl Wiring {
             items: AtomicUsize::new(0),
             seq: AtomicU64::new(0),
             chat: Chat::default(),
-            filter: Filter::new(),
+            filter: crate::secret_rules::filter(),
             turn,
             login: Mutex::new(None),
         })

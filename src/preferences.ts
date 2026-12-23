@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { inWords } from "./errors";
 
 type Capability = "page_read" | "page_actions" | "request_control" | "microphone";
 type CapabilityName = "page-read" | "page-actions" | "request-control" | "microphone";
@@ -74,7 +75,7 @@ function actionValue(word: string): boolean | "status" | undefined {
 }
 
 function readable(error: unknown): string {
-  return String(error).replace(/^Error:\s*/, "");
+  return inWords(error);
 }
 
 async function runPreference(args: string): Promise<string> {

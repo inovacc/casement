@@ -3,8 +3,8 @@
 //! use", "todo tiene que estar encendido"). Every page webview a tab makes is attached here when it is made, and there is no switch.
 //! No model reads what is kept and no client is generated from it.
 //!
-//! Mechanism: the engine's developer protocol, as `devtools.rs`: `Network.requestWillBeSent`, `responseReceived`, `loadingFinished`
-//! and `loadingFailed`; when a data call or a document ends, `Network.getResponseBody`. The interface thread only folds the events
+//! Mechanism: the engine's developer protocol, as `devtools.rs`: `Network.requestWillBeSent` and its `ExtraInfo` (only whether a
+//! cookie went), `responseReceived`, `loadingFinished` and `loadingFailed`; when a data call or a document ends, `Network.getResponseBody`. The interface thread only folds the events
 //! ([`Book`]); a writer thread takes the secrets out ([`clean`]) and writes the rows in batches to the `calls` domain of the broker.
 //! Nothing else may send `Network.disable` to a page: it would end this capture (`observer.rs` and `diagnose.rs` no longer do).
 //!
@@ -17,7 +17,7 @@
 //!
 //! `unsafe`: as in `devtools.rs`; every block has its `SAFETY` line. Windows only; on another system nothing is captured.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, LazyLock};
@@ -149,6 +149,14 @@ impl Call {
         self.mime = text(response, "mimeType");
         self.headers = response.get("headers").cloned().unwrap_or(Value::Null);
     }
+
+    /// Keeps that a cookie went with the call, and never which: who reads the call has to know that it needs the session.
+    fn with_cookie(&mut self) {
+        if !self.sent_headers.is_object() {
+            self.sent_headers = serde_json::json!({});
+        }
+        self.sent_headers["Cookie"] = Value::from(GONE);
+    }
 }
 
 /// What one event asks of the caller.
@@ -171,6 +179,8 @@ pub(crate) struct Book {
     early: Vec<String>,
     adopted: bool,
     first: Option<First>,
+    /// The requests that carry a cookie, told before the request itself.
+    cookies: HashSet<String>,
 }
 
 /// The first document of a page, when its request began before the page was attached.
@@ -182,6 +192,13 @@ struct First {
 
 fn text(v: &Value, key: &str) -> String {
     v.get(key).and_then(Value::as_str).unwrap_or_default().to_owned()
+}
+
+/// Whether a request went with a cookie, from what the engine tells of its headers on the wire.
+fn sent_cookie(p: &Value) -> bool {
+    let named = p.get("headers").and_then(Value::as_object).is_some_and(|h| h.keys().any(|name| name.eq_ignore_ascii_case("cookie")));
+    let let_through = |c: &Value| c.get("blockedReasons").and_then(Value::as_array).is_none_or(Vec::is_empty);
+    named || p.get("associatedCookies").and_then(Value::as_array).is_some_and(|all| all.iter().any(let_through))
 }
 
 fn web(url: &str) -> bool {
@@ -252,14 +269,33 @@ impl Book {
             return Step::Nothing;
         }
         match event {
+            // The request's own event leaves the cookie out, and either of the two may come first.
+            "Network.requestWillBeSentExtraInfo" => {
+                if sent_cookie(p) {
+                    if let Some(call) = self.open.get_mut(&id) {
+                        call.with_cookie();
+                    } else {
+                        if self.cookies.len() >= OPEN_MAX {
+                            self.cookies.clear();
+                        }
+                        self.cookies.insert(id);
+                    }
+                }
+                Step::Nothing
+            }
             "Network.requestWillBeSent" => {
                 let Some(request) = p.get("request") else { return Step::Nothing };
                 let url = text(request, "url");
                 let mut over = Vec::new();
+                let mut cookie = self.cookies.remove(&id);
                 // A redirect repeats the id: the call before it ended with the redirect's answer.
                 if let (Some(mut before), Some(answer)) = (self.open.remove(&id), p.get("redirectResponse")) {
                     before.response(answer);
-                    over.push(before.ended().noted("redirected"));
+                    // One id for both: the cookie heard for the first may be the second's, so both say it.
+                    let named = before.sent_headers.get("Cookie").is_some();
+                    cookie |= named;
+                    // The engine may tell of the first one's cookie after this, when it is already written.
+                    over.push(before.ended().noted(if named { "redirected" } else { "redirected; a cookie heard late is not named" }));
                 }
                 if web(&url) {
                     let mut call = Call::new(&text(p, "type"), &url);
@@ -270,6 +306,9 @@ impl Book {
                     if packed(&call.sent_headers) {
                         call.sent = None;
                         call.packed = request.pointer("/postDataEntries/0/bytes").and_then(Value::as_str).map(str::to_owned);
+                    }
+                    if cookie {
+                        call.with_cookie();
                     }
                     if call.kind == "Document" && !self.adopted {
                         self.documents.push(id.clone());
@@ -293,7 +332,10 @@ impl Book {
                 // A call that began before the page was attached (its first document) has no request here.
                 let url = text(response, "url");
                 if !self.open.contains_key(&id) && web(&url) {
-                    let call = Call::new(&text(p, "type"), &url).noted("began before the page was attached");
+                    let mut call = Call::new(&text(p, "type"), &url).noted("began before the page was attached");
+                    if self.cookies.remove(&id) {
+                        call.with_cookie();
+                    }
                     self.open.insert(id.clone(), call);
                 }
                 if let Some(call) = self.open.get_mut(&id) {
@@ -333,21 +375,25 @@ impl Book {
 const NAMES: &str = "passw|senha|secret|token|api[-_]?key|authorization|cookie|csrf|xsrf|credential|session[-_]?id|sessid|card[-_]?number|private[-_]?key|signature|jwt|code_verifier";
 
 fn made(pattern: &str) -> Regex {
-    // The patterns are constants of this file; `every_pattern_compiles` reads each one.
+    // The patterns are constants of this file; the first text `clean` reads makes them all, in the tests too.
     Regex::new(&pattern.replace("NAMES", NAMES)).expect("a pattern of calls.rs")
 }
 
-/// Each place a secret is written, as the pattern and what replaces the match.
+/// Each place a secret is written, as the pattern and what replaces the match. A text that was JSON is still JSON afterwards: a
+/// backslash that escapes the closing quote is never taken (web2api, 2026-12-23: what learns from the answers parses them).
 static PLACES: LazyLock<Vec<(Regex, String)>> = LazyLock::new(|| {
     let name = r#"(?:[^"\\\s]{0,60}(?:NAMES)[^"\\\s]{0,40}|pin|sid|otp|cvv|cvc)"#;
-    vec![
-        // "name":"value" of JSON, in a JSON body or inside a page's script.
-        (made(&format!(r#"(?i)("{name}"\s*:\s*")(?:[^"\\]|\\.)*""#)), format!("${{1}}{GONE}\"")),
-        // The same one level down: JSON written inside a JSON string.
-        (made(&format!(r#"(?i)(\\"{name}\\"\s*:\s*\\")[^"\\]*"#)), format!("${{1}}{GONE}")),
-        // A code that is a number.
+    let mut places = vec![
+        // "name":"value" of JSON, in a JSON body or inside a page's script. A long answer may end before the closing quote.
+        (made(&format!(r#"(?i)("{name}"\s*:\s*")(?:[^"\\]|\\.)*"?"#)), format!("${{1}}{GONE}\"")),
+        // The same one level down, JSON written inside a JSON string, where a quote of the value is `\\\"`; and further down.
+        (made(&format!(r#"(?i)(\\"{name}\\"\s*:\s*\\")(?:\\{{4}}|\\{{3}}"|\\[^"]|[^"\\])*"#)), format!("${{1}}{GONE}")),
+        (made(&format!(r#"(?i)(\\{{3,}}"{name}\\{{3,}}"\s*:\s*\\{{3,}}")(?:[^"\\]|\\+[^"\\])*"#)), format!("${{1}}{GONE}")),
+        // A code that is a number, whole: its fraction and its exponent too.
         (
-            made(r#"(?i)("(?:[^"\\\s]{0,40}(?:passw|senha|card[-_]?number)[^"\\\s]{0,40}|pin|otp|cvv|cvc)"\s*:\s*)-?\d+"#),
+            made(
+                r#"(?i)("(?:[^"\\\s]{0,40}(?:passw|senha|card[-_]?number)[^"\\\s]{0,40}|pin|otp|cvv|cvc)"\s*:\s*)-?\d+(?:\.\d+)?(?:e[+-]?\d+)?"#,
+            ),
             format!("${{1}}\"{GONE}\""),
         ),
         // JSON inside a form field, percent-encoded.
@@ -355,19 +401,35 @@ static PLACES: LazyLock<Vec<(Regex, String)>> = LazyLock::new(|| {
             made(r"(?i)(%22[^%&\s]{0,60}(?:NAMES)[^%&\s]{0,40}%22%3A(?:%20)?%22)(?:[^%&\s]|%[013-9a-f][0-9a-f]|%2[013-9a-f])*"),
             format!("${{1}}{GONE}"),
         ),
-        // name=value of an address or of a form.
+        // name=value of an address or of a form, also where a script writes `&` and `=` as \u0026 and \u003d.
         (
-            made(r#"(?i)((?:^|[?&;#])(?:[^=&?#\s]{0,60}(?:NAMES)[^=&\s]{0,40}|pin|sid|otp|cvv|cvc|code)=)[^&#\s"'<]+"#),
+            made(
+                r#"(?i)((?:^|[?&;#]|\\+u0026)(?:[^=&?#\s]{0,60}(?:NAMES)[^=&\s]{0,40}|pin|sid|otp|cvv|cvc|code)(?:=|\\+u003d))(?:[^&#\s"'<\\]|\\+[^"'\\\s])+"#,
+            ),
             format!("${{1}}{GONE}"),
         ),
         // A field of a multipart form.
         (made(r#"(?i)(name="[^"]{0,60}(?:NAMES)[^"]{0,40}"\r?\n(?:[^\r\n]+\r?\n)*\r?\n)[^\r\n]+"#), format!("${{1}}{GONE}")),
-        // A field or a meta of a page.
-        (made(r#"(?i)(name=["'][^"']{0,60}(?:NAMES)[^"']{0,40}["'][^>]{0,300}?(?:value|content)=["'])[^"']+"#), format!("${{1}}{GONE}")),
         // By shape, wherever they are.
         (made(r"(?i)(bearer\s+)[a-z0-9._~+/=-]{12,}"), format!("${{1}}{GONE}")),
         (made(r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*)*"), GONE.to_owned()),
-    ]
+    ];
+    // A field or a meta of a page, its name before its value or after it. The quotes are those of HTML, or those of HTML inside a JSON
+    // string: `\"`, or \u0022 where a script escapes them.
+    let named = r#"name=(?:\\*["']|\\+u0022)[^"'\\]{0,60}(?:NAMES)[^"'\\]{0,40}(?:\\*["']|\\+u0022)"#;
+    for (quote, value) in [
+        ("\"", r#"[^"]+"#),
+        ("'", "[^']+"),
+        (r#"\\+""#, r#"(?:[^"\\]|\\+[^"\\])+"#),
+        (r"\\+u0022", r#"(?:[^"\\]|\\+[^"\\u]|\\+u(?:[^0]|0[^0]|00[^2]|002[^2]))+"#),
+    ] {
+        places.push((made(&format!(r"(?i)({named}[^>]{{0,300}}?(?:value|content)={quote}){value}")), format!("${{1}}{GONE}")));
+        places.push((
+            made(&format!(r"(?i)((?:value|content)={quote}){value}({quote}[^<>]{{0,300}}?{named})")),
+            format!("${{1}}{GONE}${{2}}"),
+        ));
+    }
+    places
 });
 
 static SECRET_HEADER: LazyLock<Regex> = LazyLock::new(|| made(r"(?i)NAMES|auth|session|key"));
@@ -458,18 +520,18 @@ fn cut(mut body: String, max: usize) -> (String, bool) {
     (body, true)
 }
 
-/// The answer's text out of what `Network.getResponseBody` or `Page.getResourceContent` gave.
-fn body_of(answer: &str) -> Option<String> {
+/// The answer's text out of what `Network.getResponseBody` or `Page.getResourceContent` gave, and whether only its start was read.
+fn body_of(answer: &str) -> Option<(String, bool)> {
     use base64::Engine as _;
     let v: Value = serde_json::from_str(answer).ok()?;
     let body = v.get("body").or_else(|| v.get("content"))?.as_str()?;
     if v.get("base64Encoded").and_then(Value::as_bool) != Some(true) {
-        return Some(body.to_owned());
+        return Some((body.to_owned(), false));
     }
     // Only the start that fits [`ANSWER_MAX`] is decoded, in whole groups of four characters; the rest would be cut anyway.
-    let body = body.get(..body.len().min(PACKED_MAX) / 4 * 4)?;
-    let bytes = base64::engine::general_purpose::STANDARD.decode(body).ok()?;
-    Some(String::from_utf8_lossy(&bytes).into_owned())
+    let start = body.get(..body.len().min(PACKED_MAX) / 4 * 4)?;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(start).ok()?;
+    Some((String::from_utf8_lossy(&bytes).into_owned(), body.len() > PACKED_MAX))
 }
 
 /// A call of a tab, on its way to the writer.
@@ -504,7 +566,10 @@ impl Row {
             }
             notes.push_str(why);
         };
-        let (mut sent, mut answer) = (call.sent.take(), call.answer.take().and_then(|a| body_of(&a)));
+        let read = call.answer.take().and_then(|a| body_of(&a));
+        // Told here: a secret replaced may shorten what was read to less than the limit.
+        let short = read.as_ref().is_some_and(|(_, short)| *short);
+        let (mut sent, mut answer) = (call.sent.take(), read.map(|(text, _)| text));
         if let Some(bytes) = call.packed.take() {
             sent = unpacked(&bytes);
             if sent.is_none() {
@@ -529,7 +594,7 @@ impl Row {
         });
         let answer = answer.map(|s| {
             let (s, was_cut) = cut(clean(&s), ANSWER_MAX);
-            if was_cut {
+            if was_cut || short {
                 note("answer cut");
             }
             s
@@ -672,6 +737,36 @@ fn prune(broker: &Broker) -> Result<(), String> {
     })
 }
 
+/// The JSON of an answer. Some sites put a guard line before it (`)]}'`).
+fn json_of(body: &str) -> Option<Value> {
+    serde_json::from_str(&body[body.find(['{', '['])?..]).ok()
+}
+
+/// The part of a place that goes to the name `k` of an object: `.name`, or `["a.b"]` for a name that would read as something else.
+fn step(k: &str) -> String {
+    let plain = !k.is_empty() && !k.contains(|c: char| c.is_whitespace() || matches!(c, '.' | '[' | ']' | '"'));
+    if plain {
+        format!(".{k}")
+    } else {
+        format!("[{}]", Value::from(k))
+    }
+}
+
+/// What stands at the place `rest` of `v`, with `rest` written as [`places`] writes it after the `$`.
+fn at_place<'a>(v: &'a Value, rest: &str) -> Option<&'a Value> {
+    if rest.is_empty() {
+        return Some(v);
+    }
+    match v {
+        Value::Object(all) => all.iter().find_map(|(k, v)| at_place(v, rest.strip_prefix(step(k).as_str())?)),
+        Value::Array(all) => {
+            let (i, rest) = rest.strip_prefix('[')?.split_once(']')?;
+            at_place(all.get(i.parse::<usize>().ok()?)?, rest)
+        }
+        _ => None,
+    }
+}
+
 /// The places of a JSON answer whose value holds `words`, as paths (`$.items[0].name`), five at most.
 fn places(body: &str, words: &str) -> Vec<String> {
     fn walk(v: &Value, at: &str, words: &str, out: &mut Vec<String>) {
@@ -679,7 +774,7 @@ fn places(body: &str, words: &str) -> Vec<String> {
             return;
         }
         match v {
-            Value::Object(all) => all.iter().for_each(|(k, v)| walk(v, &format!("{at}.{k}"), words, out)),
+            Value::Object(all) => all.iter().for_each(|(k, v)| walk(v, &format!("{at}{}", step(k)), words, out)),
             Value::Array(all) => all.iter().enumerate().for_each(|(i, v)| walk(v, &format!("{at}[{i}]"), words, out)),
             Value::String(s) if s.to_lowercase().contains(words) => out.push(at.to_owned()),
             Value::Number(n) if n.to_string() == words => out.push(at.to_owned()),
@@ -687,9 +782,7 @@ fn places(body: &str, words: &str) -> Vec<String> {
         }
     }
     let mut out = Vec::new();
-    // Some sites put a guard line before the JSON (`)]}'`).
-    let json = body.find(['{', '[']).map_or("", |i| &body[i..]);
-    if let Ok(v) = serde_json::from_str::<Value>(json) {
+    if let Some(v) = json_of(body) {
         walk(&v, "$", &words.to_lowercase(), &mut out);
     }
     out
@@ -711,15 +804,27 @@ fn line((seq, at, app, kind, method, url, status, chars, note): &Head) -> String
     format!("{seq} {} {app} {kind} {method} {status} {short} [{answer}]{note}", at.get(11..19).unwrap_or(at))
 }
 
-const USAGE: &str = "Usage: /calls [app] | /calls show <number> | /calls find <text>";
+const USAGE: &str = "Usage: /calls [app] | /calls show <number> [place] | /calls find <text>";
+/// Characters shown of each part of a call.
+const PART_MAX: usize = 4_000;
+/// Characters shown of one place of an answer.
+const PLACE_MAX: usize = 40_000;
 
-/// `/calls`: what is kept, the last data calls of an application, one call whole, or the calls whose answer holds a text.
+/// `/calls`: what is kept, the last data calls of an application, one call, one place of its answer, or the calls whose answer holds a text.
 fn answer(broker: &Broker, args: &str, dropped: u64) -> Result<String, String> {
     let args = args.trim();
     let (word, rest) = args.split_once(char::is_whitespace).map_or((args, ""), |(a, b)| (a, b.trim()));
     match word {
         "" => summary(broker, dropped),
-        "show" => show(broker, rest.parse().map_err(|_| USAGE.to_owned())?),
+        "show" => {
+            let (seq, place) = rest.split_once(char::is_whitespace).map_or((rest, ""), |(a, b)| (a, b.trim()));
+            let seq = seq.parse().map_err(|_| USAGE.to_owned())?;
+            if place.is_empty() {
+                show(broker, seq)
+            } else {
+                show_place(broker, seq, place)
+            }
+        }
         "find" if rest.is_empty() => Err(USAGE.to_owned()),
         "find" => find(broker, rest),
         app if rest.is_empty() => of_app(broker, &app.to_lowercase()),
@@ -772,8 +877,14 @@ fn show(broker: &Broker, seq: i64) -> Result<String, String> {
             .query_row(&sql, params![seq], |r| {
                 let part = |name: &str, body: Option<String>| {
                     let body = body.unwrap_or_else(|| "none kept".to_owned());
-                    let shown: String = body.chars().take(4_000).collect();
-                    let more = if shown.len() < body.len() { "\n[the rest is in the database]" } else { "" };
+                    let shown: String = body.chars().take(PART_MAX).collect();
+                    let more = if shown.len() == body.len() {
+                        String::new()
+                    } else if name == "Answer" {
+                        format!("\n[cut: `/calls show {seq} <place>` gives one place of a JSON answer, as `/calls find` writes it, such as $.items[0]; $ is all of it]")
+                    } else {
+                        "\n[cut: the rest is in the database]".to_owned()
+                    };
                     format!("\n\n{name}:\n{shown}{more}")
                 };
                 let ms: i64 = r.get(13)?;
@@ -790,6 +901,33 @@ fn show(broker: &Broker, seq: i64) -> Result<String, String> {
             .map_err(|e| e.to_string())?;
         found.ok_or_else(|| format!("No call {seq} is kept."))
     })
+}
+
+/// One place of the answer of call `seq`: a text as it is, anything else as JSON.
+fn show_place(broker: &Broker, seq: i64, place: &str) -> Result<String, String> {
+    use rusqlite::OptionalExtension as _;
+    let kept: Option<Option<String>> = broker.shell_read(DOMAIN, |conn| {
+        conn.query_row("SELECT response_body FROM page_call WHERE seq = ?1", params![seq], |r| r.get(0))
+            .optional()
+            .map_err(|e| e.to_string())
+    })?;
+    let body = kept.ok_or_else(|| format!("No call {seq} is kept."))?.ok_or_else(|| format!("No answer of call {seq} is kept."))?;
+    let whole = json_of(&body).ok_or_else(|| format!("The answer of call {seq} is not JSON, so it has no places."))?;
+    let found = place
+        .strip_prefix('$')
+        .and_then(|rest| at_place(&whole, rest))
+        .ok_or_else(|| format!("The answer of call {seq} has nothing at {place}. `/calls find <text>` says the places of a text."))?;
+    let told = match found {
+        Value::String(s) => s.clone(),
+        other => serde_json::to_string_pretty(other).map_err(|e| e.to_string())?,
+    };
+    let shown: String = told.chars().take(PLACE_MAX).collect();
+    let more = if shown.len() < told.len() {
+        format!("\n[cut: {PLACE_MAX} characters of {}; ask for a place inside it]", told.chars().count())
+    } else {
+        String::new()
+    };
+    Ok(format!("{place} of call {seq}:\n{shown}{more}"))
 }
 
 fn find(broker: &Broker, words: &str) -> Result<String, String> {
@@ -814,7 +952,7 @@ fn find(broker: &Broker, words: &str) -> Result<String, String> {
     })
 }
 
-/// `/calls [app] | show <number> | find <text>`.
+/// `/calls [app] | show <number> [place] | find <text>`.
 #[tauri::command]
 pub(crate) async fn calls_run(args: String, app: AppHandle) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -836,7 +974,13 @@ pub(crate) fn attach(app: &AppHandle, page: &Webview, tab: u32) {
     use webview2_com::{take_pwstr, CallDevToolsProtocolMethodCompletedHandler, DevToolsProtocolEventReceivedEventHandler};
     use windows::core::{HSTRING, PWSTR};
 
-    const EVENTS: [&str; 4] = ["Network.requestWillBeSent", "Network.responseReceived", "Network.loadingFinished", "Network.loadingFailed"];
+    const EVENTS: [&str; 5] = [
+        "Network.requestWillBeSentExtraInfo",
+        "Network.requestWillBeSent",
+        "Network.responseReceived",
+        "Network.loadingFinished",
+        "Network.loadingFailed",
+    ];
 
     /// One protocol method asked of the engine, and what is done with its answer. On the interface thread only.
     fn ask(core: &ICoreWebView2, method: &str, params: &Value, done: impl FnOnce(Result<String, String>) + 'static) {
@@ -983,6 +1127,23 @@ mod tests {
         assert!(b.open.is_empty());
     }
 
+    /// Until 2026-12-23 a call that went with the session's cookie was kept as one that needs no session.
+    #[test]
+    fn a_call_that_went_with_a_cookie_says_so_and_never_keeps_it() {
+        let extra = |id: &str| json!({ "requestId": id, "headers": { "cookie": "sid=abc" }, "associatedCookies": [] });
+        let blocked = json!({ "requestId": "3", "headers": {}, "associatedCookies": [{ "blockedReasons": ["SameSiteLax"] }] });
+        let mut b = Book::default();
+        b.accept("Network.requestWillBeSentExtraInfo", &extra("1"));
+        for id in ["1", "2", "3"] {
+            b.accept("Network.requestWillBeSent", &sent(id, "Fetch", "https://s.example/x"));
+        }
+        b.accept("Network.requestWillBeSentExtraInfo", &extra("2"));
+        b.accept("Network.requestWillBeSentExtraInfo", &blocked);
+        let kept = |id: &str| clean_headers(&b.open[id].sent_headers);
+        assert_eq!([kept("1"), kept("2"), kept("3")], [r#"{"Cookie":"[redacted]"}"#, r#"{"Cookie":"[redacted]"}"#, "{}"]);
+        assert!(b.cookies.is_empty());
+    }
+
     #[test]
     fn a_redirect_a_failure_and_a_call_seen_late_are_each_a_call() {
         let mut b = Book::default();
@@ -1065,10 +1226,13 @@ mod tests {
         // A body past what the limit takes in base64 is not decoded at all; an answer is decoded only up to the limit.
         assert!(unpacked(&"A".repeat(PACKED_MAX + 4)).is_none());
         let long = format!(r#"{{"body":"{}","base64Encoded":true}}"#, "QUJD".repeat(PACKED_MAX / 4 + 10));
-        let read = body_of(&long).unwrap();
+        let (read, short) = body_of(&long).unwrap();
+        assert!(short, "the rest was not read, and it is said");
         assert_eq!(read.len(), PACKED_MAX / 4 * 3, "whole groups up to the limit, no more");
         assert!(read.starts_with("ABCABC"));
-        assert_eq!(body_of(r#"{"body":"QUJD","base64Encoded":true}"#).as_deref(), Some("ABC"));
+        assert_eq!(body_of(r#"{"body":"QUJD","base64Encoded":true}"#), Some(("ABC".to_owned(), false)));
+        let edge = format!(r#"{{"body":"{}","base64Encoded":true}}"#, "QUJD".repeat(PACKED_MAX / 4));
+        assert!(!body_of(&edge).unwrap().1, "read whole at the limit itself");
         // A map with an index missing, a value past a byte, or other first bytes stays the text it is.
         assert!(byte_map(r#"{"0":31,"1":139,"3":8}"#).is_none());
         assert!(byte_map(r#"{"0":31,"1":139,"2":256}"#).is_none());
@@ -1104,10 +1268,41 @@ mod tests {
             format!("--b\r\nContent-Disposition: form-data; name=\"password\"\r\n\r\n{hidden}\r\n--b user ana"),
             format!(r#"<p>ana</p><input type="hidden" name="csrf_token" value="{hidden}">"#),
             format!("ana {} {hidden}", "Bearer"),
+            // Reported by web2api (2026-12-23): HTML and addresses inside JSON, whose quotes are escaped.
+            format!(r#"{{"html":"<p>ana</p><input name=\"csrf_field\" value=\"{hidden}\/{hidden}\">"}}"#),
+            format!(r#"{{"html":"\u003cp\u003eana\u003cinput name=\u0022csrf\u0022 value=\u0022{hidden}\/{hidden}\u0022"}}"#),
+            format!(r#"{{"html":"<a href=\"/p?user=ana&code={hidden}\">x</a>"}}"#),
+            format!(r#"{{"next":"/p?user=ana\u0026token={hidden}\/{hidden}\u0026n=1"}}"#),
+            format!(r#"{{"next":"/p?user\u003dana\u0026token\u003d{hidden}"}}"#),
+            // A quote and a slash inside the value, one level down, and a value two levels down.
+            format!(r#"{{"inner":"{{\"user\":\"ana\",\"password\":\"x\\\"{hidden}\\/{hidden}\"}}"}}"#),
+            format!(r#"{{"a":"{{\"b\":\"{{\\\"user\\\":\\\"ana\\\",\\\"token\\\":\\\"{hidden}\\\"}}\"}}"}}"#),
+            // The value before the name, and the other quote inside a value.
+            format!(r#"<p>ana</p><input value="{hidden}" type="hidden" name="csrf_token">"#),
+            format!(r#"{{"html":"<p>ana</p><input value=\"{hidden}\" name=\"csrf_token\">"}}"#),
+            format!(r#"<p>ana</p><input name="token" value="it's{hidden}">"#),
+            // An answer cut before the closing quote.
+            format!(r#"{{"user":"ana","token":"{hidden}"#),
         ] {
             let out = clean(&body);
             assert!(!out.contains(&hidden), "{out}");
             assert!(out.contains("ana") && out.contains(GONE), "{out}");
+            if serde_json::from_str::<Value>(&body).is_ok() {
+                assert!(serde_json::from_str::<Value>(&out).is_ok(), "no longer JSON: {out}");
+            }
+        }
+        for (body, left) in [
+            (r#"{"html":"<a href=\"/p?code=abc\">x</a>"}"#, r#"{"html":"<a href=\"/p?code=[redacted]\">x</a>"}"#),
+            (r#"{"passwordScore":-0.85e-3,"n":1}"#, r#"{"passwordScore":"[redacted]","n":1}"#),
+            // The end of the text that holds the address is not the end of the value.
+            (r#"{"at":"/p?token=abc\\"}"#, r#"{"at":"/p?token=[redacted]\\"}"#),
+            // Another field of the page, before the secret one, stays.
+            (
+                r#"<input name="q" value="rust"><input name="csrf" value="abc">"#,
+                r#"<input name="q" value="rust"><input name="csrf" value="[redacted]">"#,
+            ),
+        ] {
+            assert_eq!(clean(body), left);
         }
         assert!(!clean(&format!("ana {jwt}")).contains(&jwt));
         assert_eq!(clean(r#"{"cvv":123,"total":45}"#), format!(r#"{{"cvv":"{GONE}","total":45}}"#));
@@ -1168,5 +1363,28 @@ mod tests {
         assert!(answer(&broker, "", 0).unwrap().contains("s: 1 calls, 1 of data, 1 with their answer"));
         assert!(answer(&broker, "find nada de esto", 0).unwrap().starts_with("No kept answer"));
         assert!(answer(&broker, "show x", 0).is_err());
+        // BUGS `B-calls-show-cuts-the-answer`: a place `find` names is read with `show`.
+        assert_eq!(answer(&broker, "show 1 $.items[1].name", 0).unwrap(), "$.items[1].name of call 1:\nVaga Rust");
+        assert!(answer(&broker, "show 1 $", 0).unwrap().contains("Primera"));
+        for nowhere in ["$.items[2]", "$.items[1].nam", "$.items[1].names", "$.items[-1]", "$.items[1", "items[1]", "$."] {
+            assert!(answer(&broker, &format!("show 1 {nowhere}"), 0).unwrap_err().contains("has nothing at"), "{nowhere}");
+        }
+        assert!(answer(&broker, "show 9 $", 0).unwrap_err().contains("No call 9"));
+    }
+
+    /// Every place `places` gives leads back to its value and to no other, names with a dot, a bracket, a quote or a space in them too.
+    #[test]
+    fn a_place_leads_back_to_its_value() {
+        let body = r#"{"a":{"b":"no"},"a.b":"here","l":[["x"],{"c[0]":"here 2"}],"":{"d":"here 3"},"q\"]":{"e f":"here 4"}}"#;
+        let whole = json_of(body).unwrap();
+        let mut found = places(body, "here");
+        found.sort();
+        assert_eq!(found, [r#"$.l[1]["c[0]"]"#, r#"$[""].d"#, r#"$["a.b"]"#, r#"$["q\"]"]["e f"]"#]);
+        for place in found {
+            let value = at_place(&whole, place.strip_prefix('$').unwrap()).and_then(Value::as_str);
+            assert!(value.is_some_and(|v| v.starts_with("here")), "{place}");
+        }
+        assert_eq!(json_of("no json here"), None);
+        assert_eq!(json_of(""), None);
     }
 }
