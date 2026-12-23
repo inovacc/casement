@@ -93,6 +93,19 @@ fn save(dir: &Path, record: &Value) {
     }
 }
 
+/// Writes what an ended job cost into its `job.json`, then says whether it ended well. The write comes first: a failed job is
+/// charged too, and after an error [`spawn_job`] reads the record again from the file, not from memory.
+fn settle(dir: &Path, record: &mut Value, status: &platformknowledge::JobStatus) -> Result<(), String> {
+    if let Some(actual) = &status.actual {
+        record["charged_usd"] = json!(actual.price_usd);
+        save(dir, record);
+    }
+    if status.state == "done" {
+        return Ok(());
+    }
+    Err(format!("the platform ended the job as {} ({})", status.state, status.error_kind.as_deref().unwrap_or_default()))
+}
+
 /// A language tag the platform takes (`es`, `pt-BR`): letters and `-`, 2 to 12 characters.
 pub(crate) fn language(word: &str) -> Option<&str> {
     let ok = (2..=12).contains(&word.len()) && word.chars().all(|c| c.is_ascii_alphabetic() || c == '-') && !word.starts_with('-');
@@ -284,12 +297,7 @@ fn process(app: &AppHandle, dir: &Path, record: &mut Value, media: &Upload, lang
         }
         wait = status.poll_after_seconds.map_or(POLL, Duration::from_secs);
     };
-    if let Some(actual) = &status.actual {
-        record["charged_usd"] = json!(actual.price_usd);
-    }
-    if status.state != "done" {
-        return Err(format!("the platform ended the job as {} ({})", status.state, status.error_kind.unwrap_or_default()));
-    }
+    settle(dir, record, &status)?;
 
     // 5. the result
     record["stage"] = json!("result");
@@ -653,6 +661,22 @@ mod tests {
             without_addresses("download https://rr2.example.com/videoplayback?ip=2804%3A7f0&sig=AE0 returned HTTP 403 for bytes from 0");
         assert_eq!(said, "download https://rr2.example.com/… returned HTTP 403 for bytes from 0");
         assert_eq!(without_addresses("no address here"), "no address here");
+    }
+    /// The answer the platform gave for a meeting on 2026-12-22: failed, and charged.
+    #[test]
+    fn a_failed_job_keeps_what_it_cost_in_its_file() {
+        let dir = std::env::temp_dir().join(format!("casement-kb-settle-{}", ulid::Ulid::new()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let status: platformknowledge::JobStatus = serde_json::from_value(json!({
+            "job_id": "casement-kb-job-1", "state": "failed", "error_kind": "processing_error", "actual": {"price_usd": "0.064527"}
+        }))
+        .unwrap();
+        let mut record = json!({"id": "file-1", "state": "running"});
+        let said = settle(&dir, &mut record, &status);
+        let kept: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("job.json")).unwrap()).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(said, Err("the platform ended the job as failed (processing_error)".to_owned()));
+        assert_eq!(kept["charged_usd"], "0.064527");
     }
     #[test]
     fn a_status_line_names_the_stage_and_the_money() {
