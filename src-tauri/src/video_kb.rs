@@ -31,7 +31,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use platformknowledge::{Client, JobRequest, Toggle};
+use platformknowledge::{Client, JobRequest, PlatformError, Toggle};
 use serde_json::{json, Value};
 use tauri::AppHandle;
 
@@ -298,8 +298,26 @@ fn process(app: &AppHandle, dir: &Path, record: &mut Value, media: &Upload, lang
     record["platform_job_id"] = json!(job);
     record["stage"] = json!("job");
     save(dir, record);
-    let started = calls.start_job(&job, &request).map_err(|e| e.to_string())?;
+    let started = calls.start_job(&job, &request).map_err(|e| {
+        // A refusal is an answer: no job was made. After anything else it may be there.
+        if !e.is_transient() && !matches!(e, PlatformError::Malformed | PlatformError::Transport(_)) {
+            record["platform_job_id"] = Value::Null;
+            save(dir, record);
+        }
+        e.to_string()
+    })?;
     follow(app, dir, record, &job, started.poll_after_seconds)
+}
+
+/// The sentence for a job that could not be asked for. When the platform no longer has it, its id is dropped and a new one may be
+/// sent; otherwise the id stays, and asking for the same video again goes on with it ([`begin`]).
+fn lost(dir: &Path, record: &mut Value, e: &PlatformError) -> String {
+    if matches!(e, PlatformError::NoJob | PlatformError::Expired) {
+        record["platform_job_id"] = Value::Null;
+        save(dir, record);
+        return format!("{e}; it can be sent again");
+    }
+    format!("{e}; the job may still be there, and asking for this video again goes on with it")
 }
 
 /// The end of steps 4 and 5, for a job the platform already has: asked for until it ends, then its result unpacked. It is paid for
@@ -314,7 +332,7 @@ fn follow(app: &AppHandle, dir: &Path, record: &mut Value, job: &str, first_wait
         let status = match calls.job(job) {
             Ok(status) => status,
             Err(e) if e.is_transient() && clock.elapsed() <= JOB_TIMEOUT => continue,
-            Err(e) => return Err(e.to_string()),
+            Err(e) => return Err(lost(dir, record, &e)),
         };
         record["platform_state"] = json!(status.state);
         record["platform_stage"] = json!(status.stage);
@@ -323,7 +341,7 @@ fn follow(app: &AppHandle, dir: &Path, record: &mut Value, job: &str, first_wait
             break status;
         }
         if clock.elapsed() > JOB_TIMEOUT {
-            return Err("the job did not end in 90 minutes".to_owned());
+            return Err("the job did not end in 90 minutes; asking for this video again goes on with it".to_owned());
         }
         wait = status.poll_after_seconds.map_or(POLL, Duration::from_secs);
     };
@@ -332,7 +350,7 @@ fn follow(app: &AppHandle, dir: &Path, record: &mut Value, job: &str, first_wait
     // 5. the result
     record["stage"] = json!("result");
     save(dir, record);
-    let bytes = client(app, inner()?)?.download(job).map_err(|e| e.to_string())?;
+    let bytes = client(app, inner()?)?.download(job).map_err(|e| lost(dir, record, &e))?;
     let files = unpack(&bytes, &dir.join("kb"))?;
     record["files"] = json!(files);
     record["zip_bytes"] = json!(bytes.len());
@@ -473,23 +491,39 @@ fn keep(app: &AppHandle, dir: &Path, record: &mut Value, path: &Path, modified: 
     }
 }
 
-/// Called once when Casement starts, for the jobs that were running when it closed. One the platform may have is asked for until it
-/// ends, so nothing is sent or charged again; one it never had is written as failed, with what to do.
+/// The platform's id of a job it was not heard to end badly, with its result not here yet: it may be running or over there, and it
+/// is paid for. `None` when there is none, so a new one may be sent.
+fn open_job(record: &Value) -> Option<&str> {
+    let ended = matches!(record["platform_state"].as_str(), Some("failed" | "refused"));
+    record["platform_job_id"].as_str().filter(|_| record["state"] != "done" && !ended)
+}
+
+/// Goes on with the job of `record` where it was left: it is asked for until it ends, and nothing is sent or charged again.
+fn resume(app: &AppHandle, claim: Claim, mut record: Value) -> Result<(), String> {
+    let dir = folder(&claim.0);
+    record["state"] = json!("running");
+    record["error"] = Value::Null;
+    record["ended"] = Value::Null;
+    save(&dir, &record);
+    spawn_job(app, claim, true, move |app| {
+        let job = open_job(&record).map(str::to_owned);
+        let job = job.ok_or("Casement closed before the platform had this job, so nothing was charged; send it again")?;
+        follow(app, &dir, &mut record, &job, None)?;
+        if let Some(path) = record["path"].as_str().map(PathBuf::from) {
+            let modified = record["modified"].as_i64();
+            keep(app, &dir, &mut record, &path, modified);
+        }
+        Ok(record)
+    })
+}
+
+/// Called once when Casement starts: the jobs that were running when it closed go on.
 pub(crate) fn take_up(app: &AppHandle) {
-    for dir in std::fs::read_dir(root()).into_iter().flatten().flatten().map(|e| e.path()) {
-        let Some(mut record) = recorded(&dir).filter(|r| r["state"] == "running") else { continue };
-        let Some(claim) = dir.file_name().and_then(|n| Claim::take(&n.to_string_lossy())) else { continue };
-        let work = move |app: &AppHandle| -> Result<Value, String> {
-            let job = record["platform_job_id"].as_str().map(str::to_owned);
-            let job = job.ok_or("Casement closed before the platform had this job, so nothing was charged; send it again")?;
-            follow(app, &dir, &mut record, &job, None)?;
-            if let Some(path) = record["path"].as_str().map(PathBuf::from) {
-                let modified = record["modified"].as_i64();
-                keep(app, &dir, &mut record, &path, modified);
-            }
-            Ok(record)
-        };
-        if let Err(e) = spawn_job(app, claim, true, work) {
+    for entry in std::fs::read_dir(root()).into_iter().flatten().flatten() {
+        // The claim comes before the reading: a request for the same video finds it taken.
+        let Some(claim) = Claim::take(&entry.file_name().to_string_lossy()) else { continue };
+        let Some(record) = recorded(&entry.path()).filter(|r| r["state"] == "running") else { continue };
+        if let Err(e) = resume(app, claim, record) {
             eprintln!("video_kb: a job left running was not taken up: {e}");
         }
     }
@@ -500,25 +534,40 @@ fn uncharged(record: &Value) -> Option<&str> {
     record["platform_job_id"].as_str().filter(|_| record["state"] == "failed" && record["charged_usd"].is_null())
 }
 
-/// Asks the platform what a failed job cost, when its record does not say it, and writes it there. Asking is free.
-fn ask_charge(app: &AppHandle, dir: &Path, record: &mut Value) -> Result<(), String> {
+/// Writes what a failed job cost into its record when it is missing there, from what `ask` answers for the job.
+fn ask_charge(
+    dir: &Path,
+    record: &mut Value,
+    ask: impl FnOnce(&str) -> Result<platformknowledge::JobStatus, String>,
+) -> Result<(), String> {
     let Some(job) = uncharged(record) else { return Ok(()) };
-    let inner = platformknowledge::http::ReqwestTransport::new().map_err(|e| e.to_string())?;
-    let status = client(app, crate::outbound::Recording { inner, purpose: "knowledge.video" })?.job(job).map_err(|e| e.to_string())?;
-    if let Some(actual) = status.actual {
+    if let Some(actual) = ask(job)?.actual {
         record["charged_usd"] = json!(actual.price_usd);
         save(dir, record);
     }
     Ok(())
 }
 
-/// The sentence for a job already kept under `id`, from its `job.json`; `None` when a new job may start. Asked with the id's
-/// [`Claim`] held, so no thread of this process runs it: a record still `running` was left by a process that ended mid-job (a
-/// release build aborts on panic, `Cargo.toml` `panic = "abort"`; Codex review of pull request 23), and the job starts again.
-fn already(id: &str) -> Option<String> {
+/// The state and price of `job`, asked of the platform. Asking is free.
+fn asked(app: &AppHandle, job: &str) -> Result<platformknowledge::JobStatus, String> {
+    let inner = platformknowledge::http::ReqwestTransport::new().map_err(|e| e.to_string())?;
+    client(app, crate::outbound::Recording { inner, purpose: "knowledge.video" })?.job(job).map_err(|e| e.to_string())
+}
+
+/// The claim of `id` when a new job may start for it, or the sentence that answers instead: it is being made, it is kept already, or
+/// the platform has a job of it that was not heard to end, which goes on.
+fn begin(app: &AppHandle, id: &str) -> Result<Result<Claim, String>, String> {
+    let Some(claim) = Claim::take(id) else { return Ok(Err(format!("The knowledge base of {id} is already being made."))) };
     let dir = folder(id);
-    let v = recorded(&dir)?;
-    (v["state"].as_str() == Some("done")).then(|| format!("The knowledge base of {id} is already kept in {}.", dir.join("kb").display()))
+    let Some(record) = recorded(&dir) else { return Ok(Ok(claim)) };
+    if record["state"] == "done" {
+        return Ok(Err(format!("The knowledge base of {id} is already kept in {}.", dir.join("kb").display())));
+    }
+    if open_job(&record).is_none() {
+        return Ok(Ok(claim));
+    }
+    resume(app, claim, record)?;
+    Ok(Err(format!("The platform has a job of {id} already. Casement asks for it, and nothing is sent or charged again. `/kb status {id}` says where it is.")))
 }
 
 /// `/kb video <address | path> [language]`: starts the job on a thread of its own and answers at once. A local recording is checked
@@ -528,10 +577,10 @@ fn start(app: &AppHandle, target: Target) -> Result<String, String> {
         Target::YouTube { address, lang } => {
             let id = ytdlp::youtube_misc::extract_id(&address)
                 .map_err(|_| "That is not a YouTube video address. Only YouTube is brought so far (BACKLOG B-102).".to_owned())?;
-            let Some(claim) = Claim::take(&id) else { return Ok(being_made(&id)) };
-            if let Some(said) = already(&id) {
-                return Ok(said);
-            }
+            let claim = match begin(app, &id)? {
+                Ok(claim) => claim,
+                Err(said) => return Ok(said),
+            };
             let thread_id = id.clone();
             spawn_job(app, claim, true, move |app| run(app, &thread_id, &address, lang.as_deref()))?;
             Ok(format!("Making the knowledge base of {id} on the platform. `/kb status {id}` says where it is."))
@@ -539,10 +588,10 @@ fn start(app: &AppHandle, target: Target) -> Result<String, String> {
         Target::Local { path, lang } => {
             let (size, modified, content_type) = local_file(&path)?;
             let id = local_id(&path, size, modified);
-            let Some(claim) = Claim::take(&id) else { return Ok(being_made(&id)) };
-            if let Some(said) = already(&id) {
-                return Ok(said);
-            }
+            let claim = match begin(app, &id)? {
+                Ok(claim) => claim,
+                Err(said) => return Ok(said),
+            };
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let thread_id = id.clone();
             spawn_job(app, claim, false, move |app| run_local(app, &thread_id, &path, size, modified, content_type, lang.as_deref()))?;
@@ -554,7 +603,7 @@ fn start(app: &AppHandle, target: Target) -> Result<String, String> {
 /// The largest upload part taken from the platform's plan: the buffer of one part is held in memory.
 const MAX_PART: usize = 256 * 1024 * 1024;
 
-/// The ids of the jobs this process is running. `already` reads `job.json`, which a second request can read before the first
+/// The ids of the jobs this process is running. `begin` reads `job.json`, which a second request can read before the first
 /// thread writes it (Codex review of pull request 23); the claim is taken under this lock, so one id runs once.
 static RUNNING: std::sync::Mutex<std::collections::BTreeSet<String>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
 
@@ -573,11 +622,6 @@ impl Drop for Claim {
     fn drop(&mut self) {
         RUNNING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&self.0);
     }
-}
-
-/// The answer to a second request for a job this process is running.
-fn being_made(id: &str) -> String {
-    format!("The knowledge base of {id} is already being made.")
 }
 
 /// Runs `work` on a thread named `video-kb` and writes the job's end into its `job.json` (`done`, or `failed` with the error; a
@@ -662,9 +706,9 @@ fn status(app: &AppHandle, id: Option<&str>) -> String {
         }
         let dir = folder(id);
         let Some(mut record) = recorded(&dir) else { return format!("No knowledge base of {id} was started.") };
-        let asked = ask_charge(app, &dir, &mut record);
+        let charge = ask_charge(&dir, &mut record, |job| asked(app, job));
         let line = line_of(&record);
-        return match asked {
+        return match charge {
             Ok(()) => line,
             Err(e) => format!("{line} · what it cost could not be asked: {}", without_addresses(&e)),
         };
@@ -771,6 +815,35 @@ mod tests {
             json!({"state": "failed"}),
         ] {
             assert_eq!(uncharged(&known), None, "{known}");
+        }
+    }
+
+    /// A charge asked for later is written in the file, and one already there is not asked for.
+    #[test]
+    fn a_charge_asked_for_later_is_kept_in_the_file() {
+        let dir = std::env::temp_dir().join(format!("casement-kb-charge-{}", ulid::Ulid::new()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut record = json!({"id": "file-1", "state": "failed", "platform_job_id": "casement-kb-job-1"});
+        let said =
+            |job: &str| Ok(serde_json::from_value(json!({"job_id": job, "state": "failed", "actual": {"price_usd": "0.02"}})).unwrap());
+        ask_charge(&dir, &mut record, said).unwrap();
+        let kept = recorded(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(kept.unwrap()["charged_usd"], "0.02");
+        ask_charge(&dir, &mut record, |_| panic!("asked again")).unwrap();
+    }
+
+    /// Codex review of 2026-12-23: a question that failed made a job already paid for start again from nothing.
+    #[test]
+    fn a_job_not_heard_to_end_badly_goes_on() {
+        let of = |state: &str, platform: Value| json!({"state": state, "platform_job_id": "casement-kb-job-1", "platform_state": platform});
+        for left in
+            [of("running", json!("running")), of("failed", json!("running")), of("failed", Value::Null), of("failed", json!("done"))]
+        {
+            assert_eq!(open_job(&left), Some("casement-kb-job-1"), "{left}");
+        }
+        for over in [of("done", json!("done")), of("failed", json!("failed")), of("failed", json!("refused")), json!({"state": "failed"})] {
+            assert_eq!(open_job(&over), None, "{over}");
         }
     }
 
