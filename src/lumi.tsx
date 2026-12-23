@@ -33,6 +33,7 @@ import { openPlatformSetup, PlatformSetup, READY } from "./setup-form";
 import { useEffect, useState } from "react";
 import { LumiPanel, type HostCommand, type NoteEvent, type PanelHost, type ProgressEvent, type TurnAnswer } from "lumi";
 import { inWords, keepTechnical, showTechnical, technicalText } from "./errors";
+import { keepKeyboardInField } from "./keyboard";
 
 /** Subscribes to a Tauri event for the panel; the returned function unsubscribes, also when called before `listen` resolves. */
 function subscribe<T>(name: string, listener: (payload: T) => void): () => void {
@@ -1022,6 +1023,7 @@ function Panel() {
   return <LumiPanel key={round} host={host} flags={{ "q-26-26": true }} locale="en" context="Browser: the open page" toolLabel={(id) => labels[id] ?? id} />;
 }
 
+keepKeyboardInField();
 createRoot(document.getElementById("root")!).render(
   <>
     <Panel />

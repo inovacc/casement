@@ -1234,20 +1234,20 @@ mod tests {
         let hidden = ["Zq", "91", "vK"].concat().repeat(3);
         let jwt = format!("{}{}.{}.{}", "ey", "Jhbcdefgh", "abcdefghijk", "sigsigsig");
         for body in [
-            format!(r#"{{"user":"REDACTED","password":"REDACTED","n":1}}"#),
-            format!(r#"{{"inner":"{{\"user\":\"REDACTED\",\"accessToken\":\"{hidden}\"}}"}}"#),
-            format!("user=REDACTEDREDACTED&n=1"),
-            format!("f.req=%7B%22user%22%3A%22REDACTED%22%2C%22password%22%3A%22{hidden}%22%7D"),
-            format!("https://s.example/a?user=REDACTEDREDACTED#x"),
-            format!("--b\r\nContent-Disposition: form-data; name=\"password\"\r\n\r\n{hidden}\r\n--b user REDACTED"),
-            format!(r#"<p>REDACTED</p><input type="hidden" name="csrf_token" value="{hidden}">"#),
-            format!("REDACTED {} {hidden}", "Bearer"),
+            format!(r#"{{"user":"ana","password":"{hidden}\"x","n":1}}"#),
+            format!(r#"{{"inner":"{{\"user\":\"ana\",\"accessToken\":\"{hidden}\"}}"}}"#),
+            format!("user=ana&senha={hidden}&n=1"),
+            format!("f.req=%7B%22user%22%3A%22ana%22%2C%22password%22%3A%22{hidden}%22%7D"),
+            format!("https://s.example/a?user=ana&access_token={hidden}#x"),
+            format!("--b\r\nContent-Disposition: form-data; name=\"password\"\r\n\r\n{hidden}\r\n--b user ana"),
+            format!(r#"<p>ana</p><input type="hidden" name="csrf_token" value="{hidden}">"#),
+            format!("ana {} {hidden}", "Bearer"),
         ] {
             let out = clean(&body);
             assert!(!out.contains(&hidden), "{out}");
-            assert!(out.contains("REDACTED") && out.contains(GONE), "{out}");
+            assert!(out.contains("ana") && out.contains(GONE), "{out}");
         }
-        assert!(!clean(&format!("REDACTED {jwt}")).contains(&jwt));
+        assert!(!clean(&format!("ana {jwt}")).contains(&jwt));
         assert_eq!(clean(r#"{"cvv":123,"total":45}"#), format!(r#"{{"cvv":"{GONE}","total":45}}"#));
         let plain = r#"{"title":"Vaga","items":[{"id":7,"city":"São Paulo"}]}"#;
         assert_eq!(clean(plain), plain);
