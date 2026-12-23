@@ -375,21 +375,25 @@ impl Book {
 const NAMES: &str = "passw|senha|secret|token|api[-_]?key|authorization|cookie|csrf|xsrf|credential|session[-_]?id|sessid|card[-_]?number|private[-_]?key|signature|jwt|code_verifier";
 
 fn made(pattern: &str) -> Regex {
-    // The patterns are constants of this file; `every_pattern_compiles` reads each one.
+    // The patterns are constants of this file; the first text `clean` reads makes them all, in the tests too.
     Regex::new(&pattern.replace("NAMES", NAMES)).expect("a pattern of calls.rs")
 }
 
-/// Each place a secret is written, as the pattern and what replaces the match.
+/// Each place a secret is written, as the pattern and what replaces the match. A text that was JSON is still JSON afterwards: a
+/// backslash that escapes the closing quote is never taken (web2api, 2026-12-23: what learns from the answers parses them).
 static PLACES: LazyLock<Vec<(Regex, String)>> = LazyLock::new(|| {
     let name = r#"(?:[^"\\\s]{0,60}(?:NAMES)[^"\\\s]{0,40}|pin|sid|otp|cvv|cvc)"#;
-    vec![
-        // "name":"value" of JSON, in a JSON body or inside a page's script.
-        (made(&format!(r#"(?i)("{name}"\s*:\s*")(?:[^"\\]|\\.)*""#)), format!("${{1}}{GONE}\"")),
-        // The same one level down: JSON written inside a JSON string.
-        (made(&format!(r#"(?i)(\\"{name}\\"\s*:\s*\\")[^"\\]*"#)), format!("${{1}}{GONE}")),
-        // A code that is a number.
+    let mut places = vec![
+        // "name":"value" of JSON, in a JSON body or inside a page's script. A long answer may end before the closing quote.
+        (made(&format!(r#"(?i)("{name}"\s*:\s*")(?:[^"\\]|\\.)*"?"#)), format!("${{1}}{GONE}\"")),
+        // The same one level down, JSON written inside a JSON string, where a quote of the value is `\\\"`; and further down.
+        (made(&format!(r#"(?i)(\\"{name}\\"\s*:\s*\\")(?:\\{{4}}|\\{{3}}"|\\[^"]|[^"\\])*"#)), format!("${{1}}{GONE}")),
+        (made(&format!(r#"(?i)(\\{{3,}}"{name}\\{{3,}}"\s*:\s*\\{{3,}}")(?:[^"\\]|\\+[^"\\])*"#)), format!("${{1}}{GONE}")),
+        // A code that is a number, whole: its fraction and its exponent too.
         (
-            made(r#"(?i)("(?:[^"\\\s]{0,40}(?:passw|senha|card[-_]?number)[^"\\\s]{0,40}|pin|otp|cvv|cvc)"\s*:\s*)-?\d+"#),
+            made(
+                r#"(?i)("(?:[^"\\\s]{0,40}(?:passw|senha|card[-_]?number)[^"\\\s]{0,40}|pin|otp|cvv|cvc)"\s*:\s*)-?\d+(?:\.\d+)?(?:e[+-]?\d+)?"#,
+            ),
             format!("${{1}}\"{GONE}\""),
         ),
         // JSON inside a form field, percent-encoded.
@@ -397,19 +401,35 @@ static PLACES: LazyLock<Vec<(Regex, String)>> = LazyLock::new(|| {
             made(r"(?i)(%22[^%&\s]{0,60}(?:NAMES)[^%&\s]{0,40}%22%3A(?:%20)?%22)(?:[^%&\s]|%[013-9a-f][0-9a-f]|%2[013-9a-f])*"),
             format!("${{1}}{GONE}"),
         ),
-        // name=value of an address or of a form.
+        // name=value of an address or of a form, also where a script writes `&` and `=` as \u0026 and \u003d.
         (
-            made(r#"(?i)((?:^|[?&;#])(?:[^=&?#\s]{0,60}(?:NAMES)[^=&\s]{0,40}|pin|sid|otp|cvv|cvc|code)=)[^&#\s"'<]+"#),
+            made(
+                r#"(?i)((?:^|[?&;#]|\\+u0026)(?:[^=&?#\s]{0,60}(?:NAMES)[^=&\s]{0,40}|pin|sid|otp|cvv|cvc|code)(?:=|\\+u003d))(?:[^&#\s"'<\\]|\\+[^"'\\\s])+"#,
+            ),
             format!("${{1}}{GONE}"),
         ),
         // A field of a multipart form.
         (made(r#"(?i)(name="[^"]{0,60}(?:NAMES)[^"]{0,40}"\r?\n(?:[^\r\n]+\r?\n)*\r?\n)[^\r\n]+"#), format!("${{1}}{GONE}")),
-        // A field or a meta of a page.
-        (made(r#"(?i)(name=["'][^"']{0,60}(?:NAMES)[^"']{0,40}["'][^>]{0,300}?(?:value|content)=["'])[^"']+"#), format!("${{1}}{GONE}")),
         // By shape, wherever they are.
         (made(r"(?i)(bearer\s+)[a-z0-9._~+/=-]{12,}"), format!("${{1}}{GONE}")),
         (made(r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*)*"), GONE.to_owned()),
-    ]
+    ];
+    // A field or a meta of a page, its name before its value or after it. The quotes are those of HTML, or those of HTML inside a JSON
+    // string: `\"`, or \u0022 where a script escapes them.
+    let named = r#"name=(?:\\*["']|\\+u0022)[^"'\\]{0,60}(?:NAMES)[^"'\\]{0,40}(?:\\*["']|\\+u0022)"#;
+    for (quote, value) in [
+        ("\"", r#"[^"]+"#),
+        ("'", "[^']+"),
+        (r#"\\+""#, r#"(?:[^"\\]|\\+[^"\\])+"#),
+        (r"\\+u0022", r#"(?:[^"\\]|\\+[^"\\u]|\\+u(?:[^0]|0[^0]|00[^2]|002[^2]))+"#),
+    ] {
+        places.push((made(&format!(r"(?i)({named}[^>]{{0,300}}?(?:value|content)={quote}){value}")), format!("${{1}}{GONE}")));
+        places.push((
+            made(&format!(r"(?i)((?:value|content)={quote}){value}({quote}[^<>]{{0,300}}?{named})")),
+            format!("${{1}}{GONE}${{2}}"),
+        ));
+    }
+    places
 });
 
 static SECRET_HEADER: LazyLock<Regex> = LazyLock::new(|| made(r"(?i)NAMES|auth|session|key"));
@@ -500,18 +520,18 @@ fn cut(mut body: String, max: usize) -> (String, bool) {
     (body, true)
 }
 
-/// The answer's text out of what `Network.getResponseBody` or `Page.getResourceContent` gave.
-fn body_of(answer: &str) -> Option<String> {
+/// The answer's text out of what `Network.getResponseBody` or `Page.getResourceContent` gave, and whether only its start was read.
+fn body_of(answer: &str) -> Option<(String, bool)> {
     use base64::Engine as _;
     let v: Value = serde_json::from_str(answer).ok()?;
     let body = v.get("body").or_else(|| v.get("content"))?.as_str()?;
     if v.get("base64Encoded").and_then(Value::as_bool) != Some(true) {
-        return Some(body.to_owned());
+        return Some((body.to_owned(), false));
     }
     // Only the start that fits [`ANSWER_MAX`] is decoded, in whole groups of four characters; the rest would be cut anyway.
-    let body = body.get(..body.len().min(PACKED_MAX) / 4 * 4)?;
-    let bytes = base64::engine::general_purpose::STANDARD.decode(body).ok()?;
-    Some(String::from_utf8_lossy(&bytes).into_owned())
+    let start = body.get(..body.len().min(PACKED_MAX) / 4 * 4)?;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(start).ok()?;
+    Some((String::from_utf8_lossy(&bytes).into_owned(), body.len() > PACKED_MAX))
 }
 
 /// A call of a tab, on its way to the writer.
@@ -546,7 +566,10 @@ impl Row {
             }
             notes.push_str(why);
         };
-        let (mut sent, mut answer) = (call.sent.take(), call.answer.take().and_then(|a| body_of(&a)));
+        let read = call.answer.take().and_then(|a| body_of(&a));
+        // Told here: a secret replaced may shorten what was read to less than the limit.
+        let short = read.as_ref().is_some_and(|(_, short)| *short);
+        let (mut sent, mut answer) = (call.sent.take(), read.map(|(text, _)| text));
         if let Some(bytes) = call.packed.take() {
             sent = unpacked(&bytes);
             if sent.is_none() {
@@ -571,7 +594,7 @@ impl Row {
         });
         let answer = answer.map(|s| {
             let (s, was_cut) = cut(clean(&s), ANSWER_MAX);
-            if was_cut {
+            if was_cut || short {
                 note("answer cut");
             }
             s
@@ -1203,10 +1226,13 @@ mod tests {
         // A body past what the limit takes in base64 is not decoded at all; an answer is decoded only up to the limit.
         assert!(unpacked(&"A".repeat(PACKED_MAX + 4)).is_none());
         let long = format!(r#"{{"body":"{}","base64Encoded":true}}"#, "QUJD".repeat(PACKED_MAX / 4 + 10));
-        let read = body_of(&long).unwrap();
+        let (read, short) = body_of(&long).unwrap();
+        assert!(short, "the rest was not read, and it is said");
         assert_eq!(read.len(), PACKED_MAX / 4 * 3, "whole groups up to the limit, no more");
         assert!(read.starts_with("ABCABC"));
-        assert_eq!(body_of(r#"{"body":"QUJD","base64Encoded":true}"#).as_deref(), Some("ABC"));
+        assert_eq!(body_of(r#"{"body":"QUJD","base64Encoded":true}"#), Some(("ABC".to_owned(), false)));
+        let edge = format!(r#"{{"body":"{}","base64Encoded":true}}"#, "QUJD".repeat(PACKED_MAX / 4));
+        assert!(!body_of(&edge).unwrap().1, "read whole at the limit itself");
         // A map with an index missing, a value past a byte, or other first bytes stays the text it is.
         assert!(byte_map(r#"{"0":31,"1":139,"3":8}"#).is_none());
         assert!(byte_map(r#"{"0":31,"1":139,"2":256}"#).is_none());
@@ -1242,10 +1268,41 @@ mod tests {
             format!("--b\r\nContent-Disposition: form-data; name=\"password\"\r\n\r\n{hidden}\r\n--b user ana"),
             format!(r#"<p>ana</p><input type="hidden" name="csrf_token" value="{hidden}">"#),
             format!("ana {} {hidden}", "Bearer"),
+            // Reported by web2api (2026-12-23): HTML and addresses inside JSON, whose quotes are escaped.
+            format!(r#"{{"html":"<p>ana</p><input name=\"csrf_field\" value=\"{hidden}\/{hidden}\">"}}"#),
+            format!(r#"{{"html":"\u003cp\u003eana\u003cinput name=\u0022csrf\u0022 value=\u0022{hidden}\/{hidden}\u0022"}}"#),
+            format!(r#"{{"html":"<a href=\"/p?user=ana&code={hidden}\">x</a>"}}"#),
+            format!(r#"{{"next":"/p?user=ana\u0026token={hidden}\/{hidden}\u0026n=1"}}"#),
+            format!(r#"{{"next":"/p?user\u003dana\u0026token\u003d{hidden}"}}"#),
+            // A quote and a slash inside the value, one level down, and a value two levels down.
+            format!(r#"{{"inner":"{{\"user\":\"ana\",\"password\":\"x\\\"{hidden}\\/{hidden}\"}}"}}"#),
+            format!(r#"{{"a":"{{\"b\":\"{{\\\"user\\\":\\\"ana\\\",\\\"token\\\":\\\"{hidden}\\\"}}\"}}"}}"#),
+            // The value before the name, and the other quote inside a value.
+            format!(r#"<p>ana</p><input value="{hidden}" type="hidden" name="csrf_token">"#),
+            format!(r#"{{"html":"<p>ana</p><input value=\"{hidden}\" name=\"csrf_token\">"}}"#),
+            format!(r#"<p>ana</p><input name="token" value="it's{hidden}">"#),
+            // An answer cut before the closing quote.
+            format!(r#"{{"user":"ana","token":"{hidden}"#),
         ] {
             let out = clean(&body);
             assert!(!out.contains(&hidden), "{out}");
             assert!(out.contains("ana") && out.contains(GONE), "{out}");
+            if serde_json::from_str::<Value>(&body).is_ok() {
+                assert!(serde_json::from_str::<Value>(&out).is_ok(), "no longer JSON: {out}");
+            }
+        }
+        for (body, left) in [
+            (r#"{"html":"<a href=\"/p?code=abc\">x</a>"}"#, r#"{"html":"<a href=\"/p?code=[redacted]\">x</a>"}"#),
+            (r#"{"passwordScore":-0.85e-3,"n":1}"#, r#"{"passwordScore":"[redacted]","n":1}"#),
+            // The end of the text that holds the address is not the end of the value.
+            (r#"{"at":"/p?token=abc\\"}"#, r#"{"at":"/p?token=[redacted]\\"}"#),
+            // Another field of the page, before the secret one, stays.
+            (
+                r#"<input name="q" value="rust"><input name="csrf" value="abc">"#,
+                r#"<input name="q" value="rust"><input name="csrf" value="[redacted]">"#,
+            ),
+        ] {
+            assert_eq!(clean(body), left);
         }
         assert!(!clean(&format!("ana {jwt}")).contains(&jwt));
         assert_eq!(clean(r#"{"cvv":123,"total":45}"#), format!(r#"{{"cvv":"{GONE}","total":45}}"#));
