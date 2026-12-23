@@ -127,6 +127,11 @@ export function showTechnical(on: boolean): void {
   shown = on;
 }
 
+/** Whether `/debug` is on. */
+export function technicalShown(): boolean {
+  return shown;
+}
+
 /**
  * Calls `listener` with each technical text. The bar and the panel are two webviews, each with its own copy of this module, and `/debug` belongs to
  * the panel: the bar sends its texts there (`bar.ts`), and the panel keeps them with `keepTechnical`.
