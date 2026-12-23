@@ -3,8 +3,8 @@
 //! use", "todo tiene que estar encendido"). Every page webview a tab makes is attached here when it is made, and there is no switch.
 //! No model reads what is kept and no client is generated from it.
 //!
-//! Mechanism: the engine's developer protocol, as `devtools.rs`: `Network.requestWillBeSent`, `responseReceived`, `loadingFinished`
-//! and `loadingFailed`; when a data call or a document ends, `Network.getResponseBody`. The interface thread only folds the events
+//! Mechanism: the engine's developer protocol, as `devtools.rs`: `Network.requestWillBeSent` and its `ExtraInfo` (only whether a
+//! cookie went), `responseReceived`, `loadingFinished` and `loadingFailed`; when a data call or a document ends, `Network.getResponseBody`. The interface thread only folds the events
 //! ([`Book`]); a writer thread takes the secrets out ([`clean`]) and writes the rows in batches to the `calls` domain of the broker.
 //! Nothing else may send `Network.disable` to a page: it would end this capture (`observer.rs` and `diagnose.rs` no longer do).
 //!
@@ -17,7 +17,7 @@
 //!
 //! `unsafe`: as in `devtools.rs`; every block has its `SAFETY` line. Windows only; on another system nothing is captured.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, LazyLock};
@@ -149,6 +149,14 @@ impl Call {
         self.mime = text(response, "mimeType");
         self.headers = response.get("headers").cloned().unwrap_or(Value::Null);
     }
+
+    /// Keeps that a cookie went with the call, and never which: who reads the call has to know that it needs the session.
+    fn with_cookie(&mut self) {
+        if !self.sent_headers.is_object() {
+            self.sent_headers = serde_json::json!({});
+        }
+        self.sent_headers["Cookie"] = Value::from(GONE);
+    }
 }
 
 /// What one event asks of the caller.
@@ -171,6 +179,8 @@ pub(crate) struct Book {
     early: Vec<String>,
     adopted: bool,
     first: Option<First>,
+    /// The requests that carry a cookie, told before the request itself.
+    cookies: HashSet<String>,
 }
 
 /// The first document of a page, when its request began before the page was attached.
@@ -182,6 +192,13 @@ struct First {
 
 fn text(v: &Value, key: &str) -> String {
     v.get(key).and_then(Value::as_str).unwrap_or_default().to_owned()
+}
+
+/// Whether a request went with a cookie, from what the engine tells of its headers on the wire.
+fn sent_cookie(p: &Value) -> bool {
+    let named = p.get("headers").and_then(Value::as_object).is_some_and(|h| h.keys().any(|name| name.eq_ignore_ascii_case("cookie")));
+    let let_through = |c: &Value| c.get("blockedReasons").and_then(Value::as_array).is_none_or(Vec::is_empty);
+    named || p.get("associatedCookies").and_then(Value::as_array).is_some_and(|all| all.iter().any(let_through))
 }
 
 fn web(url: &str) -> bool {
@@ -252,13 +269,30 @@ impl Book {
             return Step::Nothing;
         }
         match event {
+            // The request's own event leaves the cookie out, and either of the two may come first.
+            "Network.requestWillBeSentExtraInfo" => {
+                if sent_cookie(p) {
+                    if let Some(call) = self.open.get_mut(&id) {
+                        call.with_cookie();
+                    } else {
+                        if self.cookies.len() >= OPEN_MAX {
+                            self.cookies.clear();
+                        }
+                        self.cookies.insert(id);
+                    }
+                }
+                Step::Nothing
+            }
             "Network.requestWillBeSent" => {
                 let Some(request) = p.get("request") else { return Step::Nothing };
                 let url = text(request, "url");
                 let mut over = Vec::new();
+                let mut cookie = self.cookies.remove(&id);
                 // A redirect repeats the id: the call before it ended with the redirect's answer.
                 if let (Some(mut before), Some(answer)) = (self.open.remove(&id), p.get("redirectResponse")) {
                     before.response(answer);
+                    // One id for both: the cookie heard for the first may be the second's, so both say it.
+                    cookie |= before.sent_headers.get("Cookie").is_some();
                     over.push(before.ended().noted("redirected"));
                 }
                 if web(&url) {
@@ -270,6 +304,9 @@ impl Book {
                     if packed(&call.sent_headers) {
                         call.sent = None;
                         call.packed = request.pointer("/postDataEntries/0/bytes").and_then(Value::as_str).map(str::to_owned);
+                    }
+                    if cookie {
+                        call.with_cookie();
                     }
                     if call.kind == "Document" && !self.adopted {
                         self.documents.push(id.clone());
@@ -293,7 +330,10 @@ impl Book {
                 // A call that began before the page was attached (its first document) has no request here.
                 let url = text(response, "url");
                 if !self.open.contains_key(&id) && web(&url) {
-                    let call = Call::new(&text(p, "type"), &url).noted("began before the page was attached");
+                    let mut call = Call::new(&text(p, "type"), &url).noted("began before the page was attached");
+                    if self.cookies.remove(&id) {
+                        call.with_cookie();
+                    }
                     self.open.insert(id.clone(), call);
                 }
                 if let Some(call) = self.open.get_mut(&id) {
@@ -836,7 +876,13 @@ pub(crate) fn attach(app: &AppHandle, page: &Webview, tab: u32) {
     use webview2_com::{take_pwstr, CallDevToolsProtocolMethodCompletedHandler, DevToolsProtocolEventReceivedEventHandler};
     use windows::core::{HSTRING, PWSTR};
 
-    const EVENTS: [&str; 4] = ["Network.requestWillBeSent", "Network.responseReceived", "Network.loadingFinished", "Network.loadingFailed"];
+    const EVENTS: [&str; 5] = [
+        "Network.requestWillBeSentExtraInfo",
+        "Network.requestWillBeSent",
+        "Network.responseReceived",
+        "Network.loadingFinished",
+        "Network.loadingFailed",
+    ];
 
     /// One protocol method asked of the engine, and what is done with its answer. On the interface thread only.
     fn ask(core: &ICoreWebView2, method: &str, params: &Value, done: impl FnOnce(Result<String, String>) + 'static) {
@@ -981,6 +1027,23 @@ mod tests {
         b.accept("Network.requestWillBeSent", &sent("2", "Image", "https://s.example/a.png"));
         assert!(matches!(b.accept("Network.loadingFinished", &json!({ "requestId": "2" })), Step::Write(c) if c.len() == 1));
         assert!(b.open.is_empty());
+    }
+
+    /// Until 2026-12-23 a call that went with the session's cookie was kept as one that needs no session.
+    #[test]
+    fn a_call_that_went_with_a_cookie_says_so_and_never_keeps_it() {
+        let extra = |id: &str| json!({ "requestId": id, "headers": { "cookie": "sid=abc" }, "associatedCookies": [] });
+        let blocked = json!({ "requestId": "3", "headers": {}, "associatedCookies": [{ "blockedReasons": ["SameSiteLax"] }] });
+        let mut b = Book::default();
+        b.accept("Network.requestWillBeSentExtraInfo", &extra("1"));
+        for id in ["1", "2", "3"] {
+            b.accept("Network.requestWillBeSent", &sent(id, "Fetch", "https://s.example/x"));
+        }
+        b.accept("Network.requestWillBeSentExtraInfo", &extra("2"));
+        b.accept("Network.requestWillBeSentExtraInfo", &blocked);
+        let kept = |id: &str| clean_headers(&b.open[id].sent_headers);
+        assert_eq!([kept("1"), kept("2"), kept("3")], [r#"{"Cookie":"[redacted]"}"#, r#"{"Cookie":"[redacted]"}"#, "{}"]);
+        assert!(b.cookies.is_empty());
     }
 
     #[test]
