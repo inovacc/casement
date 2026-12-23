@@ -32,7 +32,7 @@ import { LockForm, openLockForm } from "./lock-form";
 import { openPlatformSetup, PlatformSetup, READY } from "./setup-form";
 import { useEffect, useState } from "react";
 import { LumiPanel, type HostCommand, type NoteEvent, type PanelHost, type ProgressEvent, type TurnAnswer } from "lumi";
-import { inWords, keepTechnical, switchDebug, technicalText } from "./errors";
+import { debugText, inWords, keepTechnical, switchDebug } from "./errors";
 import { keepKeyboardInField } from "./keyboard";
 
 /** Subscribes to a Tauri event for the panel; the returned function unsubscribes, also when called before `listen` resolves. */
@@ -52,11 +52,11 @@ function subscribe<T>(name: string, listener: (payload: T) => void): () => void 
 let debugOn = false;
 let note: ((event: NoteEvent) => void) | undefined;
 
-/** Shows the technical text of the last error while `/debug` is on; takes it away when it is off (`errors.ts`). */
+/** Shows what `/debug` has to say, the technical text of the last error among it, while `/debug` is on; takes it away when it is off (`errors.ts`). */
 function showLast() {
-  const text = technicalText();
+  const text = debugText();
   if (text === null) note?.({ kind: "remove", id: "technical-text" });
-  else note?.({ kind: "show", note: { id: "technical-text", text: `Technical text of the last error: ${text}`, mark: "shown because /debug is on; nothing was sent" } });
+  else note?.({ kind: "show", note: { id: "technical-text", text, mark: "shown because /debug is on; nothing was sent" } });
 }
 
 const host: PanelHost = {

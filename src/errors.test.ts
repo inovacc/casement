@@ -1,6 +1,6 @@
 // What a person reads when something fails. Each left side is a text a library writes, or a real reply of the application.
 import { afterEach, describe, expect, it } from "vitest";
-import { inWords, showTechnical, switchDebug, technicalShown, technicalText } from "./errors";
+import { debugText, inWords, showTechnical, switchDebug, technicalShown, technicalText } from "./errors";
 
 afterEach(() => showTechnical(false));
 
@@ -64,13 +64,16 @@ describe("/debug", () => {
   it("shows the technical text though the desktop hand does not start, and says why it did not", async () => {
     expect(await switchDebug(true, refuses)).toBe(true);
     expect(technicalShown()).toBe(true);
-    expect(technicalText()).toContain("Motus v0.3.5 ended before it answered");
+    expect(debugText()).toContain("The desktop hand is not on, so /hand and /learn will refuse. The desktop hand could not start: Motus v0.3.5");
     expect(await switchDebug(undefined, starts)).toBe(true);
+    await switchDebug(true, starts);
+    expect(debugText() ?? "").not.toContain("desktop hand");
   });
   it("is off after /debug off, whatever the hand answers", async () => {
     await switchDebug(true, starts);
     expect(await switchDebug(false, refuses)).toBe(false);
     expect(technicalShown()).toBe(false);
+    expect(debugText()).toBeNull();
   });
   it("is what the other side remembers after the panel is loaded again", async () => {
     expect(await switchDebug(undefined, () => Promise.resolve(true))).toBe(true);

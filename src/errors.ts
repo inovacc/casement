@@ -150,9 +150,21 @@ export function technicalText(): string | null {
   return shown ? last : null;
 }
 
+/** Why the desktop hand is not there although `/debug` is on, or `null`. */
+let noHand: string | null = null;
+
+/** What `/debug` shows while it is on: that the desktop hand did not start, and the technical text of the last error. */
+export function debugText(): string | null {
+  if (!shown) return null;
+  const said = [];
+  if (noHand !== null) said.push(`The desktop hand is not on, so /hand and /learn will refuse. ${noHand}`);
+  if (last !== null) said.push(`Technical text of the last error: ${last}`);
+  return said.length === 0 ? null : said.join("\n");
+}
+
 /**
  * `/debug on|off`, or its state. It is two things: the technical text, which is the panel's own, and the desktop hand (`hand`), another program
- * that may not start. The text never waits for the hand: one that does not start is said as the last error, and `/debug` is on without it.
+ * that may not start. The text never waits for the hand: `/debug` is on without it, and `debugText` says that the hand is not.
  */
 export async function switchDebug(enabled: boolean | undefined, hand: (enabled?: boolean) => Promise<boolean>): Promise<boolean> {
   if (enabled === undefined) {
@@ -161,10 +173,11 @@ export async function switchDebug(enabled: boolean | undefined, hand: (enabled?:
     return shown;
   }
   shown = enabled;
+  noHand = null;
   try {
     await hand(enabled);
   } catch (error) {
-    last = redacted(raw(error));
+    noHand = redacted(raw(error));
   }
   return enabled;
 }
