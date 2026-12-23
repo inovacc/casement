@@ -28,3 +28,6 @@
 [submodule "shared/text"]
 	path = shared/text
 	url = https://github.com/inovacc-shared/text
+[submodule "shared/sieve"]
+	path = shared/sieve
+	url = https://github.com/inovacc-shared/sieve

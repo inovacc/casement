@@ -97,6 +97,7 @@ mod release_manifest;
 mod schedule;
 mod sealed;
 mod seam;
+mod secret_rules;
 mod shell;
 mod site_ledger;
 mod site_map;
@@ -421,14 +422,17 @@ pub(crate) async fn phone_turn(app: &AppHandle, text: String) {
 }
 
 /// The composer's message through the library's secret filter: `Ok` when clean; an error naming only the kinds found (never a value) when
-/// held, or when the filter could not read it.
+/// held, and the line of the first one in a text of several, or when the filter could not read it.
 pub(crate) fn composer_screen(text: &str) -> Result<(), String> {
-    use lumi::host::secret_filter::{Filter, Screened, VaultState};
-    match Filter::new().screen_message(text, VaultState::Unavailable) {
+    use lumi::host::secret_filter::{Screened, VaultState};
+    let filter = secret_rules::filter();
+    match filter.screen_message(text, VaultState::Unavailable) {
         Ok(Screened::Clean(_)) => Ok(()),
         Ok(Screened::Held(held)) => {
             let kinds: Vec<String> = held.kinds().iter().map(|k| k.as_str().to_owned()).collect();
-            Err(format!("The message was held on this computer: it contains a secret ({}). Nothing was sent.", kinds.join(", ")))
+            let first = filter.scan(text).ok().and_then(|found| found.first().map(|f| text[..f.span.start].matches('\n').count() + 1));
+            let line = first.filter(|_| text.contains('\n')).map(|n| format!(", line {n}")).unwrap_or_default();
+            Err(format!("The message was held on this computer: it contains a secret ({}{line}). Nothing was sent.", kinds.join(", ")))
         }
         Err(_) => Err("The message was held on this computer: the secret filter could not read it. Nothing was sent.".to_owned()),
     }
@@ -945,5 +949,13 @@ mod composer_tests {
         let err = composer_screen(&format!("my card is {card}, pay with it")).unwrap_err();
         assert!(err.contains("Nothing was sent"), "{err}");
         assert!(!err.contains(&card), "the value must not appear in the error");
+    }
+
+    /// Until 2026-12-23 a token passed: the filter knew two kinds only. In a text of several lines the person is told where to look.
+    #[test]
+    fn a_message_with_a_token_is_held_and_the_error_says_the_line_and_not_the_value() {
+        let token = format!("gh{}{}", "p_", "aB3xK9mQ2zLp7WvR4tYn8Cd5Hf6GjS1eU0oI");
+        let err = composer_screen(&format!("read this:\n\nmy key is {token}")).unwrap_err();
+        assert_eq!(err, "The message was held on this computer: it contains a secret (credential, line 3). Nothing was sent.");
     }
 }

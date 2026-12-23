@@ -174,7 +174,7 @@ fn end_look(app: &AppHandle, only: Option<u64>) -> Option<Result<String, String>
     };
     let collected = observer::stop(attached, Some(url.as_str().to_owned()));
     let mut host = lock(&state.host);
-    let filter = LumiFilter(lumi::host::secret_filter::Filter::new());
+    let filter = LumiFilter(crate::secret_rules::filter());
     Some(match host.finish(collected, now(), &filter) {
         Ok(summary) => Ok(host.describe(&summary, now())),
         Err(e) => {

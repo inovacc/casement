@@ -40,7 +40,7 @@ pub struct Collected {
     pub ax: Option<String>,
 }
 
-/// The library's secret filter as the fold's `SecretFilter`: a finding flags the string; a filter that fails flags it too.
+/// The secret filter (`secret_rules.rs`) as the fold's `SecretFilter`: a finding flags the string; a filter that fails flags it too.
 pub struct LumiFilter(pub lumi::host::secret_filter::Filter);
 
 impl SecretFilter for LumiFilter {

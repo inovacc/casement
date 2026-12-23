@@ -1,9 +1,10 @@
 //! The confidentiality seam of the turn (L15, R-04.5): one verdict per outbound part, before anything leaves the machine. Ported from
 //! the earlier application (`crates/lumi/src/seams.rs`, `HostTextSeam`).
 //!
-//! What differs from the earlier application: its seam scans with its own `detect` module over the shared `sieve` filter crate, which this application
-//! does not have; here the scan is the library's own `lumi::host::secret_filter::Filter` (`redact_outbound`, `check_attachment` are the
-//! R-10.62 operations, the same filter the composer uses, `lib.rs` `composer_screen`). The verdicts are the earlier application's: a text with a
+//! What differs from the earlier application: its seam scans with its own `detect` module over the shared `sieve` filter crate; here
+//! the scan is the library's own `lumi::host::secret_filter::Filter`, with that crate as one of its rules (`secret_rules.rs`).
+//! `redact_outbound` and `check_attachment` are the R-10.62 operations, and it is the same filter the composer uses (`lib.rs`,
+//! `composer_screen`). The verdicts are the earlier application's: a text with a
 //! finding is not passed but redacted with the library's fixed mark in the bytes that leave (the kinds are named, never a value); a
 //! text with none passes; an attachment (a `Bytes` part) is refused, since nothing in this application attaches one; and a filter
 //! that cannot run fails the seam (`transport.seam_unavailable`), so nothing leaves unchecked.
@@ -11,10 +12,16 @@
 use lumi::host::secret_filter::Filter;
 use lumi::transport::{Part, Payload, Seam, SeamFailure, SeamVerdict};
 
-/// The seam over the library's secret filter.
-#[derive(Debug, Default)]
+/// The seam over the application's one secret filter.
+#[derive(Debug)]
 pub struct FilterSeam {
     filter: Filter,
+}
+
+impl Default for FilterSeam {
+    fn default() -> Self {
+        Self { filter: crate::secret_rules::filter() }
+    }
 }
 
 impl Seam for FilterSeam {

@@ -88,6 +88,8 @@ tauri-plugin-process = "2"
 # The feature q-26-65 hands out the site map crate (`lumi::sitemap`, PROPOSED, spec/26 sections 29.6 and 29.7): URL templates, views, blocks, expiry, the curl export; on in this example only, and off until the person types `/map start`.
 # Lumi's one Rust entry; the engine, the records, the tools and the transport are reached through it (lumi::turn, ...).
 lumi = { path = "../shared/specs/lumi/core/rust/lumi", features = ["q-26-22", "q-26-32", "q-14-8", "q-26-47", "q-14-10", "q-26-65"] }
+# The engine of the secret filter (`src/secret_rules.rs`): the catalogue of provider tokens, keys and labelled passwords that the library leaves to its host. Submodule `shared/sieve`, the renamed betterleaks; its package is still named `detect`.
+sieve = { package = "detect", path = "../shared/sieve/detect" }
 
 # The vault (`src/vault/`): a KDBX4 database (`safe`) keyed by a subkey of the `masterkey` chain. Both are shared crates, pinned as submodules and taken by path; each is its own workspace root with its own `[profile]`, which a path dependency ignores. `safe` is edition 2021 with `rust-version = "1.98"`.
 safe = { path = "../shared/safe" }
