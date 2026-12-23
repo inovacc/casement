@@ -886,6 +886,8 @@ pub fn run() {
             // The scheduler runs the jobs the `schedule` table holds: the rows marked at start once, the interval rows when due.
             // Instagram's collect, when set up here, is the row the table starts with (`schedule.rs`).
             schedule::start(app.handle());
+            // The videos the platform was still processing when Casement closed.
+            video_kb::take_up(app.handle());
             // `casement refine <file or text>` on this first start: the same run a second start hands in (`refine.rs`).
             if let Ok(cwd) = std::env::current_dir() {
                 refine::command_line(app.handle(), std::env::args().skip(1), &cwd);
