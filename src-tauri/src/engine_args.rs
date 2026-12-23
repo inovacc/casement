@@ -6,10 +6,12 @@
 //! in 35 s gave it in 1.1 s (BUGS `B-hidden-window-starves-casement`). Casement works for agents while nobody looks at it, so its pages
 //! are not lowered (operator, 2026-12-09, BUGS `B-minimized-window-makes-pages-hidden`).
 
-/// Given to every builder of a webview. Two webviews that share a profile folder must have the same arguments, or the second is not
-/// made. The first three features and the autoplay policy are what the library passes when it is given no arguments
-/// (`wry-0.57.3/src/webview2/mod.rs:334`), and giving any replaces them. The features are one list: of two `--disable-features` the
-/// engine would read only one.
+/// Given to every builder of a webview but the sign-in popup's, which takes the engine of the page that opened it as it is
+/// (`tabs.rs`, `sign_in_window`; `wry-0.57.3/src/webview2/mod.rs:140` reads no arguments then).
+///
+/// Two webviews that share a profile folder must have the same arguments, or the second is not made. The first three features and the
+/// autoplay policy are what the library passes when it is given no arguments (the same file, line 334), and giving any replaces them.
+/// The features are one list: of two `--disable-features` the engine would read only one.
 pub(crate) const ENGINE_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion \
      --autoplay-policy=no-user-gesture-required \
      --disable-renderer-backgrounding --disable-background-timer-throttling --disable-backgrounding-occluded-windows";

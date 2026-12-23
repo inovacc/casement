@@ -719,17 +719,23 @@ fn json_of(body: &str) -> Option<Value> {
     serde_json::from_str(&body[body.find(['{', '['])?..]).ok()
 }
 
-/// What stands at the place `rest` of `v`, with `rest` written as [`places`] writes it after the `$`. The names of the object are tried
-/// one by one, so one that has a dot in it is found too.
+/// The part of a place that goes to the name `k` of an object: `.name`, or `["a.b"]` for a name that would read as something else.
+fn step(k: &str) -> String {
+    let plain = !k.is_empty() && !k.contains(|c: char| c.is_whitespace() || matches!(c, '.' | '[' | ']' | '"'));
+    if plain {
+        format!(".{k}")
+    } else {
+        format!("[{}]", Value::from(k))
+    }
+}
+
+/// What stands at the place `rest` of `v`, with `rest` written as [`places`] writes it after the `$`.
 fn at_place<'a>(v: &'a Value, rest: &str) -> Option<&'a Value> {
     if rest.is_empty() {
         return Some(v);
     }
     match v {
-        Value::Object(all) => {
-            let rest = rest.strip_prefix('.')?;
-            all.iter().find_map(|(k, v)| at_place(v, rest.strip_prefix(k.as_str())?))
-        }
+        Value::Object(all) => all.iter().find_map(|(k, v)| at_place(v, rest.strip_prefix(step(k).as_str())?)),
         Value::Array(all) => {
             let (i, rest) = rest.strip_prefix('[')?.split_once(']')?;
             at_place(all.get(i.parse::<usize>().ok()?)?, rest)
@@ -745,7 +751,7 @@ fn places(body: &str, words: &str) -> Vec<String> {
             return;
         }
         match v {
-            Value::Object(all) => all.iter().for_each(|(k, v)| walk(v, &format!("{at}.{k}"), words, out)),
+            Value::Object(all) => all.iter().for_each(|(k, v)| walk(v, &format!("{at}{}", step(k)), words, out)),
             Value::Array(all) => all.iter().enumerate().for_each(|(i, v)| walk(v, &format!("{at}[{i}]"), words, out)),
             Value::String(s) if s.to_lowercase().contains(words) => out.push(at.to_owned()),
             Value::Number(n) if n.to_string() == words => out.push(at.to_owned()),
@@ -1309,13 +1315,14 @@ mod tests {
         assert!(answer(&broker, "show 9 $", 0).unwrap_err().contains("No call 9"));
     }
 
-    /// Every place `places` gives leads back to its value, names with a dot or a bracket in them too.
+    /// Every place `places` gives leads back to its value and to no other, names with a dot, a bracket, a quote or a space in them too.
     #[test]
     fn a_place_leads_back_to_its_value() {
-        let body = r#"{"a":{"b":"no"},"a.b":[["x"],{"c[0]":"here"}],"":{"d":"here too"}}"#;
+        let body = r#"{"a":{"b":"no"},"a.b":"here","l":[["x"],{"c[0]":"here 2"}],"":{"d":"here 3"},"q\"]":{"e f":"here 4"}}"#;
         let whole = json_of(body).unwrap();
-        let found = places(body, "here");
-        assert_eq!(found.len(), 2, "{found:?}");
+        let mut found = places(body, "here");
+        found.sort();
+        assert_eq!(found, [r#"$.l[1]["c[0]"]"#, r#"$[""].d"#, r#"$["a.b"]"#, r#"$["q\"]"]["e f"]"#]);
         for place in found {
             let value = at_place(&whole, place.strip_prefix('$').unwrap()).and_then(Value::as_str);
             assert!(value.is_some_and(|v| v.starts_with("here")), "{place}");
