@@ -289,9 +289,12 @@ fn save_shown(page: &Webview, words: &[String], when: Option<&str>, folder: &Pat
     let (who, time) = (text(&shown["who"][0]), text(&shown["when"][0]));
     done.push(text(&shown["keys"][0]));
 
-    let file = crate::downloads::next_file(page, folder, &stamp(&time), "eml");
     press(page, &script(MENU), "Mais ações para a mensagem")?;
     press(page, &script(DOWNLOAD), "Baixar")?;
+    // Waited for from here and not from the menu on (Codex review, 2026-12-23): the page does not say which request a file answers, so
+    // an `.eml` the person asks for by hand in this tab would be taken for this one. That leaves the second or so the file takes; one of
+    // another subject is told below, with where it is.
+    let file = crate::downloads::next_file(page, folder, &stamp(&time), "eml");
     press(page, &script(EML), "Baixar como EML")?;
     let path = file.wait(SAVED_IN)?;
     let source = std::fs::read(&path).map_err(|e| format!("the saved file could not be read: {e}"))?;
