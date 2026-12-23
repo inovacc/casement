@@ -3,7 +3,7 @@
 // What runs here is `composed/listing.js`, the text the shell evaluates: a Rust test of `crates/packs` asserts that
 // file is the composed text of the pack, byte for byte. The page is a fixture written for this test, not LinkedIn's
 // markup; that the rule finds the cards of the real page is seen only in the running application (A-12).
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import composed from "./composed/listing.js?raw";
 import page from "./fixtures/listing.html?raw";
 import unlinked from "./fixtures/unlinked.html?raw";
@@ -25,6 +25,11 @@ describe("linkedin-jobs/listing", { timeout: 60_000 }, () => {
   beforeEach(() => {
     document.body.innerHTML = page;
   });
+
+  // Every test here is synchronous, so the file held its worker for 105 s on a loaded machine (2026-12-23) and vitest, which waits
+  // 60 s for the answer to a progress message, ended the run with an error although each test had passed. One turn of the event
+  // loop after each test lets that answer in.
+  afterEach(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
 
   it("returns the expected rows of the fixture", () => {
     expect(evaluate()).toEqual(expected);
