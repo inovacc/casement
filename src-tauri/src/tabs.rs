@@ -875,6 +875,9 @@ fn create_view(app: &AppHandle, id: u32, profile: &str, url: Url, top: f64) -> R
     let held = with(app, |i| i.tabs.iter().find(|t| t.id == id).and_then(|t| t.app.clone())).ok().flatten();
     if let Some(def) = held.as_deref().and_then(apps::find).or_else(|| apps::app_of_profile(profile)) {
         crate::page_notify::attach(app, &view, id, def);
+        if let Some(start) = def.start.and_then(|start| Url::parse(start).ok()) {
+            crate::downloads::ask_again(&view, start);
+        }
     }
     Ok(view)
 }
