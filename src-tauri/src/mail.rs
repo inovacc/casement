@@ -1726,7 +1726,7 @@ pub(crate) fn import_from_args(app: &AppHandle, file: String) {
     let _ = app.emit_to("lumi", "mail-import", json!({ "text": said, "done": false }));
 }
 
-/// `/mail [import <file> | search <words> | meaning | recruiters | jobs [n] | <class> [n]]`.
+/// `/mail [import <file> | save @outlook <words> | search <words> | meaning | recruiters | jobs [n] | <class> [n]]`.
 ///
 /// Async so Tauri runs it off the window's thread: a search loads the model of meaning and reads every vector, and a
 /// first open of the store migrates it (2026-11-25: run as a plain command, `/mail meaning` left the window "Not
@@ -1747,6 +1747,9 @@ pub(crate) async fn mail_run(args: String, app: AppHandle) -> String {
     }
     if verb.eq_ignore_ascii_case("sync") || verb.eq_ignore_ascii_case("sincronizar") {
         return start_sync(&app, rest);
+    }
+    if verb.eq_ignore_ascii_case("save") || verb.eq_ignore_ascii_case("guardar") {
+        return crate::outlook_save::run(&app, rest).await;
     }
     let Some(broker) = app.try_state::<Arc<Broker>>() else { return "This application's stores are not ready.".to_owned() };
     if matches!(verb.to_ascii_lowercase().as_str(), "status" | "estado") {
@@ -1818,7 +1821,7 @@ pub(crate) async fn mail_run(args: String, app: AppHandle) -> String {
         class if CLASSES.contains(&class) => list(&broker, &[class], limit),
         other => {
             format!(
-                "/mail knows import, sync, status, search, attachments, source, meaning, recruiters, jobs and the classes {}; not `{other}`.",
+                "/mail knows import, sync, save, status, search, attachments, source, meaning, recruiters, jobs and the classes {}; not `{other}`.",
                 CLASSES.join(", ")
             )
         }

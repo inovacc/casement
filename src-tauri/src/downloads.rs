@@ -17,7 +17,9 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use serde::Serialize;
 use tauri::webview::DownloadEvent;
@@ -74,10 +76,24 @@ struct Running {
     url: Url,
     path: PathBuf,
     started_at: String,
+    /// Told the path when it ends, or none when it was not saved.
+    awaited: Option<Sender<Option<PathBuf>>>,
+}
+
+/// The next file of a tab, which a command waits for ([`next_file`]).
+struct Awaited {
+    view: String,
+    folder: PathBuf,
+    /// What its name begins with, before the one the page gives it.
+    prefix: String,
+    /// Another kind of file is not the one waited for.
+    extension: &'static str,
+    end: Sender<Option<PathBuf>>,
 }
 
 struct Book {
     chosen: Vec<Chosen>,
+    awaited: Vec<Awaited>,
     running: Vec<Running>,
     /// The newest first, each with the tab it came from.
     ended: VecDeque<(String, String)>,
@@ -91,7 +107,7 @@ fn book() -> MutexGuard<'static, Book> {
 
 impl Book {
     const fn new() -> Self {
-        Self { chosen: Vec::new(), running: Vec::new(), ended: VecDeque::new() }
+        Self { chosen: Vec::new(), awaited: Vec::new(), running: Vec::new(), ended: VecDeque::new() }
     }
 
     fn choose(&mut self, view: &str, host: &str, folder: Option<PathBuf>) {
@@ -101,18 +117,31 @@ impl Book {
         }
     }
 
+    /// One command waits in a tab at a time: a new one takes the place of another.
+    fn wait_for(&mut self, view: &str, folder: &Path, prefix: &str, extension: &'static str, end: Sender<Option<PathBuf>>) {
+        self.awaited.retain(|a| a.view != view);
+        self.awaited.push(Awaited { view: view.to_owned(), folder: folder.to_path_buf(), prefix: prefix.to_owned(), extension, end });
+    }
+
     fn folder(&self, view: &str, host: Option<&str>) -> Option<&Path> {
         self.chosen.iter().find(|c| c.view == view && Some(c.host.as_str()) == host).map(|c| c.folder.as_path())
     }
 
-    /// The path a download that starts now is written to: in the tab's chosen folder, under a name no file there and no running
-    /// download has; else (none chosen, or it is gone) the one the engine `offered`.
+    /// The path a download that starts now is written to: in the folder of the command that waits for it, or in the tab's chosen one,
+    /// under a name no file there and no running download has; else (none chosen, or it is gone) the one the engine `offered`.
     fn start(&mut self, view: &str, host: Option<&str>, url: Url, offered: &Path, started_at: String) -> PathBuf {
-        let path = match (self.folder(view, host).filter(|f| f.is_dir()), offered.file_name()) {
-            (Some(folder), Some(name)) => free(folder, Path::new(name), |p| p.exists() || self.running.iter().any(|r| same(&r.path, p))),
+        let at = self
+            .awaited
+            .iter()
+            .position(|a| a.view == view && offered.extension().is_some_and(|kind| kind.eq_ignore_ascii_case(a.extension)));
+        let awaited = at.map(|at| self.awaited.remove(at));
+        let taken = |p: &Path| p.exists() || self.running.iter().any(|r| same(&r.path, p));
+        let path = match (&awaited, self.folder(view, host).filter(|f| f.is_dir()), offered.file_name()) {
+            (Some(a), _, Some(name)) => free(&a.folder, Path::new(&format!("{}{}", a.prefix, name.to_string_lossy())), taken),
+            (None, Some(folder), Some(name)) => free(folder, Path::new(name), taken),
             _ => offered.to_path_buf(),
         };
-        self.running.push(Running { view: view.to_owned(), url, path: path.clone(), started_at });
+        self.running.push(Running { view: view.to_owned(), url, path: path.clone(), started_at, awaited: awaited.map(|a| a.end) });
         path
     }
 
@@ -221,11 +250,16 @@ pub(crate) fn handler(app: AppHandle) -> impl Fn(Webview, DownloadEvent<'_>) -> 
 
 fn ended(app: &AppHandle, view: &str, url: &Url, path: Option<PathBuf>, success: bool) {
     // An end with no start on record is said too (Codex review, 2026-12-23): a download the engine took up again, for one.
-    let run = book().end(view, url);
+    let mut run = book().end(view, url);
+    let awaited = run.as_mut().and_then(|r| r.awaited.take());
     let started_at = run.as_ref().map_or_else(crate::app_state::stamp_now, |r| r.started_at.clone());
     let path = path.or_else(|| run.map(|r| r.path)).unwrap_or_default();
     // The engine's word that it ended is not enough: the file is looked at.
     let bytes = if success { std::fs::metadata(&path).ok().map(|m| m.len()) } else { None };
+    if let Some(end) = awaited {
+        // Nobody is there when the command stopped waiting: the file is said below all the same.
+        let _ = end.send(bytes.is_some().then(|| path.clone()));
+    }
     let (what, where_) = ended_lines(&path, bytes, locked(app, view));
     let text = format!("{what} {where_}");
     book().keep(view, &text);
@@ -242,11 +276,45 @@ fn ended(app: &AppHandle, view: &str, url: &Url, path: Option<PathBuf>, success:
     }
 }
 
-/// Whether the page of `view` may start several files by itself: its files were given a folder on the host it is on now.
+/// Whether the page of `view` may start several files by itself: its files were given a folder on the host it is on now, or a command
+/// waits for one.
 pub(crate) fn lets_several(view: &Webview) -> bool {
     let page = top(view);
     let host = page.as_ref().and_then(Url::host_str);
-    book().folder(view.label(), host).is_some()
+    let book = book();
+    book.folder(view.label(), host).is_some() || book.awaited.iter().any(|a| a.view == view.label())
+}
+
+/// The next file of one tab, for a command that asked the page for it. When it is dropped nothing is waited for any more, and the
+/// tab's files go where they went.
+pub(crate) struct NextFile {
+    view: String,
+    end: Receiver<Option<PathBuf>>,
+}
+
+/// Sends the next file of `view` that is of the kind `extension` to `folder`, under the page's own name with `prefix` before it.
+pub(crate) fn next_file(view: &Webview, folder: &Path, prefix: &str, extension: &'static str) -> NextFile {
+    let (told, end) = channel();
+    let view = view.label().to_owned();
+    book().wait_for(&view, folder, prefix, extension, told);
+    NextFile { view, end }
+}
+
+impl NextFile {
+    /// The file, once it is whole on disk.
+    pub(crate) fn wait(&self, most: Duration) -> Result<PathBuf, String> {
+        match self.end.recv_timeout(most) {
+            Ok(Some(path)) => Ok(path),
+            Ok(None) => Err("the download stopped before its end".to_owned()),
+            Err(_) => Err(format!("no file arrived in {} s", most.as_secs())),
+        }
+    }
+}
+
+impl Drop for NextFile {
+    fn drop(&mut self) {
+        book().awaited.retain(|a| a.view != self.view);
+    }
 }
 
 /// Says that a page's further file was refused, and takes the refusal out of the profile, so that the next one is said too.
@@ -405,6 +473,32 @@ mod tests {
         assert_eq!(start("PLAN.docx"), docs.join("PLAN (3).docx"), "the second name is taken by the running one");
         assert_eq!(start("notes"), docs.join("notes"));
         assert_eq!(start("notes"), docs.join("notes (2)"));
+        std::fs::remove_dir_all(&docs).unwrap();
+    }
+
+    #[test]
+    fn a_file_a_command_waits_for_goes_to_its_folder_once_and_the_command_is_told() {
+        let docs = folder("awaited");
+        std::fs::write(docs.join("2026 Ata.eml"), b"mine").unwrap();
+        let (told, end) = channel();
+        let mut book = Book::new();
+        book.wait_for("page-1", &docs, "2026 ", "eml", told);
+        let mut start = |view: &str, name: &str| {
+            let offered = Path::new(r"C:\d").join(name);
+            let path = book.start(view, Some("h"), url("https://h/a"), &offered, String::new());
+            (path, offered)
+        };
+        // Another tab, and a file of another kind, are not the one waited for.
+        for (view, name) in [("page-2", "Ata.eml"), ("page-1", "Ata.pdf"), ("page-1", "Ata")] {
+            let (path, offered) = start(view, name);
+            assert_eq!(path, offered);
+        }
+        assert_eq!(start("page-1", "Ata.EML").0, docs.join("2026 Ata (2).EML"), "never over a file that is there");
+        let (second, offered) = start("page-1", "Ata.eml");
+        assert_eq!(second, offered, "one file is waited for, not all of them");
+        let first = book.running.iter_mut().find_map(|r| r.awaited.take()).unwrap();
+        first.send(None).unwrap();
+        assert_eq!(end.recv().unwrap(), None);
         std::fs::remove_dir_all(&docs).unwrap();
     }
 
