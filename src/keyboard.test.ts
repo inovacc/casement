@@ -28,6 +28,10 @@ describe("the keyboard", () => {
     send.focus();
     box.focus();
     expect(document.activeElement).toBe(box);
+    pin.type = "checkbox";
+    pin.focus();
+    box.focus();
+    expect(document.activeElement).toBe(box);
   });
 
   it("goes to the message box once the field is left or gone", () => {

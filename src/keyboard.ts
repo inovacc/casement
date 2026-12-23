@@ -12,7 +12,12 @@ export function keepKeyboardInField(): void {
   const give = HTMLElement.prototype.focus;
   HTMLTextAreaElement.prototype.focus = function (this: HTMLTextAreaElement, options?: FocusOptions) {
     const at = this.ownerDocument.activeElement;
-    const typing = at !== this && (at instanceof HTMLInputElement || at instanceof HTMLTextAreaElement);
-    if (!typing) give.call(this, options);
+    if (at === this || !isTypedIn(at)) give.call(this, options);
   };
+}
+
+/** A checkbox or a button is pressed, not typed in: the box may take the keyboard from it. */
+function isTypedIn(at: Element | null): boolean {
+  if (at instanceof HTMLTextAreaElement) return true;
+  return at instanceof HTMLInputElement && !["checkbox", "radio", "button", "submit", "reset"].includes(at.type);
 }
