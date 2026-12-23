@@ -13,6 +13,9 @@
 //! - `scrollTop = 0` holds. A jump past the end of the last drawn turn leaves nothing drawn and the page goes back to
 //!   near the top (to 1814 from 85414, three times); a jump to the end of the last drawn turn draws the next one
 //!   (18614 to 73615, then 104534, then the end at 104668, both turns in the page).
+//! - A turn that comes into view is drawn with its question alone, and its answer about a second later or more (after a
+//!   jump: 32 letters of question, then 7313 of answer 1.1 s later, the scroll height from 21038 to 27382). The first
+//!   save of a chat of four turns ended in that gap and lost the last answer.
 //! - The page shows no time for a turn, so the file has none.
 
 use std::path::PathBuf;
@@ -33,6 +36,11 @@ const ASKED: u8 = 4;
 /// Steps in a row that draw no new turn before the reading ends as incomplete: each step reaches at least the end of the
 /// last drawn turn, so a page that keeps going back is the only way to get there.
 const MOST_IDLE: u8 = 40;
+
+/// Reads in a row, one [`SETTLE`] apart, that find the page at its end and nothing changed before the chat is taken as read.
+const QUIET: u8 = 2;
+/// The same when the last question has no answer drawn: about 20 s, then it is kept and named as one without an answer.
+const QUIET_UNANSWERED: u8 = 14;
 
 /// The turns in the page and the element that scrolls them, for the three scripts below.
 macro_rules! page_head {
@@ -71,6 +79,22 @@ struct Turn {
     parts: Vec<(String, String)>,
 }
 
+/// Whether the turn holds an answer.
+fn answered(turn: &Turn) -> bool {
+    turn.parts.iter().any(|(role, _)| role == "assistant")
+}
+
+/// Whether the page holds a turn it has not drawn anything of yet.
+fn blank(read: &Value) -> bool {
+    read["turns"].as_array().is_some_and(|t| t.iter().any(|turn| turn["parts"].as_array().is_none_or(Vec::is_empty)))
+}
+
+/// Whether the chat was read to its end:`quiet` reads in a row found the page at its end with nothing changed. A last
+/// turn with only its question is given longer, since the page draws the answer after it.
+fn at_the_end(quiet: u8, last: Option<&Turn>) -> bool {
+    quiet >= if last.is_some_and(answered) { QUIET } else { QUIET_UNANSWERED }
+}
+
 fn letters(turn: &Turn) -> usize {
     turn.parts.iter().map(|(_, text)| text.len()).sum()
 }
@@ -94,10 +118,10 @@ fn chat_address(typed: &str) -> Result<Url, String> {
     }
 }
 
-/// Adds what one read of the page drew to the turns kept, in the order met; returns how many were new. A turn met again
-/// keeps the longer of its two readings, since a turn at the edge of the view may be drawn in part.
+/// Adds what one read of the page drew to the turns kept, in the order met; returns how many were new or grew. A turn met
+/// again keeps the longer of its two readings, since the page draws a turn in parts.
 fn take(kept: &mut Vec<Turn>, read: &Value) -> usize {
-    let mut new = 0;
+    let mut changed = 0;
     for turn in read["turns"].as_array().map(Vec::as_slice).unwrap_or_default() {
         let parts: Vec<(String, String)> = turn["parts"]
             .as_array()
@@ -115,15 +139,16 @@ fn take(kept: &mut Vec<Turn>, read: &Value) -> usize {
             Some(known) => {
                 if letters(&turn) > letters(known) {
                     *known = turn;
+                    changed += 1;
                 }
             }
             None => {
                 kept.push(turn);
-                new += 1;
+                changed += 1;
             }
         }
     }
-    new
+    changed
 }
 
 /// The chat as a markdown file: its title, where it was read and when, then each part under who spoke.
@@ -135,6 +160,10 @@ fn markdown(title: &str, address: &str, saved_at: &str, turns: &[Turn], whole: b
     );
     if !whole {
         s.push_str("- Incomplete: the reading stopped before the end of the chat\n");
+    }
+    let unanswered = turns.iter().filter(|t| !answered(t)).count();
+    if unanswered > 0 {
+        s.push_str(&format!("- Turns with no answer in the page: {unanswered}\n"));
     }
     s.push('\n');
     for (role, text) in turns.iter().flat_map(|t| &t.parts) {
@@ -195,7 +224,7 @@ fn save(page: &Webview, root: &std::path::Path, address: Option<&Url>, note: &dy
     std::thread::sleep(SETTLE);
 
     let mut kept: Vec<Turn> = Vec::new();
-    let (mut title, mut whole, mut idle) = (String::new(), false, 0u8);
+    let (mut title, mut whole, mut idle, mut quiet) = (String::new(), false, 0u8, 0u8);
     for step in 0..MOST_STEPS {
         let now = read(page)?;
         if chat_id(now["path"].as_str().unwrap_or_default()) != Some(id.as_str()) {
@@ -204,13 +233,14 @@ fn save(page: &Webview, root: &std::path::Path, address: Option<&Url>, note: &dy
         if let Some(t) = now["title"].as_str() {
             title = t.to_owned();
         }
-        let new = take(&mut kept, &now);
-        if now["ends"] == true && new == 0 {
+        let changed = take(&mut kept, &now);
+        quiet = if now["ends"] == true && changed == 0 && !blank(&now) { quiet + 1 } else { 0 };
+        if at_the_end(quiet, kept.last()) {
             whole = true;
             break;
         }
         // The page keeps going back: the reading ends there and the file says so.
-        idle = if new == 0 { idle + 1 } else { 0 };
+        idle = if changed == 0 { idle + 1 } else { 0 };
         if idle >= MOST_IDLE {
             break;
         }
@@ -232,12 +262,14 @@ fn save(page: &Webview, root: &std::path::Path, address: Option<&Url>, note: &dy
     std::fs::write(&file, text).map_err(|e| format!("{}: {e}", file.display()))?;
 
     let count = |role: &str| kept.iter().flat_map(|t| &t.parts).filter(|(r, _)| r == role).count();
+    let unanswered = kept.iter().filter(|t| !answered(t)).count();
     Ok(format!(
-        "Kept {} turns of this chat ({} parts of yours, {} of ChatGPT's) in {}.{}",
+        "Kept {} turns of this chat ({} parts of yours, {} of ChatGPT's) in {}.{}{}",
         kept.len(),
         count("user"),
         count("assistant"),
         file.display(),
+        if unanswered == 0 { String::new() } else { format!(" Turns with no answer in the page: {unanswered}.") },
         if whole { "" } else { " The reading stopped before the end of the chat: the file is incomplete." }
     ))
 }
@@ -330,6 +362,7 @@ mod tests {
         let second = json!({ "turns": [turn("a", &[("user", "Hola"), ("assistant", "Buenas")]), turn("b", &[("user", "Otra")])] });
         assert_eq!(take(&mut kept, &second), 1);
         let third = json!({ "turns": [turn("b", &[("user", "Otra"), ("assistant", "Respuesta larga")]), turn("c", &[])] });
+        assert_eq!(take(&mut kept, &third), 1, "an answer drawn after its question is a change");
         assert_eq!(take(&mut kept, &third), 0);
         // A shorter reading of a known turn changes nothing.
         assert_eq!(take(&mut kept, &json!({ "turns": [turn("b", &[("user", "Otra")])] })), 0);
@@ -338,6 +371,27 @@ mod tests {
         // No turns, or a page that answered something else: nothing new, nothing lost.
         assert_eq!(take(&mut kept, &json!({})), 0);
         assert_eq!(kept.len(), 2);
+    }
+
+    #[test]
+    fn the_end_waits_for_the_last_answer_and_then_says_there_is_none() {
+        let part = |role: &str| (role.to_owned(), "texto".to_owned());
+        let asked = Turn { key: "a".into(), parts: vec![part("user")] };
+        let whole = Turn { key: "a".into(), parts: vec![part("user"), part("assistant")] };
+        assert!(!at_the_end(QUIET - 1, Some(&whole)));
+        assert!(at_the_end(QUIET, Some(&whole)));
+        assert!(!at_the_end(QUIET, Some(&asked)), "the answer may still be drawn");
+        assert!(!at_the_end(QUIET_UNANSWERED - 1, Some(&asked)));
+        assert!(at_the_end(QUIET_UNANSWERED, Some(&asked)));
+        assert!(!at_the_end(QUIET, None));
+        assert!(blank(&json!({ "turns": [turn("a", &[("user", "Hola")]), turn("b", &[])] })));
+        assert!(!blank(&json!({ "turns": [turn("a", &[("user", "Hola")])] })));
+        // The longer wait ends before a page that keeps going back does.
+        const { assert!(QUIET_UNANSWERED < MOST_IDLE) };
+
+        let named = markdown("x", "https://chatgpt.com/c/abc", "t", &[whole.clone(), asked], true);
+        assert!(named.contains("- Turns with no answer in the page: 1\n"), "{named}");
+        assert!(!markdown("x", "https://chatgpt.com/c/abc", "t", &[whole], true).contains("no answer"));
     }
 
     #[test]
@@ -354,7 +408,7 @@ mod tests {
             Turn { key: "b".into(), parts: vec![(String::new(), "sin papel".into())] },
         ];
         let md = markdown(" Crónica ", "https://chatgpt.com/c/abc", "2026-12-22T21:00:00Z", &turns, true);
-        assert!(md.starts_with("# Crónica\n\n- Address: https://chatgpt.com/c/abc\n- Saved: 2026-12-22T21:00:00Z\n- Turns: 2\n\n## user\n\nHola\n\n## assistant\n\nBuenas\n\n## unknown\n\nsin papel\n\n"), "{md}");
+        assert!(md.starts_with("# Crónica\n\n- Address: https://chatgpt.com/c/abc\n- Saved: 2026-12-22T21:00:00Z\n- Turns: 2\n- Turns with no answer in the page: 1\n\n## user\n\nHola\n\n## assistant\n\nBuenas\n\n## unknown\n\nsin papel\n\n"), "{md}");
         assert!(!md.contains("Incomplete"));
         let cut = markdown("", "https://chatgpt.com/c/abc", "t", &turns[..1], false);
         assert!(cut.starts_with("# (untitled)") && cut.contains("- Incomplete: the reading stopped before the end of the chat\n"));
