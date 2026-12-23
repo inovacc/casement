@@ -10,15 +10,14 @@
 //!
 //! A page that starts a second file by itself, with no press of the person, asks for "several downloads". An application that does
 //! not list it (`apps::Permission::Downloads`), and the Browser, are refused, and the engine keeps a refusal in the profile and does
-//! not ask again (`page_notify.rs` found the same for notifications). So choosing a folder also saves that permission for the page's
-//! origin, `to default` takes it back, and a refusal is said and not left in the profile.
+//! not ask again (`page_notify.rs` found the same for notifications). So what the profile keeps is
+//! taken away ([`ask_again`]): the engine asks each time, a tab with a folder is let through, and a refusal is said.
 //!
 //! An address is never kept or said: it can carry a token. In a locked account's tab the file's name is not said either.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
 
 use serde::Serialize;
 use tauri::webview::DownloadEvent;
@@ -33,8 +32,6 @@ pub(crate) const USAGE: &str = "Use /tab downloads (what the pages downloaded), 
 const TOLD: &str = "page-download";
 /// How many ended downloads the list keeps; the database keeps them all.
 const KEPT: usize = 30;
-/// The longest the engine is waited for.
-const WAIT: Duration = Duration::from_secs(20);
 
 /// What a line of `/tab downloads` asks.
 #[derive(Debug, PartialEq, Eq)]
@@ -261,21 +258,66 @@ pub(crate) fn refused(app: &AppHandle, view: &Webview) {
     );
     book().keep(view.label(), &text);
     tell(app, text);
-    ask_again(view, page);
+    ask_again(view, &page);
 }
 
-/// Takes what the profile keeps about several downloads for the origin of `page` away, so that the engine asks again and is answered by
-/// `watchers.rs`. Done for each new tab at its application's start address: a refusal an earlier build left there is silent for good (read
-/// in ChatGPT's profile on 2026-12-23: `automatic_downloads`, `chatgpt.com`, block, saved 2026-12-10), and a leave given with a folder ends
-/// with its tab. Queued from another thread, so that it reaches the engine after a refusal being answered now.
-pub(crate) fn ask_again(view: &Webview, page: Url) {
-    let view = view.clone();
+/// Takes what the profile keeps about several downloads for the origin of `page` away, so that the engine asks each time and
+/// `watchers.rs` answers: yes for a tab whose files were given a folder. Done for each new tab at its application's start address too: a
+/// refusal an earlier build left there is silent for good (read in ChatGPT's profile on 2026-12-23: `automatic_downloads`,
+/// `chatgpt.com`, block, saved 2026-12-10). Always the same state is written, never "allow", so two tabs of one profile cannot undo
+/// each other (Codex review, 2026-12-23). Queued from another thread, so that it reaches the engine after a refusal being answered now;
+/// nothing waits for it, and a failure is only printed.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub(crate) fn ask_again(view: &Webview, page: &Url) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2Profile4, ICoreWebView2_13, COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS,
+        COREWEBVIEW2_PERMISSION_STATE_DEFAULT,
+    };
+    use webview2_com::SetPermissionStateCompletedHandler;
+    use windows::core::{Interface, HSTRING};
+
+    fn failed(why: &str) {
+        eprintln!("downloads: what the profile keeps about several downloads stays: {why}");
+    }
+    let (view, origin) = (view.clone(), page.origin().ascii_serialization());
     tauri::async_runtime::spawn_blocking(move || {
-        if let Err(e) = save_several(&view, &page, false) {
-            eprintln!("downloads: what the profile keeps about several downloads stays: {e}");
+        let queued = view.with_webview(move |platform| {
+            let asked = (|| -> windows::core::Result<()> {
+                // SAFETY: runs on the interface thread that owns the controller, which `with_webview` hands out live.
+                let core = unsafe { platform.controller().CoreWebView2() }?;
+                let v13 = core.cast::<ICoreWebView2_13>()?;
+                // SAFETY: `v13` is a live interface; `Profile` takes no pointer argument and returns an owned reference.
+                let profile = unsafe { v13.Profile() }?.cast::<ICoreWebView2Profile4>()?;
+                let set = SetPermissionStateCompletedHandler::create(Box::new(|result| {
+                    if let Err(e) = result {
+                        failed(&e.message());
+                    }
+                    Ok(())
+                }));
+                // SAFETY: `profile` is live; the origin is an `HSTRING` that outlives the call, which copies it; WebView2 keeps its own
+                // reference to `set`.
+                unsafe {
+                    profile.SetPermissionState(
+                        COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS,
+                        &HSTRING::from(origin.as_str()),
+                        COREWEBVIEW2_PERMISSION_STATE_DEFAULT,
+                        &set,
+                    )
+                }
+            })();
+            if let Err(e) = asked {
+                failed(&e.message());
+            }
+        });
+        if let Err(e) = queued {
+            failed(&e.to_string());
         }
     });
 }
+
+#[cfg(not(windows))]
+pub(crate) fn ask_again(_view: &Webview, _page: &Url) {}
 
 #[tauri::command]
 pub(crate) async fn tab_downloads(args: String, app: AppHandle) -> Result<String, String> {
@@ -290,70 +332,14 @@ pub(crate) async fn tab_downloads(args: String, app: AppHandle) -> Result<String
     let page = top(&view).ok_or("The page has no https address, so its files stay in the Downloads folder.")?;
     let host = page.host_str().unwrap_or_default().to_owned();
     book().choose(view.label(), &host, folder.clone());
-    let several = folder.is_some();
-    let saved = tauri::async_runtime::spawn_blocking(move || save_several(&view, &page, several)).await.map_err(|e| e.to_string())?;
-    let mut text = match folder {
+    ask_again(&view, &page);
+    Ok(match folder {
         Some(folder) => format!(
             "The files the page on {host} downloads in this tab go to {}, until /tab downloads to default or the tab closes. Nothing was downloaded yet.",
             folder.display()
         ),
         None => format!("The files the page on {host} downloads go to the Downloads folder again."),
-    };
-    if let Err(e) = saved {
-        text.push_str(&format!(" The page may still be held to one file at a time: {e}"));
-    }
-    Ok(text)
-}
-
-/// Saves in the tab's profile whether the origin of `page` may start several downloads: allowed, or asked again each time.
-#[cfg(windows)]
-#[allow(unsafe_code)]
-fn save_several(view: &Webview, page: &Url, allowed: bool) -> Result<(), String> {
-    use std::sync::mpsc;
-    use webview2_com::Microsoft::Web::WebView2::Win32::{
-        ICoreWebView2Profile4, ICoreWebView2_13, COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS,
-        COREWEBVIEW2_PERMISSION_STATE_ALLOW, COREWEBVIEW2_PERMISSION_STATE_DEFAULT,
-    };
-    use webview2_com::SetPermissionStateCompletedHandler;
-    use windows::core::{Interface, HSTRING};
-
-    let origin = page.origin().ascii_serialization();
-    let state = if allowed { COREWEBVIEW2_PERMISSION_STATE_ALLOW } else { COREWEBVIEW2_PERMISSION_STATE_DEFAULT };
-    let (done, wait) = mpsc::channel::<Result<(), String>>();
-    view.with_webview(move |platform| {
-        let late = done.clone();
-        let asked = (|| -> windows::core::Result<()> {
-            // SAFETY: runs on the interface thread that owns the controller, which `with_webview` hands out live.
-            let core = unsafe { platform.controller().CoreWebView2() }?;
-            let v13 = core.cast::<ICoreWebView2_13>()?;
-            // SAFETY: `v13` is a live interface; `Profile` takes no pointer argument and returns an owned reference.
-            let profile = unsafe { v13.Profile() }?.cast::<ICoreWebView2Profile4>()?;
-            let set = SetPermissionStateCompletedHandler::create(Box::new(move |result| {
-                let _ = late.send(result.map_err(|e| e.message()));
-                Ok(())
-            }));
-            // SAFETY: `profile` is live; the origin is an `HSTRING` that outlives the call, which copies it; WebView2 keeps its own
-            // reference to `set`.
-            unsafe {
-                profile.SetPermissionState(
-                    COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS,
-                    &HSTRING::from(origin.as_str()),
-                    state,
-                    &set,
-                )
-            }
-        })();
-        if let Err(e) = asked {
-            let _ = done.send(Err(e.message()));
-        }
     })
-    .map_err(|e| e.to_string())?;
-    wait.recv_timeout(WAIT).map_err(|_| format!("the engine did not answer in {} s.", WAIT.as_secs()))?
-}
-
-#[cfg(not(windows))]
-fn save_several(_view: &Webview, _page: &Url, _allowed: bool) -> Result<(), String> {
-    Err("written for Windows only.".to_owned())
 }
 
 #[cfg(test)]
