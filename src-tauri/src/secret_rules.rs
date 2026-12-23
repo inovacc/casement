@@ -147,6 +147,18 @@ mod tests {
         }
     }
 
+    /// The library's own rule reads the key by its lines, and JSON has none (reported by the specs session, 2026-12-23).
+    #[test]
+    fn a_private_key_inside_json_is_removed_and_the_json_stays_whole() {
+        let mark = |edge: &str| format!("-----{edge} {} KEY-----", "PRIVATE");
+        let lines = [body(64), body(60), body(64)];
+        let key = format!("{}\n{}\n{}", mark("BEGIN"), lines.join("\n"), mark("END"));
+        let left = redacted(&serde_json::json!({"result": format!("the file:\n{key}\nend")}).to_string());
+        assert!(lines.iter().all(|line| !left.contains(line.as_str())));
+        let read: serde_json::Value = serde_json::from_str(&left).expect("still JSON");
+        assert_eq!(read["result"], "the file:\n[secret removed]\nend");
+    }
+
     #[test]
     fn ordinary_text_with_identifiers_passes_unchanged() {
         for text in [
