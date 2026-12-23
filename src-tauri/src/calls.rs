@@ -292,8 +292,10 @@ impl Book {
                 if let (Some(mut before), Some(answer)) = (self.open.remove(&id), p.get("redirectResponse")) {
                     before.response(answer);
                     // One id for both: the cookie heard for the first may be the second's, so both say it.
-                    cookie |= before.sent_headers.get("Cookie").is_some();
-                    over.push(before.ended().noted("redirected"));
+                    let named = before.sent_headers.get("Cookie").is_some();
+                    cookie |= named;
+                    // The engine may tell of the first one's cookie after this, when it is already written.
+                    over.push(before.ended().noted(if named { "redirected" } else { "redirected; a cookie heard late is not named" }));
                 }
                 if web(&url) {
                     let mut call = Call::new(&text(p, "type"), &url);
