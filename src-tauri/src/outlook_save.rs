@@ -243,7 +243,7 @@ fn rows(page: &Webview) -> Result<Vec<Row>, String> {
     eval(page, &script(&format!("const at=0;{TO}")))?;
     // A list with no row may still be filling: with the window minimized it took over a minute once (edenred, 2026-12-23).
     let mut now = until(page, &read, SHOWS_IN, |now| !list(&now["rows"]).is_empty())?
-        .ok_or("Outlook shows no mail yet: the page may be loading, signed out, or on another view than Mail")?;
+        .ok_or("Outlook drew no mail in its list, so nothing was searched: bring its tab and Casement's window to the front and ask again, or see whether it is signed out or on another view than Mail")?;
     let lang = text(&now["lang"]);
     if !lang.to_ascii_lowercase().starts_with("pt") {
         return Err(format!("Outlook is shown in \"{lang}\", and its menu is known to Casement only in Portuguese"));
