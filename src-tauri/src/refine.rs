@@ -173,15 +173,15 @@ pub(crate) const SEED_LANGUAGE: intake::Language = intake::Language::Spanish;
 /// The seed a file holds, at most [`FILE_MAX`] bytes: UTF-8 or UTF-16, else the legacy code page that reads as the expected
 /// language, with certain mojibake repaired (`intake`). A refusal never quotes the file.
 pub(crate) fn read_seed(path: &Path) -> Result<String, String> {
-    let unreadable = || "The file could not be read; nothing was sent.".to_owned();
-    let meta = std::fs::metadata(path).map_err(|_| unreadable())?;
+    let unreadable = |e: std::io::Error| format!("The file could not be read ({e}); nothing was sent.");
+    let meta = std::fs::metadata(path).map_err(unreadable)?;
     if !meta.is_file() {
-        return Err(unreadable());
+        return Err("That is a folder, not a file; nothing was sent.".to_owned());
     }
     if meta.len() > FILE_MAX {
         return Err(format!("The file holds {} bytes; the most is {FILE_MAX}; nothing was sent.", meta.len()));
     }
-    let bytes = std::fs::read(path).map_err(|_| unreadable())?;
+    let bytes = std::fs::read(path).map_err(unreadable)?;
     check_seed(&intake::from_bytes(&bytes, SEED_LANGUAGE).text)
 }
 
@@ -1744,8 +1744,9 @@ mod tests {
         assert!(check_seed("mensajer\u{FFFD}a").unwrap_err().contains("1 broken characters"));
         assert!(check_seed("todav?a no").unwrap_err().contains("looks damaged"));
         assert_eq!(check_seed("¿Qué hace? Así: día.").unwrap(), "¿Qué hace? Así: día.");
-        assert!(read_seed(&dir.join("missing.md")).unwrap_err().contains("could not be read"));
-        assert!(read_seed(&dir).is_err());
+        // The reason goes with it, in the system's words; the panel puts it in the person's (`src/errors.ts`).
+        assert!(read_seed(&dir.join("missing.md")).unwrap_err().contains("(os error 2)"));
+        assert!(read_seed(&dir).unwrap_err().contains("is a folder"));
         assert_eq!(seed_of("seed.md", &dir), Seed::File(dir.join("seed.md")));
         assert_eq!(seed_of("not a file", &dir), Seed::Text("not a file".into()));
         let _ = std::fs::remove_dir_all(&dir);
