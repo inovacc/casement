@@ -9,7 +9,9 @@
 //!   the view are in the page (1 of 2 at the top of a chat whose first turn is 74498 px tall).
 //! - Inside a turn, `[data-turn-transcript]` has one child per part; a part's `[data-conversation-role]` heading says
 //!   `user` or `assistant`, and a child with `[data-turn-recap]` and no heading is the "thought for" line, not a message.
-//! - The scrolling element is the first ancestor of a turn taller than its view with a non-visible vertical overflow.
+//! - The scrolling element is the first ancestor of a turn taller than its view whose vertical overflow is `auto` or `scroll`. Each
+//!   turn has a height of its own and `overflow-y: clip`, which hides and does not scroll: taken for the scrolling element, it
+//!   never moves (2026-12-23, a chat of four turns: 40 steps at 0; with this rule its end in two).
 //! - `scrollTop = 0` holds. A jump past the end of the last drawn turn leaves nothing drawn and the page goes back to
 //!   near the top (to 1814 from 85414, three times); a jump to the end of the last drawn turn draws the next one
 //!   (18614 to 73615, then 104534, then the end at 104668, both turns in the page).
@@ -46,7 +48,7 @@ const QUIET_UNANSWERED: u8 = 14;
 macro_rules! page_head {
     () => {
         "(()=>{const t=[...document.querySelectorAll('[data-virtualized-turn]')];let s=t[0];\
-         while(s&&!(s.scrollHeight>s.clientHeight+50&&getComputedStyle(s).overflowY!=='visible'))s=s.parentElement;"
+         while(s&&!(s.scrollHeight>s.clientHeight+50&&/^(auto|scroll)$/.test(getComputedStyle(s).overflowY)))s=s.parentElement;"
     };
 }
 

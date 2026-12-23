@@ -152,12 +152,13 @@ impl Motus {
 }
 
 /// Why a Motus does not answer, from what its `status` wrote: nothing when it wrote nothing. A published Motus refuses the settings file
-/// that a newer one on the same computer wrote (seen 2026-12-23: v0.3.5 and `grid`).
-fn why(said: &str) -> String {
-    if said.contains("config.toml") {
-        return ": this version cannot read Motus's settings file on this computer (config.toml)".to_owned();
+/// that a newer one on the same computer wrote (seen 2026-12-23: v0.3.5 and `grid`). Its own text is not repeated, since it names folders.
+fn why(said: &str) -> &'static str {
+    match said {
+        "" => "",
+        s if s.contains("config.toml") => ": this version cannot read Motus's settings file on this computer (config.toml)",
+        _ => ": its own `motus status` says why",
     }
-    said.lines().next().map(|line| format!(": {}", line.chars().take(200).collect::<String>())).unwrap_or_default()
 }
 
 /// A tool's report: an error when Motus exited unsuccessfully or its report says `is_error`.
@@ -222,9 +223,18 @@ mod tests {
     fn a_motus_that_does_not_answer_says_why() {
         let refused = "motus: C:\\Users\\x\\AppData\\Local\\Motus\\config.toml: TOML parse error at line 13, column 1\n   |\n13 | grid = false\nunknown field `grid`";
         assert_eq!(why(refused), ": this version cannot read Motus's settings file on this computer (config.toml)");
-        assert_eq!(why("motus: no server answers\nstart it with motus run"), ": motus: no server answers");
-        assert_eq!(why(&"a".repeat(201)).chars().count(), 202, "two of the colon and the space, 200 of the line");
+        assert_eq!(why("motus: C:\\Users\\x\\key.txt is not there"), ": its own `motus status` says why", "its text is not repeated");
         assert_eq!(why(""), "");
+    }
+
+    /// `where.exe` stands for a Motus that does not serve: asked for `status` or `run`, it finds no such file, says so and ends with 1.
+    #[cfg(windows)]
+    #[test]
+    fn a_motus_that_ends_at_once_is_told_with_the_reason() {
+        let exe = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32").join("where.exe");
+        let told = Motus { exe, version: "v0.0.0".into() }.serve().unwrap_err();
+        assert!(told.starts_with("Motus v0.0.0 ended before it answered ("), "{told}");
+        assert!(told.ends_with("): its own `motus status` says why"), "{told}");
     }
 
     #[test]
