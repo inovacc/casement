@@ -394,7 +394,7 @@ Use /app <name> [words], or /app close <name>.`;
       name: "tab",
       aliases: [],
       line: "Says the address the active tab's page is on now, read from the page itself.",
-      usage: "/tab new | url | look | dom [@<app>] | images [@<app>] [#tag ...] | find <text> | run [@<app>] <javascript> | file [@<app>] <path> | reload [@<app>] | allow camera|microphone",
+      usage: "/tab new [address] | url | look | dom [@<app>] | images [@<app>] [#tag ...] | find <text> | run [@<app>] <javascript> | file [@<app>] <path> | reload [@<app>] | allow camera|microphone",
       kind: "action",
       run: async (args) => {
         const [first, ...rest] = args.trim().split(/\s+/);
@@ -403,8 +403,12 @@ Use /app <name> [words], or /app close <name>.`;
         // the line as typed, its spaces and line breaks kept
         const line = args.trim().slice((first ?? "").length).trim();
         // `/tab new`: a new tab at Home, selected; the tabs that were open keep their pages (BUGS B-app-open-replaces-the-selected-tab).
-        if (verb === "new" && !text) {
-          try { await invoke("tab_new"); return "Opened a new tab."; }
+        // `/tab new <address>`: that address in a new Browser tab. The answer does not repeat it: an address can carry a token.
+        if (verb === "new") {
+          try {
+            await invoke("tab_new", { address: text || null });
+            return text ? "Opened the address in a new Browser tab. /tab url says where it is." : "Opened a new tab.";
+          }
           catch (error) { return String(error).replace(/^Error:\s*/, ""); }
         }
         // `/tab allow camera|microphone`: the Browser lets the site of its tab use that device (`src-tauri/src/tabs.rs`, `tab_allow`).

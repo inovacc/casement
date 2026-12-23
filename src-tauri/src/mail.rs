@@ -1769,7 +1769,8 @@ pub(crate) async fn mail_run(args: String, app: AppHandle) -> String {
             say("Comparing Gmail with the local archive.".to_owned());
             let report = gmail_status(&app, &broker, &query);
             say(report.clone());
-            crate::app_state::note_ran(&app, "gmail", "status", &started, report.lines().next().unwrap_or_default());
+            // The whole report: its counts and its file are on the second and third lines (BUGS `B-gmail-comparison-record-has-no-counts`).
+            crate::app_state::note_ran(&app, "gmail", "status", &started, &report);
             let _ = app.emit_to("lumi", "mail-import", json!({ "text": report, "done": true }));
         });
         return match spawned {

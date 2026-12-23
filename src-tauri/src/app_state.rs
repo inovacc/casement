@@ -492,11 +492,18 @@ fn opened_phrase(app: &Application, offset: chrono::FixedOffset) -> String {
     format!("opened {} ({} {times})", shown(at, offset), app.opens)
 }
 
-/// `signed in <time>`, or `never seen signed in`.
+/// The applications whose session Casement looks at ([`note_signed_in`]'s callers: `gmail_page.rs`, `instagram.rs`,
+/// `refine.rs`). A new caller is added here.
+const SESSION_LOOKED_AT: [&str; 3] = ["gmail", "instagram", "chatgpt"];
+
+/// `signed in <time>`; `never seen signed in` when Casement looks and did not see it; `sign-in not checked` when it never
+/// looks: Outlook and Teams were told as never signed in with the person's session open in both (2026-12-22, BUGS
+/// `B-app-state-never-sees-outlook-or-teams-signed-in`).
 fn signed_in_phrase(app: &Application, offset: chrono::FixedOffset) -> String {
     match &app.signed_in_at {
         Some(at) => format!("signed in {}", shown(at, offset)),
-        None => "never seen signed in".to_owned(),
+        None if SESSION_LOOKED_AT.contains(&app.id.as_str()) => "never seen signed in".to_owned(),
+        None => "sign-in not checked".to_owned(),
     }
 }
 
@@ -963,8 +970,8 @@ mod tests {
         let expected = [
             "Applications: 3 recorded.",
             "  instagram  opened 2026-12-08 10:00 (3 times)  signed in 2026-12-08 10:05  last run: collect-at-start, by itself, 2026-12-08 10:01 to 10:04",
-            "  jira  never opened  never seen signed in  no run recorded",
-            "  extensions  never opened  never seen signed in  last run: fetch, asked, 2026-12-07 23:50 to 2026-12-08 00:10",
+            "  jira  never opened  sign-in not checked  no run recorded",
+            "  extensions  never opened  sign-in not checked  last run: fetch, asked, 2026-12-07 23:50 to 2026-12-08 00:10",
             "Use /app state <name> for an application's runs.",
         ]
         .join("\n");
@@ -991,7 +998,10 @@ mod tests {
         .join("\n");
         assert_eq!(runs_text(&app, &rows, utc()), expected);
         let never = application("jira", None, None, 0, None);
-        assert_eq!(runs_text(&never, &[], utc()), "jira: never opened; never seen signed in.\nNo run recorded.");
+        assert_eq!(runs_text(&never, &[], utc()), "jira: never opened; sign-in not checked.\nNo run recorded.");
+        // Only an application whose session is looked at is told as never signed in.
+        let looked_at = application("gmail", None, None, 0, None);
+        assert_eq!(runs_text(&looked_at, &[], utc()), "gmail: never opened; never seen signed in.\nNo run recorded.");
         let silent = runs_text(&never, &[sample_run(9, "collect", "asked", &at(10, 0), &at(10, 1), "")], utc());
         assert!(silent.ends_with("(1):\n  collect, asked, 2026-12-08 10:00 to 10:01"), "{silent}");
     }
