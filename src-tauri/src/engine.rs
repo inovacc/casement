@@ -426,6 +426,13 @@ pub fn run(app: AppHandle, jobs: Receiver<Job>) {
             let mut tools_ran = false;
             let (answer, failed) = match engine.send(&mut deps, input) {
                 Sent::Refused { code } => (failure(&code), Some(code)),
+                // The filter found a secret in the person's message (R-10.61): nothing was stored or sent. Casement offers no outcome yet,
+                // so the turn ends as held, with the kinds found and never a value (BUGS `B-lumi-held-message-has-no-choice`).
+                Sent::Held(held) => {
+                    let kinds: Vec<String> = held.kinds().iter().map(ToString::to_string).collect();
+                    let code = lumi::host::error::SECRET_HELD.to_owned();
+                    (json!({"kind": "failure", "code": code.clone(), "kinds": kinds}), Some(code))
+                }
                 Sent::Done(result) => {
                     current.set(Some(result.session.id));
                     session = Some(result.session.id);
