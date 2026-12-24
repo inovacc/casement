@@ -133,13 +133,33 @@ tasks:
       # `custom-protocol`: the pages come from the executable; without it they are asked of the development server (B-agent-line-unanswered-by-release-build).
       - cargo build -j {{.JOBS}} --locked --release -p casement --features tauri/custom-protocol
 
+  # Operator, 2026-12-24: every test of a release version starts from a cargo install. The two binaries go to the same
+  # folder (ROOT/bin), so the supervisor finds the worker beside the application. Casement must not be running: Windows
+  # does not replace a binary in use. CARGO_TARGET_DIR is honoured, so what build:release compiled is not compiled again.
+  install:
+    desc: "Install the release build with cargo install (frontend, worker, application) into ROOT/bin; ROOT defaults to Cargo's home. Stop Casement first"
+    vars:
+      ROOT: '{{.ROOT | default "${CARGO_HOME:-$USERPROFILE/.cargo}"}}'
+    cmds:
+      - task: ui:build
+      - 'cargo install -j {{.JOBS}} --locked --path worker --root "{{.ROOT}}"'
+      # `custom-protocol`: the pages come from the executable (see build:release).
+      - 'cargo install -j {{.JOBS}} --locked --path src-tauri --features tauri/custom-protocol --root "{{.ROOT}}"'
+
+  run:cargo:
+    desc: Start the Casement that task install put in ROOT/bin, compiling nothing (the binary every proof of a release version runs)
+    vars:
+      ROOT: '{{.ROOT | default "${CARGO_HOME:-$USERPROFILE/.cargo}"}}'
+    cmds:
+      - '"{{.ROOT}}/bin/casement{{exeExt}}" {{.CLI_ARGS}}'
+
   run:built:
     desc: Start the application already built by task build, compiling nothing, so no build slot is needed (needs task ui:dev)
     cmds:
       - '"${CARGO_TARGET_DIR:-target}/debug/casement{{exeExt}}" {{.CLI_ARGS}}'
 
   run:release:
-    desc: Start the release build of task build:release, frontend inside it, compiling nothing (no task ui:dev needed)
+    desc: "DEPRECATED 2026-12-24 (removal not before 2027-01-24): use task install, then task run:cargo. Start the release build of task build:release from the build folder"
     cmds:
       - '"${CARGO_TARGET_DIR:-target}/release/casement{{exeExt}}" {{.CLI_ARGS}}'
 
@@ -147,7 +167,7 @@ tasks:
   # running, so a Casement started with run:release makes the next build:release fail at its last step (seen 2026-12-24,
   # "failed to remove file ... casement.exe, Access is denied"). The copy must not be running when this task is called.
   run:release:copy:
-    desc: Copy the release build and its worker to a folder beside it and start that copy, so the next build can replace the original
+    desc: "DEPRECATED 2026-12-24 (removal not before 2027-01-24): use task install, then task run:cargo. Copy the release build to a folder beside it and start that copy"
     vars:
       COPY: '{{.COPY | default "${CARGO_TARGET_DIR:-target}/release-running"}}'
     cmds:

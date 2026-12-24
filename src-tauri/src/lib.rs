@@ -44,6 +44,7 @@ mod google_command;
 mod guard;
 #[cfg(windows)]
 mod hand_lumi;
+mod held;
 mod history;
 mod https;
 mod hunter;
@@ -496,7 +497,15 @@ pub fn run() {
                 }
                 return;
             }
-            if !app.state::<Ready>().0.load(Ordering::SeqCst) || shell::starts_hidden(args.iter().skip(1)) {
+            if !app.state::<Ready>().0.load(Ordering::SeqCst) {
+                // Said, not silent (BUGS `B-second-start-during-startup-drops-its-request`): the count only, an argument may hold a path or a link.
+                eprintln!(
+                    "second start: Casement is still starting; {} argument(s) of the second start were not acted on",
+                    args.len().saturating_sub(1)
+                );
+                return;
+            }
+            if shell::starts_hidden(args.iter().skip(1)) {
                 return;
             }
             // `casement refine <file or text>` (`refine.rs`): the second start's working folder resolves a relative file; the window is not raised.
@@ -525,6 +534,7 @@ pub fn run() {
         .register_uri_scheme_protocol(watchers::SCHEME, watchers::handle)
         .manage(Ready::default())
         .manage(agent_lumi::Pending::default())
+        .manage(held::HeldMessages::default())
         // The calibration lab (`calibration/`, B-140): empty until the person types `/calibrate on`; nothing starts at launch.
         .manage(calibration::Lab::default())
         // The companion page (`companion/`): empty until the person types `/companion on`; nothing starts at launch.
@@ -636,6 +646,8 @@ pub fn run() {
             #[cfg(windows)]
             hand_lumi::lumi_learn_replay,
             lumi_platform_status,
+            held::lumi_secret_read,
+            held::lumi_secret_choose,
             platform_setup::lumi_platform_setup,
             platform_run,
             // The vault's and the profiles' commands answer "not ready" until the start's two works have put their state in place.
@@ -925,7 +937,7 @@ pub fn run() {
             // order; the end that order asks for at its last step carries a code and passes.
             tauri::RunEvent::ExitRequested { api, code: None, .. } => {
                 api.prevent_exit();
-                shell::quit_now(app);
+                shell::quit_now(app, "the last window went away");
             }
             tauri::RunEvent::Exit => {
                 // The quit's order has already done these two; done again they find nothing, and an end that came another

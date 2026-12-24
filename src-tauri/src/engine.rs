@@ -367,6 +367,8 @@ pub fn run(app: AppHandle, jobs: Receiver<Job>) {
     let platform_file = platform_config::path(&app).ok();
     let credentials = PlatformCredential::new();
     let (mut seam, mut model, mut clock, mut ids) = (FilterSeam::default(), HttpsPost, SystemClock, Ids::default());
+    // The same rules the seam reads with: the turn reads the person's message with them before anything is stored (R-10.60).
+    let filter = crate::secret_rules::filter();
     let (mut selector, mut tie) = (app_tools, CatalogueOrder);
 
     for job in jobs {
@@ -393,6 +395,10 @@ pub fn run(app: AppHandle, jobs: Receiver<Job>) {
             registry: &registry,
             manifest_version: 1,
             gate_state: GateState::Active,
+            filter: &filter,
+            // Casement does not yet take a value from a held message into its vault, so only redact and hold are offered
+            // (R-10.61); BUGS `B-lumi-held-secret-cannot-go-to-the-vault`.
+            vault: lumi::host::secret_filter::VaultState::Unavailable,
             seam: &mut seam,
             post: &mut model,
             clock: &mut clock,
@@ -420,6 +426,13 @@ pub fn run(app: AppHandle, jobs: Receiver<Job>) {
             let mut tools_ran = false;
             let (answer, failed) = match engine.send(&mut deps, input) {
                 Sent::Refused { code } => (failure(&code), Some(code)),
+                // The filter found a secret in the person's message (R-10.61): nothing was stored or sent. Casement offers no outcome yet,
+                // so the turn ends as held, with the kinds found and never a value (BUGS `B-lumi-held-message-has-no-choice`).
+                Sent::Held(held) => {
+                    let kinds: Vec<String> = held.kinds().iter().map(ToString::to_string).collect();
+                    let code = lumi::host::error::SECRET_HELD.to_owned();
+                    (json!({"kind": "failure", "code": code.clone(), "kinds": kinds}), Some(code))
+                }
                 Sent::Done(result) => {
                     current.set(Some(result.session.id));
                     session = Some(result.session.id);

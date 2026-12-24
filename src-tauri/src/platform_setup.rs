@@ -66,6 +66,29 @@ pub(crate) fn routes_of(body: &[u8]) -> Option<Vec<String>> {
     Some(out)
 }
 
+/// The endpoint a listing gives a route that takes infer's native path (ai-api contract 2.52.0, told by the platform session
+/// on 2026-12-24 with `src/models.rs:118-120`; the listing this installation read that day still had none).
+const NATIVE_ENDPOINT: &str = "/v1/native";
+
+/// The routes `infer` may choose from: when the listing marks any row with [`NATIVE_ENDPOINT`], only those rows, since a
+/// route without the native path answers `route_forbidden` by design (BUGS `B-first-listed-route-forbidden`); a listing
+/// that marks none (the earlier form) gives every id, as before.
+pub(crate) fn infer_routes_of(body: &[u8]) -> Option<Vec<String>> {
+    let all = routes_of(body)?;
+    let json: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let native: Vec<&str> = json
+        .get("data")?
+        .as_array()?
+        .iter()
+        .filter(|r| r.get("endpoint").and_then(|e| e.as_str()) == Some(NATIVE_ENDPOINT))
+        .filter_map(|r| r.get("id")?.as_str())
+        .collect();
+    if native.is_empty() {
+        return Some(all);
+    }
+    Some(all.into_iter().filter(|id| native.contains(&id.as_str())).collect())
+}
+
 enum Models {
     Routes(Vec<String>),
     Rejected,
@@ -87,7 +110,7 @@ fn models(base: &str, key: &[u8]) -> Models {
         row: None,
     };
     match crate::https::HttpsPost.post(&req) {
-        Ok(reply) if reply.status == 200 => routes_of(&reply.body).map(Models::Routes).unwrap_or(Models::Unreachable),
+        Ok(reply) if reply.status == 200 => infer_routes_of(&reply.body).map(Models::Routes).unwrap_or(Models::Unreachable),
         Ok(reply) if matches!(reply.status, 401 | 403) => Models::Rejected,
         _ => Models::Unreachable,
     }
@@ -260,5 +283,16 @@ mod tests {
         assert_eq!(routes_of(br#"{"data":[]}"#), Some(vec![]));
         assert_eq!(routes_of(br#"{"capabilities":{}}"#), None);
         assert_eq!(routes_of(b"not json"), None);
+    }
+
+    #[test]
+    fn infer_takes_only_native_rows_when_the_listing_marks_any() {
+        let marked = br#"{"data":[{"id":"chat-5","endpoint":"/v1/chat/completions"},{"id":"chat-6","endpoint":"/v1/native"},{"id":"embed","endpoint":"/v1/embeddings"},{"id":"kb-media","endpoint":"/v1/native"}]}"#;
+        assert_eq!(infer_routes_of(marked), Some(vec!["chat-6".to_owned(), "kb-media".to_owned()]));
+        // The earlier listing marks none: every id, in order, as before.
+        let unmarked = br#"{"data":[{"id":"chat-5","endpoint":"/v1/chat/completions"},{"id":"decision","endpoint":"/v1/run"}]}"#;
+        assert_eq!(infer_routes_of(unmarked), Some(vec!["chat-5".to_owned(), "decision".to_owned()]));
+        assert_eq!(infer_routes_of(br#"{"data":[]}"#), Some(vec![]));
+        assert_eq!(infer_routes_of(b"not json"), None);
     }
 }

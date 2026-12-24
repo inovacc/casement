@@ -256,6 +256,10 @@ pub(crate) async fn lumi_page_click(
     if !url.starts_with("http://") && !url.starts_with("https://") {
         return Err("Page actions run only on a selected web page.".into());
     }
+    // The same refusal as `lumi_page_type`: Casement's hand presses nothing in a banking application.
+    if crate::tabs::active_app(&app).as_deref().and_then(crate::apps::find).is_some_and(|a| a.category == "banking") {
+        return Err("Casement clicks nothing in a banking application.".into());
+    }
     click_page(&page, &selector, None)
 }
 
