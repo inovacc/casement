@@ -1,0 +1,1 @@
+(()=>{const seen=new Map();for(const e of document.querySelectorAll("[data-group-id][role=listitem]")){const g=e.getAttribute("data-group-id");if(/^(dm|space)\//.test(g)&&!seen.get(g)){const n=e.querySelector("[data-name]");seen.set(g,((n&&n.getAttribute("data-name"))||e.getAttribute("aria-label")||"").trim().slice(0,120))}}return [...seen].map(([id,label])=>({id,label}))})()
