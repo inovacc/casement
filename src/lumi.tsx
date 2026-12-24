@@ -597,6 +597,18 @@ Use /app <name> [words], or /app close <name>.`;
         catch (error) { return inWords(error); }
       },
     },
+    // `/window show` (`src-tauri/src/shell.rs`, `window_run`): a minimized window hides its pages, and a hidden page draws no list.
+    {
+      name: "window",
+      aliases: ["ventana"],
+      line: "Restores the application's window from the taskbar and brings it to the front, so the pages draw again.",
+      usage: "/window show",
+      kind: "action",
+      run: async (args) => {
+        try { return await invoke<string>("window_run", { args }); }
+        catch (error) { return inWords(error); }
+      },
+    },
     // `/schedule` (`src-tauri/src/schedule.rs`): the jobs the application runs by itself are rows of the database; this lists them and
     // changes them. Only commands that never post, send, delete or sign in can be scheduled; the Rust side holds that list.
     {

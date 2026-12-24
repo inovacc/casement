@@ -255,6 +255,30 @@ pub(crate) fn open_window(app: &AppHandle) {
     }
 }
 
+/// What `/window` was asked: only `show` exists (and is what an empty argument means). Anything else is refused with the usage.
+fn window_asks_show(args: &str) -> Result<(), String> {
+    match args.trim() {
+        "" | "show" => Ok(()),
+        other => Err(format!("\"{other}\" is not something /window does. Usage: /window show")),
+    }
+}
+
+/// `/window show`: restores the main window from the taskbar and brings it to the front, then says what the window answers.
+/// A session that needs the pages drawn (a hidden page draws no list) asks for this instead of a desktop hand
+/// (`docs/BUGS.md`, B-no-command-restores-the-window).
+#[tauri::command]
+pub(crate) fn window_run(args: String, app: AppHandle) -> Result<String, String> {
+    window_asks_show(&args)?;
+    open_window(&app);
+    let main = app.get_window(MAIN).ok_or("The main window is missing.")?;
+    let minimized = main.is_minimized().map_err(|e| e.to_string())?;
+    let visible = main.is_visible().map_err(|e| e.to_string())?;
+    if minimized || !visible {
+        return Err(format!("The window was asked to show and answers minimized={minimized}, visible={visible}."));
+    }
+    Ok("The window is shown and no longer minimized.".to_owned())
+}
+
 /// The last unread total the tray and the taskbar were told, or `NOT_YET`: kept here rather than with the icon, so a total that arrives
 /// before the tray is made is the one the tray starts with (the reference shell `tray.rs:36-39`, `LAST_TOTAL`).
 static SHOWN_UNREAD: AtomicU64 = AtomicU64::new(NOT_YET);
@@ -436,6 +460,15 @@ pub(crate) fn shell_numbers(shell: tauri::State<'_, Shell>) -> RunNumbers {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn window_takes_show_or_nothing_and_refuses_the_rest() {
+        assert_eq!(super::window_asks_show(""), Ok(()));
+        assert_eq!(super::window_asks_show("  show "), Ok(()));
+        let refused = super::window_asks_show("hide").unwrap_err();
+        assert!(refused.contains("\"hide\"") && refused.contains("/window show"), "{refused}");
+        assert!(super::window_asks_show("show now").is_err());
+    }
+
     use super::*;
     use std::cell::RefCell;
 
