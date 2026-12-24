@@ -143,6 +143,18 @@ tasks:
     cmds:
       - '"${CARGO_TARGET_DIR:-target}/release/casement{{exeExt}}" {{.CLI_ARGS}}'
 
+  # A copy of the release build, started from a folder of its own: Windows does not let a build replace a binary that is
+  # running, so a Casement started with run:release makes the next build:release fail at its last step (seen 2026-12-24,
+  # "failed to remove file ... casement.exe, Access is denied"). The copy must not be running when this task is called.
+  run:release:copy:
+    desc: Copy the release build and its worker to a folder beside it and start that copy, so the next build can replace the original
+    vars:
+      COPY: '{{.COPY | default "${CARGO_TARGET_DIR:-target}/release-running"}}'
+    cmds:
+      - 'mkdir -p "{{.COPY}}"'
+      - 'cp "${CARGO_TARGET_DIR:-target}/release/casement{{exeExt}}" "${CARGO_TARGET_DIR:-target}/release/casement-worker{{exeExt}}" "{{.COPY}}/"'
+      - '"{{.COPY}}/casement{{exeExt}}" {{.CLI_ARGS}}'
+
   # The copy the installer of task package put on this computer (per user, under %LOCALAPPDATA%\Casement): the release
   # build with its worker beside it, the frontend inside it, no task ui:dev needed.
   run:installed:
