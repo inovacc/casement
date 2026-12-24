@@ -134,8 +134,20 @@ pub(crate) fn size_refusal(len: usize) -> String {
     format!("the line must hold 1 to {LINE_MAX} bytes (it held {len})")
 }
 
-/// Writes `text` whole to the reply file `name`, through a temporary file so a reader never sees half of it.
+/// What a reply file may hold of `text`: the secret filter's redaction of it, or one line saying the answer was withheld when
+/// the filter could not run. A reply file is read by another program, usually a model, so it is a way out of this computer
+/// (R-10.60).
+pub(crate) fn screened_reply(text: &str) -> String {
+    match crate::secret_rules::filter().redact_outbound(text) {
+        Ok(redacted) => redacted.text,
+        Err(_) => "The answer was withheld: the secret filter could not run.".to_owned(),
+    }
+}
+
+/// Writes `text`, screened by [`screened_reply`], whole to the reply file `name`, through a temporary file so a reader never
+/// sees half of it.
 pub(crate) fn write_reply(name: &str, text: &str) -> Result<(), String> {
+    let text = screened_reply(text);
     let folder = folder();
     std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
     let part = folder.join(format!("{name}.part"));
@@ -378,6 +390,21 @@ pub(crate) fn agent_reply(webview: Webview, id: u64, text: String, pending: Stat
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A token built at run time, so no credential-shaped literal sits in the source.
+    fn token() -> String {
+        format!("gh{}{}", "p_", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8")
+    }
+
+    #[test]
+    fn a_reply_file_never_holds_a_token_and_keeps_the_rest() {
+        let token = token();
+        let left = screened_reply(&format!("the page answered {token} and 3 rows"));
+        assert!(!left.contains(&token), "{left}");
+        assert!(left.starts_with("the page answered ") && left.ends_with(" and 3 rows"), "{left}");
+        assert_eq!(screened_reply("3 rows, no secret"), "3 rows, no secret");
+        assert_eq!(screened_reply(""), "");
+    }
 
     #[test]
     fn a_reply_name_is_a_plain_word_of_1_to_40() {
