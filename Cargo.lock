@@ -7984,6 +7984,7 @@ dependencies = [
 name = "transport"
 version = "0.0.0"
 dependencies = [
+ "host",
  "records",
  "serde",
  "serde_json",
