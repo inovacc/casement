@@ -2,7 +2,9 @@
 // engine on the Rust side. The stylesheets are not re-exported by the entry (its README, "Limit: the stylesheet"), so they
 // are read by path from the library's folder.
 import "../shared/specs/lumi/core/web/tokens/src/tokens.scss";
+import "../shared/specs/lumi/core/web/tokens/src/tokens-3.scss";
 import "../shared/specs/lumi/core/web/panel/src/panel.scss";
+import "../shared/specs/lumi/core/web/panel/src/panel-3.scss";
 import "./styles.css";
 import { createRoot } from "react-dom/client";
 import { invoke } from "@tauri-apps/api/core";
@@ -16,7 +18,7 @@ import { postingsCommand } from "./postings";
 import { toolsCommand } from "./tools";
 import { packsCommand } from "./packs";
 import { shellNotes, startupCommand } from "./shell";
-import { preferencesCommands } from "./preferences";
+import { LOOK_CHANGED, preferencesCommands } from "./preferences";
 import { withWorking, workingNotes } from "./working";
 import { openVaultBank, openVaultLogin, VaultLogin, type Bank } from "./vault-login";
 import { ActionPicker, pickSources, type Offer } from "./action-picker";
@@ -1040,12 +1042,25 @@ void startTheme();
 /** The panel reads its status once when it mounts; it is mounted again when the setup card stores the key, so Lumi is ready without a restart. */
 function Panel() {
   const [round, setRound] = useState(0);
+  // The 3.0 look (panel README, "The 3.0 look: q-32-21") is the person's preference `lumi-3`, off until turned on; a change
+  // mounts the panel again with it.
+  const [look3, setLook3] = useState(false);
   useEffect(() => {
+    const read = () => void invoke<{ lumi_3: boolean }>("preferences_get").then((s) => setLook3(s.lumi_3), () => setLook3(false));
     const on = () => setRound((r) => r + 1);
+    const look = () => {
+      read();
+      on();
+    };
+    read();
     window.addEventListener(READY, on);
-    return () => window.removeEventListener(READY, on);
+    window.addEventListener(LOOK_CHANGED, look);
+    return () => {
+      window.removeEventListener(READY, on);
+      window.removeEventListener(LOOK_CHANGED, look);
+    };
   }, []);
-  return <LumiPanel key={round} host={host} flags={{ "q-26-26": true }} locale="en" context="Browser: the open page" toolLabel={(id) => labels[id] ?? id} />;
+  return <LumiPanel key={round} host={host} flags={{ "q-26-26": true, "q-32-21": look3 }} locale="en" context="Browser: the open page" toolLabel={(id) => labels[id] ?? id} />;
 }
 
 keepKeyboardInField();
