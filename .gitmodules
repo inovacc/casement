@@ -31,3 +31,6 @@
 [submodule "shared/sieve"]
 	path = shared/sieve
 	url = https://github.com/inovacc-shared/sieve
+[submodule "shared/web2api"]
+	path = shared/web2api
+	url = https://github.com/inovacc/web2api.git

@@ -1021,6 +1021,12 @@ fn sync_jira(app: &AppHandle, days: u32) -> Result<String, String> {
 // conversation and back at home. Only direct conversations were on the account: a space's page is read the same way and is unproven.
 // Only the messages the page has drawn are read; older ones need a scroll the sync does not do, and its reply says so.
 
+// Read again in the live page on 2026-12-23 (Casement's own Google Chat tab, one direct conversation with one message; the same
+// answer twice and after a reload, an empty list at home): `[data-message-id]` is now the sender's name, a `SPAN` that carries
+// `data-member-id` and `data-name`; the message is its ancestor `div[role=group][data-id]`, `data-id` equal to the message id; its
+// text alone is the `[data-ia]` inside it, and its own `[data-absolute-timestamp]` is the time. A message with no `[data-ia]` has no
+// text here and is not kept: other kinds of message (a file, a card) are unproven.
+
 /// The source of a Google Chat item, and the word that selects it (`/kb about <words> @chat`).
 const CHAT_SOURCE: &str = "chat";
 /// The kind of an item that is one chat message.
@@ -1040,9 +1046,9 @@ const CHAT_NOT_OPEN: &str = "Google Chat did not show its conversations: open it
 const CHAT_HOME: &str = "https://chat.google.com/app/home";
 
 /// The conversations the page lists: `[{id, label}]`, each id once.
-const CHAT_LIST_JS: &str = r#"(()=>{const seen=new Map();for(const e of document.querySelectorAll("[data-group-id][role=listitem]")){const g=e.getAttribute("data-group-id");if(/^(dm|space)\//.test(g)&&!seen.has(g))seen.set(g,(e.getAttribute("aria-label")||e.textContent||"").trim().slice(0,120))}return [...seen].map(([id,label])=>({id,label}))})()"#;
+const CHAT_LIST_JS: &str = include_str!("../../adjust/google-chat/list.js");
 /// The messages the page has drawn: `[{id, member, name, at, text}]`, `at` in milliseconds.
-const CHAT_READ_JS: &str = r#"(()=>{const out=[];for(const m of document.querySelectorAll("[data-message-id]")){const t=m.closest("[data-topic-id]");const ts=t&&t.querySelector("[data-absolute-timestamp]");const who=t&&t.querySelector("[data-member-id][data-name]");out.push({id:m.getAttribute("data-message-id"),member:m.getAttribute("data-member-id")||"",name:who?who.getAttribute("data-name"):"",at:ts?Number(ts.getAttribute("data-absolute-timestamp")):0,text:(m.innerText||m.textContent||"").trim()})}return out})()"#;
+const CHAT_READ_JS: &str = include_str!("../../adjust/google-chat/read.js");
 
 /// The days back of `/kb sync chat [days-back]` (30 when not typed). `rest` is what follows the word `sync`, the word `chat` first.
 fn parse_chat_sync(rest: &str) -> Result<u32, String> {

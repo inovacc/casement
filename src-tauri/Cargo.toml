@@ -94,6 +94,8 @@ sieve = { package = "detect", path = "../shared/sieve/detect" }
 # The vault (`src/vault/`): a KDBX4 database (`safe`) keyed by a subkey of the `masterkey` chain. Both are shared crates, pinned as submodules and taken by path; each is its own workspace root with its own `[profile]`, which a path dependency ignores. `safe` is edition 2021 with `rust-version = "1.98"`.
 safe = { path = "../shared/safe" }
 masterkey = { path = "../shared/masterkey" }
+# Capabilities learned from the kept calls. The library has no network code: this application makes every call and hands it over.
+web2api = { path = "../shared/web2api" }
 # A DPAPI wrapper (current user, `CryptUnprotectData`, wiped output): opens the `master.dpapi` of a password-keyed store (`vault/donor/dpapi_vault.rs`).
 dpapi = { path = "../shared/hubblr/crates/os/dpapi" }
 # The person's own Google account (`google_command.rs`, `/google`): OAuth with PKCE, read-only Gmail; pinned as a submodule like the crates above.

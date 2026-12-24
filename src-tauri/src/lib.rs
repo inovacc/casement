@@ -662,6 +662,7 @@ pub fn run() {
             refine::refine_run,
             control::control_run,
             calls::calls_run,
+            shell::window_run,
             devtools::pagelog_run,
             diagnose::diagnose_run,
             diagnose::diagnose_begin,

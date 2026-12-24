@@ -1,7 +1,8 @@
 //! The calls every page makes, kept with their answers (operator, 2026-12-18: "La captura tiene que ser algo que no dé para
 //! desligar ... cargo una aplicación, todo el proceso de captura y extracción de operaciones web tiene que funcionar. Úsalo o no lo
 //! use", "todo tiene que estar encendido"). Every page webview a tab makes is attached here when it is made, and there is no switch.
-//! No model reads what is kept and no client is generated from it.
+//! Who reads what is kept (operator, 2026-12-23: "Lumi puede leer las llamadas guardadas ... No Lumi, porque Lumi es un orquestador,
+//! algún agente de Lumi"): an agent of Lumi, never the orchestrator itself, and only through the readers of this file.
 //!
 //! Mechanism: the engine's developer protocol, as `devtools.rs`: `Network.requestWillBeSent` and its `ExtraInfo` (only whether a
 //! cookie went), `responseReceived`, `loadingFinished` and `loadingFailed`; when a data call or a document ends, `Network.getResponseBody`. The interface thread only folds the events
