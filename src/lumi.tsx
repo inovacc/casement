@@ -161,6 +161,12 @@ const host: PanelHost = {
     };
   },
   capabilities: { stop: false, capture: false, voice: false },
+  // What the person types is read by the application's secret filter before the panel draws, remembers or sends it (R-10.61).
+  // The value stays in the application: the panel gets the kinds, and the text with the mark in each value's place.
+  secretFilter: {
+    read: (text) => invoke<{ id: string; kinds: string[]; store: boolean } | null>("lumi_secret_read", { text }),
+    choose: (id, choice) => invoke<string | null>("lumi_secret_choose", { id, choice }),
+  },
   // `/debug` logs only turn length, result code and content-free progress metadata; message text and attachments never enter the log.
   setDebug: (on) => {
     debugOn = on;

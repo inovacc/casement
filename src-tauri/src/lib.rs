@@ -44,6 +44,7 @@ mod google_command;
 mod guard;
 #[cfg(windows)]
 mod hand_lumi;
+mod held;
 mod history;
 mod https;
 mod hunter;
@@ -525,6 +526,7 @@ pub fn run() {
         .register_uri_scheme_protocol(watchers::SCHEME, watchers::handle)
         .manage(Ready::default())
         .manage(agent_lumi::Pending::default())
+        .manage(held::HeldMessages::default())
         // The calibration lab (`calibration/`, B-140): empty until the person types `/calibrate on`; nothing starts at launch.
         .manage(calibration::Lab::default())
         // The companion page (`companion/`): empty until the person types `/companion on`; nothing starts at launch.
@@ -636,6 +638,8 @@ pub fn run() {
             #[cfg(windows)]
             hand_lumi::lumi_learn_replay,
             lumi_platform_status,
+            held::lumi_secret_read,
+            held::lumi_secret_choose,
             platform_setup::lumi_platform_setup,
             platform_run,
             // The vault's and the profiles' commands answer "not ready" until the start's two works have put their state in place.
