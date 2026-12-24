@@ -499,7 +499,10 @@ pub fn run() {
             }
             if !app.state::<Ready>().0.load(Ordering::SeqCst) {
                 // Said, not silent (BUGS `B-second-start-during-startup-drops-its-request`): the count only, an argument may hold a path or a link.
-                eprintln!("second start: Casement is still starting; {} argument(s) of the second start were not acted on", args.len().saturating_sub(1));
+                eprintln!(
+                    "second start: Casement is still starting; {} argument(s) of the second start were not acted on",
+                    args.len().saturating_sub(1)
+                );
                 return;
             }
             if shell::starts_hidden(args.iter().skip(1)) {

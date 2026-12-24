@@ -61,7 +61,9 @@ fn chosen(message: Held, choice: &str) -> Option<String> {
 /// An error says the filter could not run; the panel then sends nothing.
 #[tauri::command]
 pub(crate) fn lumi_secret_read(state: tauri::State<'_, HeldMessages>, text: String) -> Result<Option<HeldAnswer>, String> {
-    let screened = crate::secret_rules::filter().screen_message(&text, VaultState::Unavailable).map_err(|e| e.code().unwrap_or("host.secret_filter_failed").to_owned())?;
+    let screened = crate::secret_rules::filter()
+        .screen_message(&text, VaultState::Unavailable)
+        .map_err(|e| e.code().unwrap_or("host.secret_filter_failed").to_owned())?;
     let Screened::Held(message) = screened else { return Ok(None) };
     let id = ulid::Ulid::new().to_string();
     let kinds = message.kinds().iter().map(|k| words(&k.to_string())).collect();
