@@ -101,6 +101,7 @@ mod schedule;
 mod sealed;
 mod seam;
 mod secret_rules;
+mod serve;
 mod shell;
 mod site_ledger;
 mod site_map;
@@ -479,6 +480,11 @@ pub fn run() {
     if let Some(code) = release_manifest::command_line(std::env::args().skip(1)) {
         std::process::exit(code);
     }
+    // A start that carries a command is a client: it makes sure a Casement serves before it hands the command over, and
+    // starts `casement serve` when none does (`serve.rs`, BACKLOG B-150).
+    if let Some(code) = serve::ensure(std::env::args().skip(1)) {
+        std::process::exit(code);
+    }
     // This run's clock starts here, and whether it was started to show no window (`shell.rs`).
     let started = std::time::Instant::now();
     let hidden = shell::starts_hidden(std::env::args().skip(1));
@@ -733,6 +739,8 @@ pub fn run() {
             // The desktop hand is lazy: its process-wide input hooks exist only during Lumi session debug.
             #[cfg(windows)]
             app.manage(hand_lumi::DebugState::default());
+            // This Casement serves: it answers the health pipe its clients ask before they send a command (`serve.rs`).
+            serve::listen();
             // The person's theme, read before any window exists (R-13.47): both windows of `tauri.conf.json` are declared with
             // `create: false` and built here from that declaration, so each gets its first-frame colour and the script that sets
             // `data-lumi-theme` before its page paints. The window frame is not asked to be dark (see `theme.rs`, R-13.49).
