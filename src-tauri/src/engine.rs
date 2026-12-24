@@ -367,6 +367,8 @@ pub fn run(app: AppHandle, jobs: Receiver<Job>) {
     let platform_file = platform_config::path(&app).ok();
     let credentials = PlatformCredential::new();
     let (mut seam, mut model, mut clock, mut ids) = (FilterSeam::default(), HttpsPost, SystemClock, Ids::default());
+    // The same rules the seam reads with: the turn reads the person's message with them before anything is stored (R-10.60).
+    let filter = crate::secret_rules::filter();
     let (mut selector, mut tie) = (app_tools, CatalogueOrder);
 
     for job in jobs {
@@ -393,6 +395,10 @@ pub fn run(app: AppHandle, jobs: Receiver<Job>) {
             registry: &registry,
             manifest_version: 1,
             gate_state: GateState::Active,
+            filter: &filter,
+            // Casement does not yet take a value from a held message into its vault, so only redact and hold are offered
+            // (R-10.61); BUGS `B-lumi-held-secret-cannot-go-to-the-vault`.
+            vault: lumi::host::secret_filter::VaultState::Unavailable,
             seam: &mut seam,
             post: &mut model,
             clock: &mut clock,
