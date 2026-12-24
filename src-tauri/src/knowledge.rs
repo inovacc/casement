@@ -1046,7 +1046,7 @@ const CHAT_NOT_OPEN: &str = "Google Chat did not show its conversations: open it
 const CHAT_HOME: &str = "https://chat.google.com/app/home";
 
 /// The conversations the page lists: `[{id, label}]`, each id once.
-const CHAT_LIST_JS: &str = r#"(()=>{const seen=new Map();for(const e of document.querySelectorAll("[data-group-id][role=listitem]")){const g=e.getAttribute("data-group-id");if(/^(dm|space)\//.test(g)&&!seen.has(g))seen.set(g,(e.getAttribute("aria-label")||e.textContent||"").trim().slice(0,120))}return [...seen].map(([id,label])=>({id,label}))})()"#;
+const CHAT_LIST_JS: &str = r#"(()=>{const seen=new Map();for(const e of document.querySelectorAll("[data-group-id][role=listitem]")){const g=e.getAttribute("data-group-id");if(/^(dm|space)\//.test(g)&&!seen.get(g)){const n=e.querySelector("[data-name]");seen.set(g,((n&&n.getAttribute("data-name"))||e.getAttribute("aria-label")||"").trim().slice(0,120))}}return [...seen].map(([id,label])=>({id,label}))})()"#;
 /// The messages the page has drawn: `[{id, member, name, at, text}]`, `at` in milliseconds.
 const CHAT_READ_JS: &str = r#"(()=>{const out=[];for(const g of document.querySelectorAll("div[role=group][data-id]")){const who=g.querySelector("[data-message-id]");const body=g.querySelector("[data-ia]");const ts=g.querySelector("[data-absolute-timestamp]");out.push({id:g.getAttribute("data-id"),member:(who&&who.getAttribute("data-member-id"))||"",name:who?(who.getAttribute("data-name")||""):"",at:ts?Number(ts.getAttribute("data-absolute-timestamp")):0,text:body?(body.innerText||"").trim():""})}return out})()"#;
 
