@@ -321,7 +321,7 @@ pub(crate) fn tray(app: &AppHandle) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             OPEN => open_window(app),
-            QUIT => quit_now(app),
+            QUIT => quit_now(app, "the tray menu"),
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
@@ -346,7 +346,7 @@ pub(crate) fn close_requested(app: &AppHandle) {
             }
             tray_notice_once(app);
         }
-        CloseAct::Quit => quit_now(app),
+        CloseAct::Quit => quit_now(app, "the close of the main window"),
     }
 }
 
@@ -404,7 +404,10 @@ impl QuitSteps for AppSteps<'_> {
 
 /// A quit, whoever asked. The first ask runs the order on its own thread, so the tray and the window answer meanwhile;
 /// a second ask ends the process at once.
-pub(crate) fn quit_now(app: &AppHandle) {
+pub(crate) fn quit_now(app: &AppHandle, asked_by: &str) {
+    // Every end says what asked for it, so a close nobody remembers can be traced (BUGS
+    // `B-casement-closes-when-the-session-that-started-it-loses-its-shell`: four closes in one morning with no cause kept).
+    eprintln!("quit: asked by {asked_by} at {}", chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
     let ask = app.try_state::<Shell>().map_or(Ask::Run, |shell| shell.quitting.ask());
     match ask {
         Ask::Force => std::process::exit(0),

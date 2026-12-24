@@ -242,7 +242,7 @@ pub(crate) fn deliver(app: &AppHandle, line: &str, reply: Option<&str>) -> Resul
                 eprintln!("casement --lumi: the quit answer could not be written: {e}");
             }
         }
-        crate::shell::quit_now(app);
+        crate::shell::quit_now(app, "a line on the agent channel");
         return Ok(());
     }
     let pending = app.state::<Pending>();

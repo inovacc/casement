@@ -925,7 +925,7 @@ pub fn run() {
             // order; the end that order asks for at its last step carries a code and passes.
             tauri::RunEvent::ExitRequested { api, code: None, .. } => {
                 api.prevent_exit();
-                shell::quit_now(app);
+                shell::quit_now(app, "the last window went away");
             }
             tauri::RunEvent::Exit => {
                 // The quit's order has already done these two; done again they find nothing, and an end that came another
