@@ -903,6 +903,10 @@ pub fn run() {
             app.manage(Link(Mutex::new(jobs)));
             let handle = app.handle().clone();
             std::thread::Builder::new().name("lumi-engine".into()).spawn(move || engine::run(handle, queue))?;
+            // Every window, and so every application's page, is told the person's theme (`theme::frame`).
+            if let Ok(settings) = app.state::<theme::Store>().0.lock() {
+                theme::frame(app.handle(), settings.theme());
+            }
             app.state::<Ready>().0.store(true, Ordering::SeqCst);
             // This Casement serves from here: it answers the health pipe its clients ask before they send a command, and not
             // before the start is over, so "healthy" is never said by a Casement that is still starting (`serve.rs`).

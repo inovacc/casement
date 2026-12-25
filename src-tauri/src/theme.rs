@@ -294,8 +294,25 @@ fn announce(app: &AppHandle, state: &ThemeState) {
     }
 }
 
+/// The person's choice handed to every window, and through the window to every webview in it as its colour-scheme
+/// preference, so each application's page is told the theme Casement is in (operator, 2026-12-24: "ajusta el tema para
+/// reflejar en todas las apps"). `System` gives the windows back to the operating system. Proven in the live page that
+/// day: with Casement in `light` on a dark system, a page still answered `prefers-color-scheme: dark`. A distance from
+/// R-13.49, on the operator's word, told to the specification's session.
+pub(crate) fn frame(app: &AppHandle, theme: Theme) {
+    let asked = match theme {
+        Theme::System => None,
+        Theme::Light => Some(tauri::Theme::Light),
+        Theme::Dark => Some(tauri::Theme::Dark),
+    };
+    for window in app.windows().values() {
+        let _ = window.set_theme(asked);
+    }
+}
+
 fn apply(app: &AppHandle, store: &Store, theme: Theme) -> Result<ThemeState, String> {
     store.0.lock().map_err(|_| "The theme is unavailable.".to_owned())?.set_theme(theme)?;
+    frame(app, theme);
     paint(app);
     let (choice, mode) = current(app, store)?;
     let state = state_of(choice, mode);
