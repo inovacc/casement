@@ -3,6 +3,7 @@
 // The line and its answer are shown in a note marked as not typed by the person, and the answer goes back to the Rust side,
 // which writes it to the reply file. Lines run one after another, in the order they arrived.
 import { invoke } from "@tauri-apps/api/core";
+import { hostTexts } from "./host-texts";
 import { listen } from "@tauri-apps/api/event";
 import type { NoteEvent, PanelHost } from "lumi";
 import { debugText, inWords, technicalShown } from "./errors";
@@ -164,7 +165,7 @@ export function agentLines(host: PanelHost, note: (event: NoteEvent) => void): (
     }
     const told = technicalShown() ? reply : shownOf(reply);
     const shown = told.length > 2000 ? `${told.slice(0, 2000)}…` : told;
-    note({ kind: "show", note: { id: `agent-line-${id}`, text: `${text}\n\n${shown}`, mark: "a line a program on this computer handed Lumi through casement --lumi; you did not type it" } });
+    note({ kind: "show", note: { id: `agent-line-${id}`, text: `${text}\n\n${shown}`, mark: hostTexts().agentLine } });
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         await invoke("agent_reply", { id, text: reply });

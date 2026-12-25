@@ -19,6 +19,7 @@ import { toolsCommand } from "./tools";
 import { packsCommand } from "./packs";
 import { shellNotes, startupCommand } from "./shell";
 import { LOOK_CHANGED, preferencesCommands } from "./preferences";
+import { hostTexts, setHostLocale, toolWords } from "./host-texts";
 import { withWorking, workingNotes } from "./working";
 import { openVaultBank, openVaultLogin, VaultLogin, type Bank } from "./vault-login";
 import { ActionPicker, pickSources, type Offer } from "./action-picker";
@@ -1034,7 +1035,6 @@ Use /app <name> [words], or /app close <name>.`;
   })),
 };
 
-const labels: Record<string, string> = { page_read: "Reading the open page" };
 
 // The panel shows the Light or the Dark mode of the person's choice, and follows a change at once (R-13.48).
 void startTheme();
@@ -1049,6 +1049,7 @@ function Panel() {
   useEffect(() => {
     const read = () => void invoke<{ lumi_3: boolean; lumi_locale: "en" | "es" | "pt-BR" }>("preferences_get").then((s) => {
       setLook3(s.lumi_3);
+      setHostLocale(s.lumi_locale);
       setLocale(s.lumi_locale);
     }, () => setLook3(false));
     const on = () => setRound((r) => r + 1);
@@ -1064,7 +1065,7 @@ function Panel() {
       window.removeEventListener(LOOK_CHANGED, look);
     };
   }, []);
-  return <LumiPanel key={round} host={host} flags={{ "q-26-26": true, "q-32-21": look3 }} locale={locale} context="Browser: the open page" toolLabel={(id) => labels[id] ?? id} />;
+  return <LumiPanel key={round} host={host} flags={{ "q-26-26": true, "q-32-21": look3 }} locale={locale} context={hostTexts().context} toolLabel={toolWords} />;
 }
 
 keepKeyboardInField();

@@ -156,9 +156,10 @@ impl Settings {
         self.get_key("content_protection").and_then(Value::as_bool).unwrap_or(false)
     }
 
-    /// The Lumi 3.0 look of the panel (specification `32`, flag `q-32-21`): off until the person turns it on.
+    /// The Lumi 3.0 look of the panel (specification `32`, flag `q-32-21`): on, until the person turns it off (operator, 2026-12-24:
+    /// "lumi 3.0 implementado y funcionando"; `/preference lumi-3 off` brings the earlier look back).
     pub fn lumi_3(&self) -> bool {
-        self.get_key("lumi_3").and_then(Value::as_bool).unwrap_or(false)
+        self.get_key("lumi_3").and_then(Value::as_bool).unwrap_or(true)
     }
 
     pub fn set_lumi_3(&mut self, enabled: bool) -> Result<(), String> {
