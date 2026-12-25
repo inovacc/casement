@@ -16,6 +16,8 @@ pub(crate) struct SitePermissions {
 pub(crate) struct FeatureSettings {
     single_instance: bool,
     content_protection: bool,
+    lumi_3: bool,
+    lumi_locale: String,
     sites: Vec<SitePermissions>,
 }
 
@@ -32,7 +34,13 @@ fn snapshot(settings: &theme::Settings) -> FeatureSettings {
             microphone: settings.site_capability(site.id, "microphone"),
         })
         .collect();
-    FeatureSettings { single_instance: settings.single_instance(), content_protection: settings.content_protection(), sites }
+    FeatureSettings {
+        single_instance: settings.single_instance(),
+        content_protection: settings.content_protection(),
+        lumi_3: settings.lumi_3(),
+        lumi_locale: settings.lumi_locale(),
+        sites,
+    }
 }
 
 fn read(store: &theme::Store) -> Result<FeatureSettings, String> {
@@ -49,6 +57,22 @@ pub(crate) fn preferences_get(store: State<'_, theme::Store>) -> Result<FeatureS
 pub(crate) fn preferences_set_single_instance(enabled: bool, store: State<'_, theme::Store>) -> Result<FeatureSettings, String> {
     let mut settings = store.0.lock().map_err(|_| "Preferences are unavailable right now.".to_owned())?;
     settings.set_single_instance(enabled)?;
+    Ok(snapshot(&settings))
+}
+
+/// The Lumi 3.0 look of the panel, on or off; the panel reads it when it mounts.
+#[tauri::command]
+pub(crate) fn preferences_set_lumi_3(enabled: bool, store: State<'_, theme::Store>) -> Result<FeatureSettings, String> {
+    let mut settings = store.0.lock().map_err(|_| "Preferences are unavailable right now.".to_owned())?;
+    settings.set_lumi_3(enabled)?;
+    Ok(snapshot(&settings))
+}
+
+/// The language of Lumi's panel; the panel reads it when it mounts.
+#[tauri::command]
+pub(crate) fn preferences_set_lumi_locale(locale: String, store: State<'_, theme::Store>) -> Result<FeatureSettings, String> {
+    let mut settings = store.0.lock().map_err(|_| "Preferences are unavailable right now.".to_owned())?;
+    settings.set_lumi_locale(&locale)?;
     Ok(snapshot(&settings))
 }
 

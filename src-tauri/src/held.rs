@@ -29,9 +29,19 @@ pub(crate) struct HeldAnswer {
     store: bool,
 }
 
-/// A kind's code-shaped name in words: `payment_card` is shown as `payment card`.
-fn words(kind: &str) -> String {
-    kind.replace(['_', '-', '.'], " ")
+/// A kind in the person's words, in the language of the panel (`locale`: `en`, `es`, `pt-BR`); a kind with no words yet
+/// is its code with the separators as spaces, so `github.token` is shown as `github token`.
+fn words(kind: &str, locale: &str) -> String {
+    let known = match (kind, locale) {
+        ("payment_card", "es") => "tarjeta de pago",
+        ("payment_card", "pt-BR") => "cartão de pagamento",
+        ("credential", "es") => "credencial",
+        ("credential", "pt-BR") => "credencial",
+        ("private_key", "es") => "clave privada",
+        ("private_key", "pt-BR") => "chave privada",
+        _ => return kind.replace(['_', '-', '.'], " "),
+    };
+    known.to_owned()
 }
 
 /// Keeps `held` under `id`, dropping the oldest past [`HELD_MAX`].
@@ -60,13 +70,18 @@ fn chosen(message: Held, choice: &str) -> Option<String> {
 /// Reads what the person is about to send: `None` when nothing was found, else the held message's id and kinds.
 /// An error says the filter could not run; the panel then sends nothing.
 #[tauri::command]
-pub(crate) fn lumi_secret_read(state: tauri::State<'_, HeldMessages>, text: String) -> Result<Option<HeldAnswer>, String> {
+pub(crate) fn lumi_secret_read(
+    state: tauri::State<'_, HeldMessages>,
+    store: tauri::State<'_, crate::theme::Store>,
+    text: String,
+) -> Result<Option<HeldAnswer>, String> {
     let screened = crate::secret_rules::filter()
         .screen_message(&text, VaultState::Unavailable)
         .map_err(|e| e.code().unwrap_or("host.secret_filter_failed").to_owned())?;
     let Screened::Held(message) = screened else { return Ok(None) };
     let id = ulid::Ulid::new().to_string();
-    let kinds = message.kinds().iter().map(|k| words(&k.to_string())).collect();
+    let locale = store.0.lock().map(|s| s.lumi_locale()).unwrap_or_else(|_| "en".to_owned());
+    let kinds = message.kinds().iter().map(|k| words(&k.to_string(), &locale)).collect();
     keep(&mut state.0.lock().unwrap_or_else(|e| e.into_inner()), id.clone(), message);
     Ok(Some(HeldAnswer { id, kinds, store: false }))
 }
@@ -119,8 +134,10 @@ mod tests {
 
     #[test]
     fn a_kind_is_shown_in_words() {
-        assert_eq!(words("payment_card"), "payment card");
-        assert_eq!(words("github.token"), "github token");
-        assert_eq!(words(""), "");
+        assert_eq!(words("payment_card", "en"), "payment card");
+        assert_eq!(words("payment_card", "es"), "tarjeta de pago");
+        assert_eq!(words("private_key", "pt-BR"), "chave privada");
+        assert_eq!(words("github.token", "es"), "github token");
+        assert_eq!(words("", "en"), "");
     }
 }

@@ -101,6 +101,7 @@ mod schedule;
 mod sealed;
 mod seam;
 mod secret_rules;
+mod serve;
 mod shell;
 mod site_ledger;
 mod site_map;
@@ -479,6 +480,11 @@ pub fn run() {
     if let Some(code) = release_manifest::command_line(std::env::args().skip(1)) {
         std::process::exit(code);
     }
+    // A start that carries a command is a client: it makes sure a Casement serves before it hands the command over, and
+    // starts `casement serve` when none does (`serve.rs`, BACKLOG B-150).
+    if let Some(code) = serve::ensure(std::env::args().skip(1)) {
+        std::process::exit(code);
+    }
     // This run's clock starts here, and whether it was started to show no window (`shell.rs`).
     let started = std::time::Instant::now();
     let hidden = shell::starts_hidden(std::env::args().skip(1));
@@ -663,6 +669,8 @@ pub fn run() {
             theme::theme_run,
             preferences::preferences_get,
             preferences::preferences_set_single_instance,
+            preferences::preferences_set_lumi_3,
+            preferences::preferences_set_lumi_locale,
             preferences::preferences_set_content_protection,
             preferences::preferences_set_site_capability,
             map_command::map_run,
@@ -895,7 +903,14 @@ pub fn run() {
             app.manage(Link(Mutex::new(jobs)));
             let handle = app.handle().clone();
             std::thread::Builder::new().name("lumi-engine".into()).spawn(move || engine::run(handle, queue))?;
+            // Every window, and so every application's page, is told the person's theme (`theme::frame`).
+            if let Ok(settings) = app.state::<theme::Store>().0.lock() {
+                theme::frame(app.handle(), settings.theme());
+            }
             app.state::<Ready>().0.store(true, Ordering::SeqCst);
+            // This Casement serves from here: it answers the health pipe its clients ask before they send a command, and not
+            // before the start is over, so "healthy" is never said by a Casement that is still starting (`serve.rs`).
+            serve::listen();
             if let Some(file) = shell::mail_imports(std::env::args().skip(1)) {
                 mail::import_from_args(app.handle(), file);
             }

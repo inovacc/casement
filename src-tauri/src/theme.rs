@@ -114,6 +114,9 @@ pub fn parse_args(args: &str) -> Request {
     Theme::parse(&word).map_or(Request::Usage, Request::Set)
 }
 
+/// The languages Lumi's panel has (`shared/specs/lumi/core/web/panel/src/i18n.ts`, type `Locale`).
+pub(crate) const LUMI_LOCALES: [&str; 3] = ["en", "es", "pt-BR"];
+
 /// The settings file: every key it holds is kept as it is, so a key another version wrote survives a change of the theme.
 #[derive(Debug)]
 pub struct Settings {
@@ -151,6 +154,28 @@ impl Settings {
 
     pub fn content_protection(&self) -> bool {
         self.get_key("content_protection").and_then(Value::as_bool).unwrap_or(false)
+    }
+
+    /// The Lumi 3.0 look of the panel (specification `32`, flag `q-32-21`): on, until the person turns it off (operator, 2026-12-24:
+    /// "lumi 3.0 implementado y funcionando"; `/preference lumi-3 off` brings the earlier look back).
+    pub fn lumi_3(&self) -> bool {
+        self.get_key("lumi_3").and_then(Value::as_bool).unwrap_or(true)
+    }
+
+    pub fn set_lumi_3(&mut self, enabled: bool) -> Result<(), String> {
+        self.set_key("lumi_3", Value::Bool(enabled))
+    }
+
+    /// The language Lumi's panel is drawn in: one of the panel's own (`en`, `es`, `pt-BR`); `en` until the person chooses.
+    pub fn lumi_locale(&self) -> String {
+        self.get_key("lumi_locale").and_then(Value::as_str).filter(|l| LUMI_LOCALES.contains(l)).unwrap_or("en").to_owned()
+    }
+
+    pub fn set_lumi_locale(&mut self, locale: &str) -> Result<(), String> {
+        if !LUMI_LOCALES.contains(&locale) {
+            return Err(format!("Lumi's panel has no language {locale:?}; it has {}.", LUMI_LOCALES.join(", ")));
+        }
+        self.set_key("lumi_locale", Value::String(locale.to_owned()))
     }
 
     pub fn set_single_instance(&mut self, enabled: bool) -> Result<(), String> {
@@ -270,8 +295,25 @@ fn announce(app: &AppHandle, state: &ThemeState) {
     }
 }
 
+/// The person's choice handed to every window, and through the window to every webview in it as its colour-scheme
+/// preference, so each application's page is told the theme Casement is in (operator, 2026-12-24: "ajusta el tema para
+/// reflejar en todas las apps"). `System` gives the windows back to the operating system. Proven in the live page that
+/// day: with Casement in `light` on a dark system, a page still answered `prefers-color-scheme: dark`. A distance from
+/// R-13.49, on the operator's word, told to the specification's session.
+pub(crate) fn frame(app: &AppHandle, theme: Theme) {
+    let asked = match theme {
+        Theme::System => None,
+        Theme::Light => Some(tauri::Theme::Light),
+        Theme::Dark => Some(tauri::Theme::Dark),
+    };
+    for window in app.windows().values() {
+        let _ = window.set_theme(asked);
+    }
+}
+
 fn apply(app: &AppHandle, store: &Store, theme: Theme) -> Result<ThemeState, String> {
     store.0.lock().map_err(|_| "The theme is unavailable.".to_owned())?.set_theme(theme)?;
+    frame(app, theme);
     paint(app);
     let (choice, mode) = current(app, store)?;
     let state = state_of(choice, mode);
