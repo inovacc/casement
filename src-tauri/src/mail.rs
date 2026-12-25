@@ -1189,11 +1189,11 @@ fn plain(text: &str, most: usize) -> String {
     format!("{}...", words.chars().take(most).collect::<String>())
 }
 
-/// The result of a read that ended: `<n> new`, then one line per message, newest first, times in `offset`. The panel makes its
-/// note of it (`src/jobs.ts`); the log and `/schedule` show the first line only, which holds nothing of a message.
-fn new_mail_text(found: &mut [Arrived], offset: chrono::FixedOffset) -> String {
+/// The result of a read: `first`, then one line per message of `found`, newest first, times in `offset`. The panel makes its note
+/// of it (`src/jobs.ts`); the log and `/schedule` show the first line only, which holds nothing of a message.
+fn new_mail_text(first: String, found: &mut [Arrived], offset: chrono::FixedOffset) -> String {
     found.sort_by_key(|m| std::cmp::Reverse(m.at));
-    let mut out = format!("{} new", found.len());
+    let mut out = first;
     for m in found.iter().take(NAMED) {
         let at = DateTime::<Utc>::from_timestamp(m.at, 0).map(|t| t.with_timezone(&offset).format("%d/%m %H:%M").to_string());
         out.push_str(&format!("\n- {} - {} ({})", m.from, m.subject, at.unwrap_or_default()));
@@ -1235,10 +1235,12 @@ pub(crate) fn new_mail_job(app: &AppHandle) {
     };
     let mut found = Vec::new();
     let read = read_new(app, &broker, account, &sync_query(Some(from)), &mut found);
-    let (result, tell) = match read {
-        Ok(()) => (new_mail_text(&mut found, *chrono::Local::now().offset()), !found.is_empty()),
-        Err(why) => (format!("{STOPPED_SINCE}{from}: {why}"), !failed_before),
+    // A read that stopped has written what it read before: those messages are named now, because the next read finds them kept.
+    let (first, tell) = match read {
+        Ok(()) => (format!("{} new", found.len()), !found.is_empty()),
+        Err(why) => (format!("{STOPPED_SINCE}{from}: {}", why.replace('\n', " ")), !failed_before || !found.is_empty()),
     };
+    let result = new_mail_text(first, &mut found, *chrono::Local::now().offset());
     log(result.lines().next().unwrap_or_default());
     if tell {
         crate::app_state::note_ran_unattended(app, "gmail", NEW_MAIL, &started, &result);
@@ -2069,13 +2071,16 @@ mod tests {
     #[test]
     fn the_result_counts_first_then_names_the_newest_ten() {
         let utc = chrono::FixedOffset::east_opt(0).unwrap();
-        assert_eq!(new_mail_text(&mut [], utc), "0 new");
+        assert_eq!(new_mail_text("0 new".into(), &mut [], utc), "0 new");
         let mut two = [arrived_at(0, "A", "old"), arrived_at(3_600, "B", "late")];
-        assert_eq!(new_mail_text(&mut two, utc), "2 new\n- B - late (01/01 01:00)\n- A - old (01/01 00:00)");
+        assert_eq!(new_mail_text("2 new".into(), &mut two, utc), "2 new\n- B - late (01/01 01:00)\n- A - old (01/01 00:00)");
         let mut ten: Vec<Arrived> = (0..10).map(|n| arrived_at(n, "A", "s")).collect();
-        assert_eq!(new_mail_text(&mut ten, utc).lines().count(), 11);
+        assert_eq!(new_mail_text("10 new".into(), &mut ten, utc).lines().count(), 11);
         ten.push(arrived_at(10, "A", "s"));
-        assert!(new_mail_text(&mut ten, utc).ends_with("\n- +1"));
+        assert!(new_mail_text("11 new".into(), &mut ten, utc).ends_with("\n- +1"));
+        let cut = new_mail_text("stopped, since 42: Gmail stopped".into(), &mut ten[..1], utc);
+        assert!(cut.starts_with("stopped, since 42: Gmail stopped\n- A - s "), "what was kept before the stop is named");
+        assert_eq!(since(Some(("1970-01-01T00:01:00.000Z", &cut)), None), Some(42));
     }
 
     #[test]

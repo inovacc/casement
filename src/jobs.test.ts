@@ -65,6 +65,8 @@ describe("the mail agent's note", () => {
     expect(said).toMatch(/^The mail agent could not look at Gmail at /);
     expect(said.endsWith("\n\nGmail stopped answering")).toBe(true);
     expect(said).not.toContain("1766000000");
+    const cut = jobNote({ ...mail, result: "stopped, since 1766000000: Gmail stopped answering\n- Ana - Hola (25/12 10:00)" }).text;
+    expect(cut.endsWith("\n\nGmail stopped answering\n- Ana - Hola (25/12 10:00)")).toBe(true);
   });
 
   it("leaves another command of Gmail with the ordinary note", () => {

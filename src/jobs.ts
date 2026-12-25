@@ -41,7 +41,7 @@ function mailNote(run: Run): { id: string; text: string; mark: string } {
   const count = /^(\d+) new$/.exec(first);
   const head = count ? words.found(Number(count[1]), hours(run.ended_at)) : words.stopped(hours(run.ended_at));
   const why = first.replace(/^stopped, since -?\d+: /, "");
-  return { id: `job-${run.seq}`, text: `${head}\n\n${count ? rest.join("\n") : why}`, mark: words.mark };
+  return { id: `job-${run.seq}`, text: [head, "", ...(count ? [] : [why]), ...rest].join("\n"), mark: words.mark };
 }
 
 /** The note for a job the application ran by itself: what ran and when, then its result as it was. */
