@@ -344,6 +344,12 @@ pub(crate) const APPS: &[App] = &[
         permissions: &[],
         browser: Browser::Edge,
     },
+    // Claude, Kimi, Gemini and Qwen beside ChatGPT (operator, 2026-12-16, BACKLOG B-142). Gemini shares Gmail's profile: one Google
+    // sign-in serves both. Each of the others is signed in once by the person, in a profile of its own.
+    App { id: "claude", name: "Claude", kind: Kind::Site, category: "ai", context: "The person's Claude account: its conversations and projects.", start: Some("https://claude.ai/"), profile: "claude", domain: None, packs: &[], permissions: &[], browser: Browser::Edge },
+    App { id: "kimi", name: "Kimi", kind: Kind::Site, category: "ai", context: "The person's Kimi account: its conversations.", start: Some("https://www.kimi.com/"), profile: "kimi", domain: None, packs: &[], permissions: &[], browser: Browser::Edge },
+    App { id: "gemini", name: "Gemini", kind: Kind::Site, category: "ai", context: "The person's Gemini: the conversations of their Google account.", start: Some("https://gemini.google.com/app"), profile: "gmail", domain: None, packs: &[], permissions: &[], browser: Browser::Chrome },
+    App { id: "qwen", name: "Qwen", kind: Kind::Site, category: "ai", context: "The person's Qwen account: its conversations.", start: Some("https://chat.qwen.ai/"), profile: "qwen", domain: None, packs: &[], permissions: &[], browser: Browser::Edge },
     App {
         id: "cloudflare-dashboard",
         name: "Cloudflare Dashboard",
@@ -464,7 +470,7 @@ pub(crate) fn also(id: &str) -> &'static [&'static str] {
     match id {
         "jira" => &["https://atlassian.com/", "https://atlassian.net/"],
         // Google's sign-in page is on accounts.google.com, another host than the app's own
-        "gmail" | "google-chat" | "google-calendar" | "google-drive" => &["https://accounts.google.com/"],
+        "gmail" | "google-chat" | "google-calendar" | "google-drive" | "gemini" => &["https://accounts.google.com/"],
         _ => &[],
     }
 }
@@ -546,7 +552,7 @@ pub(crate) fn sign_in_hosts(id: &str) -> &'static [&'static str] {
             "jumpcloud.com",
         ],
         "telegram" => &["oauth.telegram.org"],
-        "google-chat" | "gmail" | "google-drive" | "google-calendar" => GOOGLE_SIGN_IN,
+        "google-chat" | "gmail" | "google-drive" | "google-calendar" | "gemini" => GOOGLE_SIGN_IN,
         "zoom" => &["accounts.google.com", "appleid.apple.com", "login.microsoftonline.com", "facebook.com"],
         "x" => &["accounts.google.com", "appleid.apple.com"],
         "instagram" => &["facebook.com"],
@@ -930,7 +936,9 @@ mod presentation_tests {
         .to_vec();
         for a in APPS.iter().filter(|a| !named.contains(&a.id)) {
             assert!(a.permissions.is_empty(), "{} has permissions the reference shell's manifests do not give it", a.id);
-            assert_eq!(a.browser, Browser::Edge, "{}", a.id);
+            // Gemini lives in the Google session Gmail uses, so it is presented as Gmail is.
+            let browser = if a.profile == "gmail" { Browser::Chrome } else { Browser::Edge };
+            assert_eq!(a.browser, browser, "{}", a.id);
         }
     }
 
@@ -948,6 +956,13 @@ mod presentation_tests {
 #[cfg(test)]
 mod banking_tests {
     use super::*;
+
+    /// BACKLOG B-142: the assistants the operator named beside ChatGPT, each on its own host, Gemini in the Google session.
+    #[test]
+    fn the_assistants_are_chatgpt_claude_kimi_gemini_and_qwen_and_gemini_shares_gmail_s_session() {
+        let ai: Vec<(&str, &str)> = APPS.iter().filter(|a| a.category == "ai").map(|a| (a.id, a.profile)).collect();
+        assert_eq!(ai, [("chatgpt", "chatgpt"), ("claude", "claude"), ("kimi", "kimi"), ("gemini", "gmail"), ("qwen", "qwen")]);
+    }
 
     #[test]
     fn every_application_has_its_own_id_and_name_and_an_https_start() {
