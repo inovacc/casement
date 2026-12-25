@@ -1045,8 +1045,12 @@ function Panel() {
   // The 3.0 look (panel README, "The 3.0 look: q-32-21") is the person's preference `lumi-3`, off until turned on; a change
   // mounts the panel again with it.
   const [look3, setLook3] = useState(false);
+  const [locale, setLocale] = useState<"en" | "es" | "pt-BR">("en");
   useEffect(() => {
-    const read = () => void invoke<{ lumi_3: boolean }>("preferences_get").then((s) => setLook3(s.lumi_3), () => setLook3(false));
+    const read = () => void invoke<{ lumi_3: boolean; lumi_locale: "en" | "es" | "pt-BR" }>("preferences_get").then((s) => {
+      setLook3(s.lumi_3);
+      setLocale(s.lumi_locale);
+    }, () => setLook3(false));
     const on = () => setRound((r) => r + 1);
     const look = () => {
       read();
@@ -1060,7 +1064,7 @@ function Panel() {
       window.removeEventListener(LOOK_CHANGED, look);
     };
   }, []);
-  return <LumiPanel key={round} host={host} flags={{ "q-26-26": true, "q-32-21": look3 }} locale="en" context="Browser: the open page" toolLabel={(id) => labels[id] ?? id} />;
+  return <LumiPanel key={round} host={host} flags={{ "q-26-26": true, "q-32-21": look3 }} locale={locale} context="Browser: the open page" toolLabel={(id) => labels[id] ?? id} />;
 }
 
 keepKeyboardInField();

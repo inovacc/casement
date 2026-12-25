@@ -116,6 +116,9 @@ pub fn parse_args(args: &str) -> Request {
 
 /// The settings file: every key it holds is kept as it is, so a key another version wrote survives a change of the theme.
 #[derive(Debug)]
+/// The languages Lumi's panel has (`shared/specs/lumi/core/web/panel/src/i18n.ts`, type `Locale`).
+pub(crate) const LUMI_LOCALES: [&str; 3] = ["en", "es", "pt-BR"];
+
 pub struct Settings {
     path: PathBuf,
     raw: Map<String, Value>,
@@ -160,6 +163,18 @@ impl Settings {
 
     pub fn set_lumi_3(&mut self, enabled: bool) -> Result<(), String> {
         self.set_key("lumi_3", Value::Bool(enabled))
+    }
+
+    /// The language Lumi's panel is drawn in: one of the panel's own (`en`, `es`, `pt-BR`); `en` until the person chooses.
+    pub fn lumi_locale(&self) -> String {
+        self.get_key("lumi_locale").and_then(Value::as_str).filter(|l| LUMI_LOCALES.contains(l)).unwrap_or("en").to_owned()
+    }
+
+    pub fn set_lumi_locale(&mut self, locale: &str) -> Result<(), String> {
+        if !LUMI_LOCALES.contains(&locale) {
+            return Err(format!("Lumi's panel has no language {locale:?}; it has {}.", LUMI_LOCALES.join(", ")));
+        }
+        self.set_key("lumi_locale", Value::String(locale.to_owned()))
     }
 
     pub fn set_single_instance(&mut self, enabled: bool) -> Result<(), String> {

@@ -15,6 +15,7 @@ type FeatureSettings = {
   single_instance: boolean;
   content_protection: boolean;
   lumi_3: boolean;
+  lumi_locale: string;
   sites: Site[];
 };
 
@@ -49,6 +50,7 @@ function describe(settings: FeatureSettings): string {
     "single-instance: " + onOff(settings.single_instance),
     "content-protection: " + onOff(settings.content_protection) + " (applies to the whole Casement window)",
     "lumi-3: " + onOff(settings.lumi_3) + " (the Lumi 3.0 look of the panel)",
+    "language: " + settings.lumi_locale + " (the language of Lumi's panel; /language <en|es|pt-BR>)",
     ...settings.sites.map((site) =>
       site.id + ": page-read " + onOff(site.page_read) + " · page-actions " + onOff(site.page_actions) +
       " · request-control " + onOff(site.request_control) + " · microphone " + onOff(site.microphone),
@@ -145,6 +147,24 @@ export function preferencesCommands() {
       usage: "/preference <name> <on|off|status>",
       kind: "action" as const,
       run: runPreference,
+    },
+    {
+      name: "language",
+      aliases: ["idioma"],
+      line: "Reads or sets the language Lumi's panel is drawn in: en, es or pt-BR.",
+      usage: "/language [en|es|pt-BR]",
+      kind: "action" as const,
+      run: async (args: string) => {
+        const locale = args.trim();
+        try {
+          if (!locale) return "language: " + (await invoke<FeatureSettings>("preferences_get")).lumi_locale + ".";
+          const updated = await invoke<FeatureSettings>("preferences_set_lumi_locale", { locale });
+          window.dispatchEvent(new Event(LOOK_CHANGED));
+          return "language: " + updated.lumi_locale + ".";
+        } catch (error) {
+          return "I couldn't set the language: " + readable(error);
+        }
+      },
     },
   ];
 }

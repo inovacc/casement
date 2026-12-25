@@ -670,6 +670,7 @@ pub fn run() {
             preferences::preferences_get,
             preferences::preferences_set_single_instance,
             preferences::preferences_set_lumi_3,
+            preferences::preferences_set_lumi_locale,
             preferences::preferences_set_content_protection,
             preferences::preferences_set_site_capability,
             map_command::map_run,
