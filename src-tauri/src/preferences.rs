@@ -34,7 +34,13 @@ fn snapshot(settings: &theme::Settings) -> FeatureSettings {
             microphone: settings.site_capability(site.id, "microphone"),
         })
         .collect();
-    FeatureSettings { single_instance: settings.single_instance(), content_protection: settings.content_protection(), lumi_3: settings.lumi_3(), lumi_locale: settings.lumi_locale(), sites }
+    FeatureSettings {
+        single_instance: settings.single_instance(),
+        content_protection: settings.content_protection(),
+        lumi_3: settings.lumi_3(),
+        lumi_locale: settings.lumi_locale(),
+        sites,
+    }
 }
 
 fn read(store: &theme::Store) -> Result<FeatureSettings, String> {
