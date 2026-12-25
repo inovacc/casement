@@ -741,8 +741,6 @@ pub fn run() {
             // The desktop hand is lazy: its process-wide input hooks exist only during Lumi session debug.
             #[cfg(windows)]
             app.manage(hand_lumi::DebugState::default());
-            // This Casement serves: it answers the health pipe its clients ask before they send a command (`serve.rs`).
-            serve::listen();
             // The person's theme, read before any window exists (R-13.47): both windows of `tauri.conf.json` are declared with
             // `create: false` and built here from that declaration, so each gets its first-frame colour and the script that sets
             // `data-lumi-theme` before its page paints. The window frame is not asked to be dark (see `theme.rs`, R-13.49).
@@ -906,6 +904,9 @@ pub fn run() {
             let handle = app.handle().clone();
             std::thread::Builder::new().name("lumi-engine".into()).spawn(move || engine::run(handle, queue))?;
             app.state::<Ready>().0.store(true, Ordering::SeqCst);
+            // This Casement serves from here: it answers the health pipe its clients ask before they send a command, and not
+            // before the start is over, so "healthy" is never said by a Casement that is still starting (`serve.rs`).
+            serve::listen();
             if let Some(file) = shell::mail_imports(std::env::args().skip(1)) {
                 mail::import_from_args(app.handle(), file);
             }

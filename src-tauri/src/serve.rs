@@ -98,6 +98,7 @@ pub(crate) fn ensure(args: impl Iterator<Item = String>) -> Option<i32> {
         return None;
     }
     let exe = std::env::current_exe().ok()?;
+    keep_std_handles();
     let mut server = Command::new(exe)
         .arg(SERVE_WORD)
         .stdin(Stdio::null())
@@ -123,6 +124,21 @@ pub(crate) fn ensure(args: impl Iterator<Item = String>) -> Option<i32> {
     }
     eprintln!("casement: the Casement that was started did not answer in {} s", START_WAIT.as_secs());
     crate::agent_lumi::no_instance(args.into_iter())
+}
+
+/// Takes this process's own standard handles out of what a child inherits. Without it the Casement that is started holds
+/// the pipe a shell gave this client, and the shell waits for the server to end instead of for the client (seen 2026-12-24:
+/// a `casement --lumi` whose output was piped did not come back for 15 minutes, though its answer was written).
+#[cfg(windows)]
+fn keep_std_handles() {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::{SetHandleInformation, HANDLE, HANDLE_FLAGS, HANDLE_FLAG_INHERIT};
+    for raw in [std::io::stdin().as_raw_handle(), std::io::stdout().as_raw_handle(), std::io::stderr().as_raw_handle()] {
+        if !raw.is_null() {
+            // SAFETY: the handle is this process's own standard handle, alive for the whole process; the call only clears a flag.
+            let _ = unsafe { SetHandleInformation(HANDLE(raw), HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0)) };
+        }
+    }
 }
 
 #[cfg(not(windows))]
