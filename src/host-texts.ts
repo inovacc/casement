@@ -10,6 +10,8 @@ type Texts = {
   context: string;
   /** The mark of a note that shows a line a program handed to Lumi. */
   agentLine: string;
+  /** The mail agent's note (`jobs.ts`): what it found, that it could not look, and where it is paused. */
+  mailAgent: { found: (count: number, at: string) => string; stopped: (at: string) => string; mark: string };
   /** A tool's id in words. */
   tools: Record<string, string>;
 };
@@ -18,6 +20,11 @@ const TEXTS: Record<HostLocale, Texts> = {
   en: {
     context: "Browser: the open page",
     agentLine: "a line a program on this computer handed Lumi through casement --lumi; you did not type it",
+    mailAgent: {
+      found: (count, at) => (count === 1 ? `The mail agent found 1 new email in Gmail at ${at}.` : `The mail agent found ${count} new emails in Gmail at ${at}.`),
+      stopped: (at) => `The mail agent could not look at Gmail at ${at}. It tries again by itself and says so here only once.`,
+      mark: "the mail agent looks at Gmail by itself and only reads; /schedule shows its last look and turns it off",
+    },
     tools: {
       page_read: "Reading the open page",
       platform_read: "Reading an application",
@@ -31,6 +38,11 @@ const TEXTS: Record<HostLocale, Texts> = {
   es: {
     context: "Navegador: la página abierta",
     agentLine: "una línea que un programa de este equipo le pasó a Lumi con casement --lumi; no la escribiste tú",
+    mailAgent: {
+      found: (count, at) => (count === 1 ? `El agente de correo encontró 1 correo nuevo en Gmail a las ${at}.` : `El agente de correo encontró ${count} correos nuevos en Gmail a las ${at}.`),
+      stopped: (at) => `El agente de correo no pudo mirar Gmail a las ${at}. Lo intenta de nuevo solo y aquí lo dice una sola vez.`,
+      mark: "el agente de correo mira Gmail por su cuenta y solo lee; /schedule muestra su última mirada y lo apaga",
+    },
     tools: {
       page_read: "Leyendo la página abierta",
       platform_read: "Leyendo una aplicación",
@@ -44,6 +56,11 @@ const TEXTS: Record<HostLocale, Texts> = {
   "pt-BR": {
     context: "Navegador: a página aberta",
     agentLine: "uma linha que um programa deste computador passou para a Lumi com casement --lumi; você não a digitou",
+    mailAgent: {
+      found: (count, at) => (count === 1 ? `O agente de e-mail encontrou 1 e-mail novo no Gmail às ${at}.` : `O agente de e-mail encontrou ${count} e-mails novos no Gmail às ${at}.`),
+      stopped: (at) => `O agente de e-mail não conseguiu olhar o Gmail às ${at}. Ele tenta de novo sozinho e avisa aqui uma vez só.`,
+      mark: "o agente de e-mail olha o Gmail por conta própria e só lê; /schedule mostra a última olhada e o desliga",
+    },
     tools: {
       page_read: "Lendo a página aberta",
       platform_read: "Lendo um aplicativo",

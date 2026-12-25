@@ -5,7 +5,7 @@
    of its own, only its mark, its title and a hairline between it and the next. */
 .tabs { --tab-radius: 9px; position: fixed; top: 0; left: 0; right: 0; z-index: 3; display: flex; align-items: flex-end; gap: 0; height: var(--casement-tabs); box-sizing: border-box; padding: 0 var(--lumi-space-3, 8px); background: var(--lumi-surface-panel); box-shadow: inset 0 -1px 0 var(--lumi-border); }
 .tabs__list { display: flex; align-items: flex-end; flex: 0 1 auto; gap: 0; min-width: 0; height: 100%; padding-left: var(--tab-radius); }
-.tabs__tab { position: relative; display: flex; align-items: center; flex: 0 1 220px; min-width: 72px; height: 30px; box-sizing: border-box; padding-left: var(--lumi-space-3, 8px); border-radius: var(--tab-radius) var(--tab-radius) 0 0; color: var(--lumi-muted); }
+.tabs__tab { position: relative; display: flex; align-items: center; flex: 0 1 auto; width: 220px; min-width: 72px; height: 30px; box-sizing: border-box; padding-left: var(--lumi-space-3, 8px); border-radius: var(--tab-radius) var(--tab-radius) 0 0; color: var(--lumi-muted); }
 /* The hairline between two idle tabs; none beside the active tab or a hovered one. */
 .tabs__tab:not(.tabs__tab--active)::after { content: ""; position: absolute; right: 0; top: 8px; bottom: 8px; width: 1px; background: var(--lumi-border); }
 .tabs__tab:not(.tabs__tab--active):hover { background: var(--lumi-surface-card-hi); }

@@ -197,6 +197,10 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     "
     ALTER TABLE refine_run ADD COLUMN file_asked_at TEXT;
     ",
+    "
+    INSERT OR IGNORE INTO schedule(application, command, every_minutes, at_start, enabled, created_at)
+        VALUES ('gmail', 'new-mail', 15, 0, 1, '2026-12-25T00:00:00.000Z');
+    ",
 ];
 
 const OPENED: &str = "application.opened";
@@ -621,6 +625,14 @@ pub(crate) fn note_ran_unattended(app: &AppHandle, id: &str, command: &str, star
     }
 }
 
+/// [`note_ran_unattended`] for a run that has nothing to say: the row is written as already told, so `/schedule` and `/app state`
+/// show that it ran and the panel shows no note.
+pub(crate) fn note_ran_quietly(app: &AppHandle, id: &str, command: &str, started_at: &str, result: &str) {
+    let Some(broker) = app.try_state::<Arc<Broker>>() else { return };
+    let ended = now();
+    report(ran_unattended(&broker, id, command, started_at, &ended, result).and_then(|seq| told(&broker, &[seq], &ended)));
+}
+
 /// Whether the database holds a sign-in time for application `id`. A database that cannot be read answers no.
 pub(crate) fn was_signed_in(app: &AppHandle, id: &str) -> bool {
     let Some(broker) = app.try_state::<Arc<Broker>>() else { return false };
@@ -900,7 +912,7 @@ mod tests {
 
     #[test]
     fn the_third_batch_marks_the_old_collect_at_start_runs_unattended_and_leaves_the_others_asked() {
-        assert_eq!(MIGRATIONS.len(), 13);
+        assert_eq!(MIGRATIONS.len(), 14);
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(MIGRATIONS[0]).unwrap();
         conn.execute_batch(MIGRATIONS[1]).unwrap();
