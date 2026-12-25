@@ -1150,6 +1150,135 @@ fn start_sync(app: &AppHandle, scope: &str) -> String {
     answer
 }
 
+/// The command of the unattended read of Gmail, in `schedule` and in `application_run`.
+pub(crate) const NEW_MAIL: &str = "new-mail";
+/// How many new messages one note names; the rest are counted.
+const NAMED: usize = 10;
+/// The first words of the result of an unattended read that stopped, then the second its search began from.
+const STOPPED_SINCE: &str = "stopped, since ";
+
+/// One message the unattended read found: when it arrived, from whom, and its subject.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Arrived {
+    at: i64,
+    from: String,
+    subject: String,
+}
+
+/// `mail` as a new message to tell of; `None` for one the person sent or is writing, or that sits in Spam, Trash or Chat.
+fn arrived(mail: &mailbox::Mail) -> Option<Arrived> {
+    let own = |label: &String| label.eq_ignore_ascii_case("Sent") || label.eq_ignore_ascii_case("Drafts");
+    if gmail_excluded(&mail.labels, false) || mail.labels.iter().any(own) {
+        return None;
+    }
+    let from = if mail.from_name.trim().is_empty() { &mail.from_address } else { &mail.from_name };
+    Some(Arrived { at: mail.at, from: plain(from, 60), subject: plain(&mail.subject, 120) })
+}
+
+/// `text`, which a stranger wrote, as words on one line of at most `most` characters: no line break and none of the signs
+/// that would make a link, a picture, an emphasis or a tag of it in the panel.
+fn plain(text: &str, most: usize) -> String {
+    let words: String = text.chars().map(|c| if c.is_control() || "[]<>`*_|\\".contains(c) { ' ' } else { c }).collect();
+    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    if words.is_empty() {
+        return "-".to_owned();
+    }
+    if words.chars().count() <= most {
+        return words;
+    }
+    format!("{}...", words.chars().take(most).collect::<String>())
+}
+
+/// The result of a read that ended: `<n> new`, then one line per message, newest first, times in `offset`. The panel makes its
+/// note of it (`src/jobs.ts`); the log and `/schedule` show the first line only, which holds nothing of a message.
+fn new_mail_text(found: &mut [Arrived], offset: chrono::FixedOffset) -> String {
+    found.sort_by_key(|m| std::cmp::Reverse(m.at));
+    let mut out = format!("{} new", found.len());
+    for m in found.iter().take(NAMED) {
+        let at = DateTime::<Utc>::from_timestamp(m.at, 0).map(|t| t.with_timezone(&offset).format("%d/%m %H:%M").to_string());
+        out.push_str(&format!("\n- {} - {} ({})", m.from, m.subject, at.unwrap_or_default()));
+    }
+    if found.len() > NAMED {
+        out.push_str(&format!("\n- +{}", found.len() - NAMED));
+    }
+    out
+}
+
+/// From which second the next unattended read searches, given the latest one (ended at, result) and the newest kept message: a
+/// read that ended is followed from its end, and one that stopped is made again from where it began, so nothing between is lost.
+fn since(last: Option<(&str, &str)>, newest: Option<i64>) -> Option<i64> {
+    let Some((ended_at, result)) = last else { return newest };
+    match result.strip_prefix(STOPPED_SINCE) {
+        Some(rest) => rest.split(':').next().and_then(|n| n.trim().parse().ok()).or(newest),
+        None => DateTime::parse_from_rfc3339(ended_at).ok().map(|t| t.timestamp()).or(newest),
+    }
+}
+
+/// The scheduled read of Gmail (`schedule.rs`, `@gmail new-mail`; BUGS `B-no-stimuli-from-incoming-messages`): keeps what arrived
+/// since the last one and, when something did, tells the panel who wrote and about what. A read that found nothing is recorded
+/// and not told; one that stopped is told once, not at every attempt. It only reads Gmail. The log holds counts, never a message.
+pub(crate) fn new_mail_job(app: &AppHandle) {
+    let log = |text: &str| crate::schedule::log(app, &format!("gmail new-mail: {text}"));
+    let Some(broker) = app.try_state::<Arc<Broker>>().map(|b| Arc::clone(&b)) else { return log("not run, the stores are not ready") };
+    let Some(account) = crate::google_command::gmail_account(app) else { return log("not run, no Gmail account is connected") };
+    if RUNNING.swap(true, Ordering::SeqCst) {
+        return log("not run, another read of the mail is going");
+    }
+    let _running = Running;
+    let started = crate::app_state::stamp_now();
+    let last = crate::app_state::last_run(&broker, "gmail", NEW_MAIL).unwrap_or_default();
+    let last = last.as_ref().map(|(at, result)| (at.as_str(), result.as_str()));
+    let failed_before = last.is_some_and(|(_, result)| result.starts_with(STOPPED_SINCE));
+    let newest = broker.shell_read(MAIL, |conn| mail_store::counts(conn).map_err(|e| e.to_string()));
+    let Some(from) = since(last, newest.ok().and_then(|(_, span)| span).map(|(_, newest)| newest)) else {
+        return log("not run, no mail is kept yet; /mail sync reads the mailbox the first time");
+    };
+    let mut found = Vec::new();
+    let read = read_new(app, &broker, account, &sync_query(Some(from)), &mut found);
+    let (result, tell) = match read {
+        Ok(()) => (new_mail_text(&mut found, *chrono::Local::now().offset()), !found.is_empty()),
+        Err(why) => (format!("{STOPPED_SINCE}{from}: {why}"), !failed_before),
+    };
+    log(result.lines().next().unwrap_or_default());
+    if tell {
+        crate::app_state::note_ran_unattended(app, "gmail", NEW_MAIL, &started, &result);
+    } else {
+        crate::app_state::note_ran_quietly(app, "gmail", NEW_MAIL, &started, &result);
+    }
+    if !found.is_empty() {
+        crate::meaning::start(app, true);
+    }
+}
+
+/// Keeps the messages of `query` the archive lacks, as `/mail sync` does, and puts the ones to tell of in `found`.
+fn read_new(app: &AppHandle, broker: &Broker, account: String, query: &str, found: &mut Vec<Arrived>) -> Result<(), String> {
+    let known = linked_gmail(broker, Some(&account))?;
+    let local = local_message_ids(broker)?;
+    let now = Utc::now().timestamp();
+    let walk = |each: Walk<'_>| {
+        let mut heard = |item: ArchiveItem| {
+            if let ArchiveItem::Whole(whole) = &item {
+                let labels = mailbox::gmail_labels(&whole.labels);
+                found.extend(mailbox::one(&whole.rfc822, whole.received_ms / 1000, labels).as_ref().and_then(arrived));
+            }
+            each(item)
+        };
+        crate::google_command::live_gmail_archive(
+            app,
+            query,
+            SYNC_CEILING,
+            None,
+            &known,
+            Some(&local),
+            &mut |_, _| {},
+            &mut |_| Ok(()),
+            &mut heard,
+        )
+        .map(|(_, _, listed, linked, left)| (listed.saturating_sub(linked), left))
+    };
+    sync(broker, now, &format!("mail-new-{now}"), Some(account), true, &attachments_root(), walk, |_| {}).map(|_| ())
+}
+
 fn counts(broker: &Broker) -> String {
     let read = broker.shell_read(DOMAIN, |conn| jobs_store::job_mail_counts(conn).map_err(|e| e.to_string()));
     let mut out = match read {
@@ -1910,6 +2039,52 @@ mod tests {
             labels: labels.iter().map(|l| (*l).to_owned()).collect(),
             rfc822: source.as_bytes().to_vec(),
         }
+    }
+
+    fn arrived_at(at: i64, from: &str, subject: &str) -> Arrived {
+        Arrived { at, from: from.to_owned(), subject: subject.to_owned() }
+    }
+
+    #[test]
+    fn a_new_message_is_told_of_and_one_sent_drafted_or_in_spam_is_not() {
+        let mail = |labels: &[&str]| {
+            let source = b"From: Ana Lima <ana@example.com>\r\nSubject: Reuniao\r\nMessage-ID: <1@x>\r\n\r\nola\r\n";
+            mailbox::one(source, 1_766_000_000, labels.iter().map(|l| (*l).to_owned()).collect()).unwrap()
+        };
+        assert_eq!(arrived(&mail(&["Inbox", "Unread"])), Some(arrived_at(1_766_000_000, "Ana Lima", "Reuniao")));
+        assert!(arrived(&mail(&["Unread"])).is_some(), "a filter that archives does not hide the message");
+        for label in ["Sent", "Drafts", "Spam", "Trash", "Chat"] {
+            assert_eq!(arrived(&mail(&[label])), None, "{label}");
+        }
+    }
+
+    #[test]
+    fn what_a_stranger_wrote_is_one_line_of_words_with_no_link_or_tag() {
+        assert_eq!(plain("Click [here](x)\r\n<b>now</b> *a*", 120), "Click here (x) b now /b a");
+        assert_eq!(plain(" \r\n ", 10), "-");
+        assert_eq!(plain("abcd", 4), "abcd");
+        assert_eq!(plain("abcde", 4), "abcd...");
+    }
+
+    #[test]
+    fn the_result_counts_first_then_names_the_newest_ten() {
+        let utc = chrono::FixedOffset::east_opt(0).unwrap();
+        assert_eq!(new_mail_text(&mut [], utc), "0 new");
+        let mut two = [arrived_at(0, "A", "old"), arrived_at(3_600, "B", "late")];
+        assert_eq!(new_mail_text(&mut two, utc), "2 new\n- B - late (01/01 01:00)\n- A - old (01/01 00:00)");
+        let mut ten: Vec<Arrived> = (0..10).map(|n| arrived_at(n, "A", "s")).collect();
+        assert_eq!(new_mail_text(&mut ten, utc).lines().count(), 11);
+        ten.push(arrived_at(10, "A", "s"));
+        assert!(new_mail_text(&mut ten, utc).ends_with("\n- +1"));
+    }
+
+    #[test]
+    fn the_next_read_follows_one_that_ended_and_repeats_one_that_stopped() {
+        assert_eq!(since(None, Some(7)), Some(7));
+        assert_eq!(since(None, None), None);
+        assert_eq!(since(Some(("1970-01-01T00:01:00.000Z", "2 new\n- A - s (01/01 00:00)")), Some(7)), Some(60));
+        assert_eq!(since(Some(("1970-01-01T00:01:00.000Z", "stopped, since 42: Gmail stopped answering (x: y)")), Some(7)), Some(42));
+        assert_eq!(since(Some(("no time", "0 new")), Some(7)), Some(7));
     }
 
     #[test]

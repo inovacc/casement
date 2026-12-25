@@ -5,6 +5,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { NoteEvent } from "lumi";
+import { hostTexts } from "./host-texts";
 
 /** One run of an application's command, as the shell holds it (`app_state::Run`). */
 export type Run = { seq: number; application: string; command: string; origin: string; started_at: string; ended_at: string; result: string; told_at: string | null };
@@ -33,8 +34,19 @@ function hours(stamp: string): string {
   return at === null ? stamp : at.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
 }
 
+/** The mail agent's note, under its own name: how many messages it found and each one's sender, subject and hour, or why it could not look. */
+function mailNote(run: Run): { id: string; text: string; mark: string } {
+  const words = hostTexts().mailAgent;
+  const [first, ...rest] = run.result.split("\n");
+  const count = /^(\d+) new$/.exec(first);
+  const head = count ? words.found(Number(count[1]), hours(run.ended_at)) : words.stopped(hours(run.ended_at));
+  const why = first.replace(/^stopped, since -?\d+: /, "");
+  return { id: `job-${run.seq}`, text: `${head}\n\n${count ? rest.join("\n") : why}`, mark: words.mark };
+}
+
 /** The note for a job the application ran by itself: what ran and when, then its result as it was. */
 export function jobNote(run: Run): { id: string; text: string; mark: string } {
+  if (run.application === "gmail" && run.command === "new-mail") return mailNote(run);
   const application = run.application.charAt(0).toLocaleUpperCase() + run.application.slice(1);
   const head = `${application} ran ${run.command} by itself, ${whole(run.started_at)} to ${hours(run.ended_at)}.`;
   return {

@@ -21,9 +21,10 @@ use tauri::{AppHandle, Manager};
 
 use crate::app_state::DOMAIN;
 
-/// The commands an application may run unattended: (application, command). The one Instagram's start job runs. A command is
-/// added here only when it reads or downloads, and never posts, sends, deletes or signs in.
-pub(crate) const ALLOWED: &[(&str, &str)] = &[("instagram", "collect-at-start")];
+/// The commands an application may run unattended: (application, command). The one Instagram's start job runs, and
+/// the read of new mail, which only reads Gmail and keeps what it read. A command is added here only when it reads or
+/// downloads, and never posts, sends, deletes or signs in.
+pub(crate) const ALLOWED: &[(&str, &str)] = &[("instagram", "collect-at-start"), ("gmail", crate::mail::NEW_MAIL)];
 
 /// The fewest minutes between two runs of an interval job.
 pub(crate) const MIN_EVERY: i64 = 5;
@@ -60,6 +61,7 @@ fn refusal(application: &str, command: &str) -> String {
 pub(crate) fn own_wait(application: &str, command: &str) -> Option<i64> {
     match (application, command) {
         ("instagram", "collect-at-start") => crate::instagram::WAIT_AFTER_RUN_HOURS.checked_mul(60),
+        ("gmail", crate::mail::NEW_MAIL) => Some(15),
         _ => None,
     }
 }
@@ -426,6 +428,7 @@ fn run_job(app: &AppHandle, application: &str, command: &str) -> bool {
     let Some(_claim) = Busy::begin(application, command) else { return false };
     match (application, command) {
         ("instagram", "collect-at-start") => crate::instagram::collect_job(app),
+        ("gmail", crate::mail::NEW_MAIL) => crate::mail::new_mail_job(app),
         _ => return false,
     }
     true
@@ -625,7 +628,9 @@ mod tests {
         {
             let broker = broker_in(folder.0.clone());
             let rows = jobs(&broker).unwrap();
-            assert_eq!(rows.len(), 1);
+            assert_eq!(rows.len(), 2);
+            assert_eq!((rows[1].application.as_str(), rows[1].command.as_str()), ("gmail", "new-mail"));
+            assert_eq!((rows[1].every_minutes, rows[1].at_start, rows[1].enabled), (Some(15), false, true));
             let seed = &rows[0];
             assert_eq!((seed.application.as_str(), seed.command.as_str()), ("instagram", "collect-at-start"));
             assert_eq!((seed.every_minutes, seed.at_start, seed.enabled), (None, true, true));
@@ -641,7 +646,7 @@ mod tests {
         }
         let again = broker_in(folder.0.clone());
         let rows = jobs(&again).unwrap();
-        assert_eq!(rows.len(), 1, "the same pair is one row");
+        assert_eq!(rows.len(), 2, "the same pair is one row");
         assert_eq!((rows[0].every_minutes, rows[0].at_start, rows[0].enabled), (Some(90), true, false));
     }
 
@@ -656,13 +661,14 @@ mod tests {
             let said = apply(&broker, &request, t(9, 0, 0), utc()).unwrap();
             assert!(said.contains("cannot be scheduled") && said.contains("@instagram collect-at-start"), "{said}");
         }
-        assert_eq!(jobs(&broker).unwrap().len(), 1);
+        assert_eq!(jobs(&broker).unwrap().len(), 2);
     }
 
     #[test]
     fn a_removed_row_can_be_added_again_and_a_missing_row_is_said_so() {
         let folder = TestFolder::new("schedule");
         let broker = broker_in(folder.0.clone());
+        apply(&broker, &Request::Remove(2), t(7, 0, 0), utc()).unwrap();
         assert!(apply(&broker, &Request::Remove(1), t(9, 0, 0), utc()).unwrap().contains("Row 1 is removed"));
         assert!(jobs(&broker).unwrap().is_empty());
         assert_eq!(apply(&broker, &Request::Off(1), t(9, 0, 0), utc()).unwrap(), "There is no row 1. /schedule lists the rows.");
@@ -677,6 +683,7 @@ mod tests {
     fn the_list_shows_each_row_with_its_cadence_its_state_its_last_run_and_when_it_is_due_next() {
         let folder = TestFolder::new("schedule");
         let broker = broker_in(folder.0.clone());
+        apply(&broker, &Request::Remove(2), t(7, 0, 0), utc()).unwrap();
         apply(
             &broker,
             &Request::Every { minutes: 60, application: "instagram".into(), command: "collect-at-start".into() },
@@ -752,6 +759,7 @@ mod tests {
         assert!(below.contains("waits 360 minutes") && below.contains("Use 360 or more"), "{below}");
         assert_eq!(own_wait("instagram", "collect-at-start"), Some(360));
         assert_eq!(own_wait("instagram", "other"), None);
+        assert_eq!(own_wait("gmail", "new-mail"), Some(15));
         assert!(request_of("every", None, Some(5), Some("a".into()), Some("c".into())).is_ok());
         assert!(request_of("every", None, Some(4), Some("a".into()), Some("c".into())).unwrap_err().contains("from 5 to 10080"));
         assert!(request_of("every", None, Some(10_081), Some("a".into()), Some("c".into())).is_err());

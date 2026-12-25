@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { setHostLocale } from "./host-texts";
 import { jobNote, type Run } from "./jobs";
 
 const run: Run = {
@@ -43,5 +44,30 @@ describe("the note of a job Casement ran by itself", () => {
 
   it("says in its mark that Casement ran it, that nobody asked, and where it is kept", () => {
     expect(jobNote(run).mark).toBe("a job Casement ran by itself; nobody asked for it at that moment. Kept in the applications' state (/app state)");
+  });
+});
+
+describe("the mail agent's note", () => {
+  const mail: Run = { ...run, application: "gmail", command: "new-mail", result: "2 new\n- Ana - Hola (25/12 10:00)\n- Rui - Oi (25/12 09:00)" };
+
+  it("says the agent's name, the count and each message, in the person's language", () => {
+    setHostLocale("es");
+    const [head, empty, ...rest] = jobNote(mail).text.split("\n");
+    expect(head).toMatch(/^El agente de correo encontró 2 correos nuevos en Gmail a las /);
+    expect(empty).toBe("");
+    expect(rest).toEqual(["- Ana - Hola (25/12 10:00)", "- Rui - Oi (25/12 09:00)"]);
+    expect(jobNote({ ...mail, result: "1 new\n- Ana - Hola (25/12 10:00)" }).text).toMatch(/encontró 1 correo nuevo /);
+    setHostLocale("en");
+  });
+
+  it("says that it could not look and why, without the mark the next read begins from", () => {
+    const said = jobNote({ ...mail, result: "stopped, since 1766000000: Gmail stopped answering" }).text;
+    expect(said).toMatch(/^The mail agent could not look at Gmail at /);
+    expect(said.endsWith("\n\nGmail stopped answering")).toBe(true);
+    expect(said).not.toContain("1766000000");
+  });
+
+  it("leaves another command of Gmail with the ordinary note", () => {
+    expect(jobNote({ ...mail, command: "sync" }).text.startsWith("Gmail ran sync by itself, ")).toBe(true);
   });
 });
