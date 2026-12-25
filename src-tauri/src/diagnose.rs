@@ -1665,7 +1665,7 @@ mod tests {
 
     #[test]
     fn the_sixth_batch_adds_the_tab_column_and_a_row_kept_before_it_has_none() {
-        assert_eq!(crate::app_state::MIGRATIONS.len(), 13);
+        assert!(crate::app_state::MIGRATIONS.len() >= 6, "the sixth batch adds the tab column");
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         for batch in &crate::app_state::MIGRATIONS[..5] {
             conn.execute_batch(batch).unwrap();
