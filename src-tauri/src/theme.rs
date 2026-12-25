@@ -114,11 +114,11 @@ pub fn parse_args(args: &str) -> Request {
     Theme::parse(&word).map_or(Request::Usage, Request::Set)
 }
 
-/// The settings file: every key it holds is kept as it is, so a key another version wrote survives a change of the theme.
-#[derive(Debug)]
 /// The languages Lumi's panel has (`shared/specs/lumi/core/web/panel/src/i18n.ts`, type `Locale`).
 pub(crate) const LUMI_LOCALES: [&str; 3] = ["en", "es", "pt-BR"];
 
+/// The settings file: every key it holds is kept as it is, so a key another version wrote survives a change of the theme.
+#[derive(Debug)]
 pub struct Settings {
     path: PathBuf,
     raw: Map<String, Value>,
