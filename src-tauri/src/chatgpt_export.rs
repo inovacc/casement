@@ -451,15 +451,17 @@ pub(crate) fn start(app: &AppHandle) -> String {
 }
 
 #[tauri::command]
-pub fn chatgpt_run(args: String, app: AppHandle) -> String {
+pub async fn chatgpt_run(args: String, app: AppHandle) -> String {
     let args = args.trim();
     let (verb, rest) = args.split_once(char::is_whitespace).unwrap_or((args, ""));
     match (verb.to_ascii_lowercase().as_str(), rest.trim()) {
         ("export" | "exportar", "") => start(&app),
         ("save" | "guardar", address) => crate::chatgpt_save::start(&app, address),
+        ("open" | "abrir", name) => crate::chatgpt_open::run(&app, name).await,
         _ => format!(
-            "Use /chatgpt export: keeps every ChatGPT conversation and project in {}. /chatgpt save [address]: keeps one chat, the one the tab shows or the one at the address, as a markdown file.",
-            root().display()
+            "Use /chatgpt export: keeps every ChatGPT conversation and project in {}. /chatgpt save [address]: keeps one chat, the one the tab shows or the one at the address, as a markdown file. {}",
+            root().display(),
+            crate::chatgpt_open::USAGE
         ),
     }
 }
