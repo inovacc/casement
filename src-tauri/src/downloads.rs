@@ -30,10 +30,16 @@ use crate::unread::ToastText;
 
 pub(crate) const USAGE: &str = "Use /tab downloads (what the pages downloaded), /tab downloads [@<app>] to <folder> (the files of that tab go there) or /tab downloads [@<app>] to default.";
 
+/// What is said of a file the engine holds.
+const HELD: &str =
+    "its file is on disk, but the web engine did not end the download. Copy it to another folder: closing Casement deletes it.";
+
 /// The event Lumi's panel shows as a note.
 const TOLD: &str = "page-download";
 /// How many ended downloads the list keeps; the database keeps them all.
 const KEPT: usize = 30;
+/// How long a file does not grow before it is said to be held.
+const QUIET: Duration = Duration::from_secs(10);
 
 /// What a line of `/tab downloads` asks.
 #[derive(Debug, PartialEq, Eq)]
@@ -78,6 +84,18 @@ struct Running {
     started_at: String,
     /// Told the path when it ends, or none when it was not saved.
     awaited: Option<Sender<Option<PathBuf>>>,
+    /// Whether the person was told that the engine holds it.
+    told: bool,
+}
+
+impl Running {
+    /// Whether its file is on disk and has not grown for `quiet` with no end told. The engine does this with a kind it calls dangerous
+    /// when no press came just before (an `.eml` asked for by a timer): it waits for an approval, and a close of Casement deletes the file
+    /// (111 mails on 2026-12-26: cancelled, "user shutdown", in the engine's own table). Casement does not approve it.
+    fn held(&self, quiet: Duration) -> bool {
+        let still = |m: std::fs::Metadata| m.modified().ok().and_then(|at| at.elapsed().ok()).is_some_and(|since| since >= quiet);
+        std::fs::metadata(&self.path).is_ok_and(|m| m.len() > 0 && still(m))
+    }
 }
 
 /// The next file of a tab, which a command waits for ([`next_file`]).
@@ -141,7 +159,14 @@ impl Book {
             (None, Some(folder), Some(name)) => free(folder, Path::new(name), taken),
             _ => offered.to_path_buf(),
         };
-        self.running.push(Running { view: view.to_owned(), url, path: path.clone(), started_at, awaited: awaited.map(|a| a.end) });
+        self.running.push(Running {
+            view: view.to_owned(),
+            url,
+            path: path.clone(),
+            started_at,
+            awaited: awaited.map(|a| a.end),
+            told: false,
+        });
         path
     }
 
@@ -149,6 +174,24 @@ impl Book {
     fn end(&mut self, view: &str, url: &Url) -> Option<Running> {
         let at = self.running.iter().position(|r| r.view == view && r.url == *url)?;
         Some(self.running.remove(at))
+    }
+
+    /// Whether the person is to be told now that `path` is held: once per tab, while one that was told is still there.
+    fn tell_held(&mut self, view: &str, path: &Path, quiet: Duration) -> bool {
+        if self.running.iter().any(|r| r.view == view && r.told) {
+            return false;
+        }
+        let held = self.running.iter_mut().find(|r| r.view == view && r.path == path && r.held(quiet));
+        held.map(|r| r.told = true).is_some()
+    }
+
+    fn unended(&self) -> Option<String> {
+        let count = self.running.len();
+        (count > 0).then(|| {
+            format!(
+                "Casement was not closed: downloads that have not ended: {count}. A close deletes their files. /tab downloads lists them; copy what is on disk to another folder. /quit anyway closes."
+            )
+        })
     }
 
     fn keep(&mut self, view: &str, text: &str) {
@@ -160,7 +203,14 @@ impl Book {
     fn list(&self, locked: impl Fn(&str) -> bool) -> String {
         let mut lines: Vec<String> =
             self.chosen.iter().map(|c| format!("The files the page on {} downloads go to {}.", c.host, c.folder.display())).collect();
-        lines.extend(self.running.iter().map(|r| format!("Downloading {}.", name_of(&r.path, locked(&r.view)))));
+        lines.extend(self.running.iter().map(|r| {
+            let name = name_of(&r.path, locked(&r.view));
+            if r.held(QUIET) {
+                format!("Downloading {name}: {HELD}")
+            } else {
+                format!("Downloading {name}.")
+            }
+        }));
         lines.extend(
             self.ended.iter().map(|(view, text)| if locked(view) { "A download of a locked account.".to_owned() } else { text.clone() }),
         );
@@ -243,6 +293,7 @@ pub(crate) fn handler(app: AppHandle) -> impl Fn(Webview, DownloadEvent<'_>) -> 
                 let host = page.as_ref().and_then(Url::host_str);
                 let path = book().start(view.label(), host, url, destination, crate::app_state::stamp_now());
                 tell(&app, format!("Downloading {}. /tab downloads lists the files.", name_of(&path, locked(&app, view.label()))));
+                watch(app.clone(), view.label().to_owned(), path.clone());
                 *destination = path;
             }
             DownloadEvent::Finished { url, path, success } => ended(&app, view.label(), &url, path, success),
@@ -287,6 +338,21 @@ pub(crate) fn lets_several(view: &Webview) -> bool {
     let host = page.as_ref().and_then(Url::host_str);
     let book = book();
     book.folder(view.label(), host).is_some() || book.awaited.iter().any(|a| a.view == view.label())
+}
+
+/// What a close would lose, or none when every download ended.
+pub(crate) fn lost_by_a_close() -> Option<String> {
+    book().unended()
+}
+
+/// Says once per tab that the engine holds a file, some seconds after the download to `path` began.
+fn watch(app: AppHandle, view: String, path: PathBuf) {
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(QUIET * 2).await;
+        if book().tell_held(&view, &path, QUIET) {
+            tell(&app, format!("{}: {HELD} /tab downloads lists the files.", name_of(&path, locked(&app, &view))));
+        }
+    });
 }
 
 /// The next file of one tab, for a command that asked the page for it. When it is dropped nothing is waited for any more, and the
@@ -441,6 +507,25 @@ mod tests {
             assert_eq!(parse(wrong).unwrap_err(), USAGE, "{wrong}");
         }
         assert!(parse("to docs").unwrap_err().starts_with("The folder must be whole"));
+    }
+
+    #[test]
+    fn a_whole_file_the_engine_did_not_end_is_said_once_and_a_close_is_told() {
+        let docs = folder("held");
+        let mut book = Book::new();
+        assert_eq!(book.unended(), None);
+        book.choose("page-1", "files.example", Some(docs.clone()));
+        let at = url("blob:https://files.example/1");
+        let path = book.start("page-1", Some("files.example"), at.clone(), Path::new("a.eml"), String::new());
+        assert!(!book.tell_held("page-1", &path, Duration::ZERO), "no file on disk yet");
+        std::fs::write(&path, b"mail").unwrap();
+        assert!(!book.tell_held("page-1", &path, Duration::from_secs(3600)), "it may still grow");
+        assert!(book.tell_held("page-1", &path, Duration::ZERO));
+        assert!(!book.tell_held("page-1", &path, Duration::ZERO), "said once");
+        assert!(book.unended().unwrap().contains("not ended: 1."));
+        book.end("page-1", &at).unwrap();
+        assert_eq!(book.unended(), None);
+        std::fs::remove_dir_all(&docs).unwrap();
     }
 
     #[test]

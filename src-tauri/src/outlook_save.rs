@@ -1,4 +1,4 @@
-//! A mail of Outlook saved as an `.eml` file, its attachments inside: `/mail save @outlook <words of the subject> [#<n>] [to <folder>]`
+//! A mail of Outlook saved as an `.eml` file, its attachments inside: `/mail save @outlook <words of the subject> [--at <day/month/year hour:minute>] [#<n>] [to <folder>]`
 //! (asked by the edenred session on 2026-12-23 with Dyam's words: "eso tiene que ser parte de casement").
 //!
 //! The person's own Outlook does it: its page is asked for the file through the menu of the message, as a person asks for it.
@@ -74,7 +74,11 @@ const DOWN: &str = "if(S){S.scrollTop+=Math.round(S.clientHeight*0.9);S.dispatch
 const TO: &str = "if(S){S.scrollTop=at;S.dispatchEvent(new Event('scroll'))}return{ok:true}";
 const OPEN: &str = "return one(R(id))";
 /// The message shown: the subject, and the key, sender and time of each message the reading pane holds.
-const SHOWN: &str = r"return{subject:[...M.querySelectorAll('[id^=CONV_][id$=_SUBJECT]')].map(x=>n(x.innerText)),
+/// Some invitations have nothing under `CONV_`: their subject is the one heading whose id is empty (five read on 2026-12-26: three have
+/// `CONV_`, two do not).
+const SHOWN: &str = r"let s=[...M.querySelectorAll('[id^=CONV_][id$=_SUBJECT]')];
+if(!s.length&&H('MEETING').length)s=[...M.querySelectorAll('[role=heading]')].filter(x=>!x.id);
+return{subject:s.map(x=>n(x.innerText)),
 keys:H('DATETIME').map(x=>x.id),who:H('FROM').map(x=>n(x.innerText)),when:H('DATETIME').map(x=>n(x.innerText))}";
 /// Expands the conversation; pressed once, since a second press would fold it.
 const EXPAND: &str = "const r=R(id)[0];const b=r&&r.querySelector('[aria-expanded]');if(b&&b.getAttribute('aria-expanded')==='false')b.click();return{ok:!!b}";
@@ -107,6 +111,8 @@ struct Asked<'a> {
     words: Vec<String>,
     /// The place of one message of a conversation, from 1.
     place: Option<usize>,
+    /// The time Outlook shows for the mail, as [`stamp`] writes it: tells mails of one subject apart.
+    at: Option<String>,
     folder: Option<PathBuf>,
 }
 
@@ -128,11 +134,26 @@ fn parse(args: &str) -> Result<Asked<'_>, String> {
         }
         _ => (subject, None),
     };
-    let words: Vec<String> = fold(subject).split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_owned).collect();
+    let (subject, at) = match subject.rsplit_once(" --at ") {
+        Some((before, when)) => {
+            let at = stamp(when);
+            if at.is_empty() {
+                return Err(format!("{USAGE} The time is written as Outlook shows it: 22/12/2026 16:51."));
+            }
+            (before, Some(at))
+        }
+        None => (subject, None),
+    };
+    let words = words_of(subject);
     if words.is_empty() {
         return Err(USAGE.to_owned());
     }
-    Ok(Asked { target, words, place, folder })
+    Ok(Asked { target, words, place, at, folder })
+}
+
+/// The words of a subject, folded.
+fn words_of(subject: &str) -> Vec<String> {
+    fold(subject).split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_owned).collect()
 }
 
 /// Whether `subject` holds every one of the folded `words`.
@@ -183,17 +204,25 @@ fn take(rows: &mut Vec<Row>, read: &Value) {
     }
 }
 
-/// The mail to save, or what is said instead: none matches, or several do.
-fn choose<'a>(rows: &'a [Row], words: &[String]) -> Result<&'a Row, String> {
-    let found: Vec<&Row> = rows.iter().filter(|r| holds(&r.subject, words)).collect();
+/// The mail to save, or what is said instead: none matches, or several do. Of several, the one whose whole subject was given is it.
+fn choose<'a>(rows: &'a [Row], words: &[String], at: Option<&str>) -> Result<&'a Row, String> {
+    let mut found: Vec<&Row> = rows.iter().filter(|r| holds(&r.subject, words) && at.is_none_or(|at| stamp(&r.when) == at)).collect();
+    let whole: Vec<&Row> = found.iter().copied().filter(|r| words_of(&r.subject) == words).collect();
+    if whole.len() == 1 {
+        found = whole;
+    }
     match found.as_slice() {
         [] => Err(format!(
-            "No mail among the newest {} of the folder Outlook shows has those words in its subject. Nothing was saved.",
-            rows.len()
+            "No mail among the newest {} of the folder Outlook shows has those words in its subject{}. Nothing was saved.",
+            rows.len(),
+            if at.is_some() { " and that time" } else { "" }
         )),
         [one] => Ok(*one),
         several => {
-            let mut lines = vec![format!("{} mails have those words in their subject; none was saved. Give more words:", several.len())];
+            let mut lines = vec![format!(
+                "{} mails have those words in their subject; none was saved. Give more words, or --at and the time:",
+                several.len()
+            )];
             lines.extend(several.iter().take(MOST_NAMED).map(|r| {
                 let when = if r.when.is_empty() { "a conversation" } else { r.when.as_str() };
                 format!("- {} | {} | {when}", r.subject, r.who)
@@ -361,7 +390,7 @@ fn told(row: &Row, saved: &[Saved], of: usize, stopped: Option<&str>) -> String 
 /// Finds the mail and saves it; the answer, and how many files there are.
 fn save(page: &Webview, asked: &Asked<'_>, folder: &Path) -> Result<(String, usize), String> {
     let rows = rows(page)?;
-    let row = match choose(&rows, &asked.words) {
+    let row = match choose(&rows, &asked.words, asked.at.as_deref()) {
         Ok(row) => row,
         Err(answer) => return Ok((answer, 0)),
     };
@@ -496,17 +525,17 @@ mod tests {
     #[test]
     fn one_match_is_chosen_and_several_or_none_are_told() {
         let rows = [
-            row("a", "Projeto IAT – Edenred/Ticket | Handover de Férias"),
-            row("b", "Projeto IAT | Alinhamento técnico inicial"),
-            row("c", "Alinhamento"),
+            row("a", "Projeto Alfa – Norte/Sul | Handover de Férias"),
+            row("b", "Projeto Alfa | Alinhamento técnico inicial"),
+            row("c", "Alinhamento geral"),
         ];
-        assert_eq!(choose(&rows, &words("handover ferias")).unwrap().id, "a");
-        assert_eq!(choose(&rows, &words("alinhamento tecnico")).unwrap().id, "b");
-        let several = choose(&rows, &words("alinhamento")).unwrap_err();
+        assert_eq!(choose(&rows, &words("handover ferias"), None).unwrap().id, "a");
+        assert_eq!(choose(&rows, &words("alinhamento tecnico"), None).unwrap().id, "b");
+        let several = choose(&rows, &words("alinhamento"), None).unwrap_err();
         assert!(several.starts_with("2 mails") && several.contains("none was saved") && several.lines().count() == 3, "{several}");
-        assert!(choose(&rows, &words("fatura")).unwrap_err().starts_with("No mail among the newest 3"));
+        assert!(choose(&rows, &words("fatura"), None).unwrap_err().starts_with("No mail among the newest 3"));
         let many: Vec<Row> = (0..MOST_NAMED + 3).map(|n| row(&n.to_string(), "Ata")).collect();
-        assert!(choose(&many, &words("ata")).unwrap_err().ends_with("and 3 more."));
+        assert!(choose(&many, &words("ata"), None).unwrap_err().ends_with("and 3 more."));
     }
 
     #[test]
@@ -527,6 +556,20 @@ mod tests {
         for unread in ["", "Ter, 16:52", "12/22/2026 16:52", "Ter, 22/12/2026", "22/12/2026 24:00", "22/12/99999999999 16:52"] {
             assert_eq!(stamp(unread), "", "{unread}");
         }
+    }
+
+    #[test]
+    fn of_several_mails_the_whole_subject_or_the_time_says_which() {
+        let words = |s: &str| words_of(s);
+        let mut rows = vec![row("a", "Ata da reunião"), row("b", "RES: Ata da reunião"), row("c", "Ata da reunião (2)")];
+        assert_eq!(choose(&rows, &words("ata da reuniao"), None).unwrap().id, "a");
+        rows.push(row("d", "Ata da reunião"));
+        assert!(choose(&rows, &words("ata da reuniao"), None).is_err(), "two mails of that whole subject");
+        rows[3].when = "Seg, 21/12/2026 14:20".to_owned();
+        let asked = parse("@outlook Ata da reunião --at 21/12/2026 14:20").unwrap();
+        assert_eq!(choose(&rows, &asked.words, asked.at.as_deref()).unwrap().id, "d");
+        assert!(choose(&rows, &asked.words, Some("2026-12-21 1421 ")).unwrap_err().contains("and that time"));
+        assert!(parse("@outlook Ata --at ontem").unwrap_err().contains("22/12/2026 16:51"));
     }
 
     #[test]
