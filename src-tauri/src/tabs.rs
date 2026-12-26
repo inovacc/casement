@@ -1477,6 +1477,7 @@ pub(crate) async fn tab_run(expression: String, app: AppHandle) -> Result<String
         return Err(RUN_USAGE.to_owned());
     }
     let view = page_for(&app, target).await?;
+    crate::awake::for_a_while(&view);
     let line = line.to_owned();
     tauri::async_runtime::spawn_blocking(move || run_in(&view, &line).map(|answer| answer.to_string())).await.map_err(|e| e.to_string())?
 }
