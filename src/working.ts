@@ -36,6 +36,17 @@ export function workingText(name: string, ms: number, step?: string): string {
 }
 
 let runs = 0;
+let quiet = false;
+
+/** Starts `work` with no working note: a command it calls before its first `await` runs unseen (a program's page work, `agent.ts`). */
+export function unseen<T>(work: () => Promise<T>): Promise<T> {
+  quiet = true;
+  try {
+    return work();
+  } finally {
+    quiet = false;
+  }
+}
 
 /** `command` with its run shown as working while it runs. */
 export function withWorking(command: HostCommand): HostCommand {
@@ -43,6 +54,7 @@ export function withWorking(command: HostCommand): HostCommand {
   return {
     ...command,
     run: async (args: string) => {
+      if (quiet) return await run(args);
       const id = `working-${command.name}-${++runs}`;
       const start = Date.now();
       steps.delete(command.name);
