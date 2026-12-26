@@ -524,9 +524,9 @@ mod tests {
     #[test]
     fn one_match_is_chosen_and_several_or_none_are_told() {
         let rows = [
-            row("a", "Projeto IAT – Edenred/Ticket | Handover de Férias"),
-            row("b", "Projeto IAT | Alinhamento técnico inicial"),
-            row("c", "Alinhamento"),
+            row("a", "Projeto Alfa – Norte/Sul | Handover de Férias"),
+            row("b", "Projeto Alfa | Alinhamento técnico inicial"),
+            row("c", "Alinhamento geral"),
         ];
         assert_eq!(choose(&rows, &words("handover ferias"), None).unwrap().id, "a");
         assert_eq!(choose(&rows, &words("alinhamento tecnico"), None).unwrap().id, "b");
