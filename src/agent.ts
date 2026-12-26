@@ -7,6 +7,7 @@ import { hostTexts } from "./host-texts";
 import { listen } from "@tauri-apps/api/event";
 import type { NoteEvent, PanelHost } from "lumi";
 import { debugText, inWords, technicalShown } from "./errors";
+import { unseen } from "./working";
 
 type Line = { id: number };
 
@@ -115,11 +116,12 @@ export function shownOf(reply: string): string {
 }
 
 /**
- * Whether a program's line only works on a page: code run in it, its reading, its recording or its calls. The person neither typed it nor
- * needs to know it exists, so the chat draws nothing of it (operator, 2026-12-26; BUGS B-lumi-panel-shows-raw).
+ * Whether a program's line only works on a page: code or a script run in it, its reading, its recording or its calls. The person neither
+ * typed it nor needs to know it exists, so the chat draws nothing of it (operator, 2026-12-26; BUGS B-lumi-panel-shows-raw). What changes
+ * something the person meets (a new tab, a reload, a file given or downloaded, a device allowed) is still drawn.
  */
 export function isPageWork(line: string): boolean {
-  return /^\s*\/(tab|diagnose|diagnosis|calls|llamadas)(\s|$)/i.test(line);
+  return /^\s*\/(tab\s+(run|look|dom|find|url|images)|learn|diagnose|diagnosis|calls|llamadas)(\s|$)/i.test(line);
 }
 
 /** How long a line may run before its caller is told to stop waiting and the next line runs (wave 2, decision 4). */
@@ -161,7 +163,7 @@ export function agentLines(host: PanelHost, note: (event: NoteEvent) => void): (
     cancels.set(id, cancel);
     try {
       const out = await limited(
-        answerLine(host, text).catch((error: unknown) => inWords(error)),
+        (isPageWork(text) && !technicalShown() ? unseen(() => answerLine(host, text)) : answerLine(host, text)).catch((error: unknown) => inWords(error)),
         LINE_LIMIT_MS,
         cancelled,
       );
