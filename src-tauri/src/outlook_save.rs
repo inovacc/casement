@@ -74,9 +74,10 @@ const DOWN: &str = "if(S){S.scrollTop+=Math.round(S.clientHeight*0.9);S.dispatch
 const TO: &str = "if(S){S.scrollTop=at;S.dispatchEvent(new Event('scroll'))}return{ok:true}";
 const OPEN: &str = "return one(R(id))";
 /// The message shown: the subject, and the key, sender and time of each message the reading pane holds.
-/// An invitation has its subject in a heading with no id, and nothing under `CONV_` (read on 2026-12-26).
+/// Some invitations have nothing under `CONV_`: their subject is the one heading whose id is empty (five read on 2026-12-26: three have
+/// `CONV_`, two do not).
 const SHOWN: &str = r"let s=[...M.querySelectorAll('[id^=CONV_][id$=_SUBJECT]')];
-if(!s.length&&H('MEETING').length)s=[...M.querySelectorAll('[role=heading]:not([id])')];
+if(!s.length&&H('MEETING').length)s=[...M.querySelectorAll('[role=heading]')].filter(x=>!x.id);
 return{subject:s.map(x=>n(x.innerText)),
 keys:H('DATETIME').map(x=>x.id),who:H('FROM').map(x=>n(x.innerText)),when:H('DATETIME').map(x=>n(x.innerText))}";
 /// Expands the conversation; pressed once, since a second press would fold it.
