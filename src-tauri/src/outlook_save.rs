@@ -16,8 +16,11 @@
 //!   of the last is the `title` of the message's time in the list, so it says which message is open.
 //! - The row of a conversation has an `[aria-expanded]` button; expanded, its messages are `[role=listitem]` beside the row. `click()` on
 //!   one does not open it: mouse down, mouse up and click on the sender's name do.
-//! - The menu "Mais ações para a mensagem" (with a no-break space) holds "Baixar", a `[role=button]` with a menu of its own, where
-//!   "Baixar como EML" is a `[role=menuitem]`. Escape closes the menu.
+//! - The button "Mais ações para a mensagem" (with a no-break space) opens the menu that holds "Baixar" and, under it, "Baixar como EML".
+//!   The component above that button holds the same actions in its property `menuItems` with the menu closed, each with a key that is not
+//!   a text of the page: `SaveEmail`, and `SaveEmailAsEML` in its `subMenuProps`. Its `onClick` gives the file with no menu opened
+//!   (2026-12-26, three times in the live page; asked by Dyam: "Es solo identificar dónde es accionado").
+//! - For some mails, mostly invitations of Google Calendar, Outlook makes no file and says nothing (edenred, 2026-12-26).
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -47,7 +50,6 @@ const MOST_NAMED: usize = 12;
 
 /// What every script below begins with. `one` presses the only control found, and none when there are several or none.
 const HEAD: &str = r"(()=>{const n=s=>(s||'').replace(/\s+/g,' ').trim();
-const l=s=>(s||'').replace(/[^\p{L}]/gu,'');
 const O=[...document.querySelectorAll('[role=listbox] [role=option][data-convid]')];
 let S=O[0];while(S&&!(S.scrollHeight>S.clientHeight+50&&/^(auto|scroll)$/.test(getComputedStyle(S).overflowY)))S=S.parentElement;
 const D=e=>[...e.querySelectorAll('span,div')].filter(x=>!x.children.length&&n(x.textContent));
@@ -79,13 +81,13 @@ return{who:n((L[P(L)]||{}).textContent),when:W(D(e))}}),of:t.length?Number(t[0].
 /// Opens the message at place `at` of the conversation.
 const PICK: &str = r"const e=T(id)[at];const L=e?D(e).filter(x=>x.tagName==='SPAN'):[];const s=L[P(L)];
 if(s)for(const t of['mousedown','mouseup','click'])s.dispatchEvent(new MouseEvent(t,{bubbles:true,cancelable:true,view:window}));return{found:s?1:0}";
-const MENU: &str =
-    "return one([...M.querySelectorAll('button')].filter(b=>n(b.getAttribute('aria-label'))==='Mais ações para a mensagem'))";
-const DOWNLOAD: &str =
-    "return one([...document.querySelectorAll('[role=menu] [role=button][aria-haspopup=menu]')].filter(x=>l(x.innerText)==='Baixar'))";
-const EML: &str = "return one([...document.querySelectorAll('[role=menu] [role=menuitem]')].filter(x=>l(x.innerText)==='BaixarcomoEML'))";
-const ESCAPE: &str = "const m=document.querySelector('[role=menu]');if(m)for(const t of['keydown','keyup'])\
-m.dispatchEvent(new KeyboardEvent(t,{key:'Escape',code:'Escape',keyCode:27,which:27,bubbles:true,cancelable:true}));return{ok:true}";
+/// Runs the action behind "Baixar como EML" from the button's own component, with its menu closed.
+const EML: &str = r"const b=[...M.querySelectorAll('button')].filter(b=>n(b.getAttribute('aria-label'))==='Mais ações para a mensagem');
+if(b.length!==1)return{found:0};let f=b[0][Object.keys(b[0]).find(k=>k.startsWith('__reactFiber'))];
+while(f&&!(f.memoizedProps&&f.memoizedProps.menuItems))f=f.return;
+const K=(L,k)=>(L||[]).filter(x=>x.key===k);
+const a=K(f&&f.memoizedProps.menuItems.overflowActions,'SaveEmail').flatMap(x=>K((x.subMenuProps||{}).items,'SaveEmailAsEML')).filter(x=>!x.disabled);
+if(a.length===1)a[0].onClick(new MouseEvent('click',{bubbles:true,cancelable:true}));return{found:a.length}";
 
 fn script(body: &str) -> String {
     format!("{HEAD}{body}}})()")
@@ -289,14 +291,12 @@ fn save_shown(page: &Webview, words: &[String], when: Option<&str>, folder: &Pat
     let (who, time) = (text(&shown["who"][0]), text(&shown["when"][0]));
     done.push(text(&shown["keys"][0]));
 
-    press(page, &script(MENU), "Mais ações para a mensagem")?;
-    press(page, &script(DOWNLOAD), "Baixar")?;
     // Waited for from here and not from the menu on (Codex review, 2026-12-23): the page does not say which request a file answers, so
     // an `.eml` the person asks for by hand in this tab would be taken for this one. That leaves the second or so the file takes; one of
     // another subject is told below, with where it is.
     let file = crate::downloads::next_file(page, folder, &stamp(&time), "eml");
     press(page, &script(EML), "Baixar como EML")?;
-    let path = file.wait(SAVED_IN)?;
+    let path = file.wait(SAVED_IN).map_err(|why| format!("Outlook was asked for the file of that message and {why}"))?;
     let source = std::fs::read(&path).map_err(|e| format!("the saved file could not be read: {e}"))?;
     let mail =
         mailbox::one(&source, 0, Vec::new()).ok_or_else(|| format!("the file is there and does not read as a mail: {}", path.display()))?;
@@ -358,7 +358,9 @@ fn save(page: &Webview, asked: &Asked<'_>, folder: &Path) -> Result<(String, usi
 
     let mut done = Vec::new();
     if !row.thread {
-        let saved = save_shown(page, &asked.words, None, folder, &mut done)?;
+        // The pane can keep the mail before this one, of the same subject too: its time says which one is shown.
+        let when = Some(row.when.as_str()).filter(|w| !w.is_empty());
+        let saved = save_shown(page, &asked.words, when, folder, &mut done)?;
         return Ok((told(row, &[saved], 1, None), 1));
     }
     eval(page, &of_row(&row.id, EXPAND))?;
@@ -426,8 +428,6 @@ pub(crate) async fn run(app: &AppHandle, args: &str) -> String {
         let asked = parse(&args)?;
         let folder = asked.folder.clone().unwrap_or_else(|| crate::paths::data(&["mail", "outlook"]));
         let result = save(&page, &asked, &folder);
-        // A menu left open by a step that failed would be under the person's next click; with none open this does nothing.
-        let _ = eval(&page, &script(ESCAPE));
         let kept = match &result {
             Ok((_, files)) => format!("{files} mail files saved"),
             Err(why) => format!("not saved: {why}"),
