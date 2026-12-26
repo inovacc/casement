@@ -58,12 +58,15 @@ pub(crate) const STATUS_LINE: &str = "/agent status";
 /// (BUGS B-no-quit-from-the-agent-channel).
 pub(crate) const QUIT_LINE: &str = "/quit";
 
+/// `/quit anyway`: closes over downloads that have not ended, whose files the web engine then deletes.
+const QUIT_ANYWAY: &str = "/quit anyway";
+
 /// What the caller of [`QUIT_LINE`] reads in its answer file, written before the quit starts.
 pub(crate) const QUIT_ANSWER: &str = "Casement is closing.";
 
-/// Whether `line` is the quit line and nothing else.
+/// Whether `line` is a quit line and nothing else.
 pub(crate) fn asks_quit(line: &str) -> bool {
-    line.trim() == QUIT_LINE
+    [QUIT_LINE, QUIT_ANYWAY].contains(&line.trim())
 }
 
 /// `/agent cancel <n>`: answered here like [`STATUS_LINE`], so it works while line `n` holds the panel.
@@ -237,10 +240,14 @@ pub(crate) fn deliver(app: &AppHandle, line: &str, reply: Option<&str>) -> Resul
         return Err("the reply name takes a-z, 0-9, - and _, 40 at most".into());
     }
     if asks_quit(line) {
+        let lost = if line.trim() == QUIT_ANYWAY { None } else { crate::downloads::lost_by_a_close() };
         if let Some(name) = reply {
-            if let Err(e) = write_reply(name, QUIT_ANSWER) {
+            if let Err(e) = write_reply(name, lost.as_deref().unwrap_or(QUIT_ANSWER)) {
                 eprintln!("casement --lumi: the quit answer could not be written: {e}");
             }
+        }
+        if let Some(lost) = lost {
+            return Err(lost);
         }
         crate::shell::quit_now(app, "a line on the agent channel");
         return Ok(());
@@ -534,6 +541,7 @@ mod tests {
     fn only_the_quit_line_alone_asks_for_the_quit() {
         assert!(asks_quit("/quit"));
         assert!(asks_quit("  /quit\n"));
+        assert!(asks_quit("/quit anyway"));
         assert!(!asks_quit("/quit now"));
         assert!(!asks_quit("/quitx"));
         assert!(!asks_quit("say /quit"));
