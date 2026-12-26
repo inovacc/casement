@@ -1882,6 +1882,9 @@ pub(crate) async fn mail_run(args: String, app: AppHandle) -> String {
     if verb.eq_ignore_ascii_case("save") || verb.eq_ignore_ascii_case("guardar") {
         return crate::outlook_save::run(&app, rest).await;
     }
+    if verb.eq_ignore_ascii_case("list") || verb.eq_ignore_ascii_case("listar") {
+        return crate::outlook_list::run(&app, rest).await;
+    }
     let Some(broker) = app.try_state::<Arc<Broker>>() else { return "This application's stores are not ready.".to_owned() };
     if matches!(verb.to_ascii_lowercase().as_str(), "status" | "estado") {
         let query = if rest.is_empty() { ALL_GMAIL.to_owned() } else { format!("{ALL_GMAIL} {rest}") };

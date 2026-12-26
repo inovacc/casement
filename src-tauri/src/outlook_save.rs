@@ -1,4 +1,5 @@
-//! A mail of Outlook saved as an `.eml` file, its attachments inside: `/mail save @outlook <words of the subject> [--at <day/month/year hour:minute>] [#<n>] [to <folder>]`
+//! A mail of Outlook saved as an `.eml` file, its attachments inside: `/mail save @outlook <words of the subject> [--at <day/month/year hour:minute>]
+//! [--query "<search>"] [#<n>] [to <folder>]`
 //! (asked by the edenred session on 2026-12-23 with Dyam's words: "eso tiene que ser parte de casement").
 //!
 //! The person's own Outlook does it: its page is asked for the file through the menu of the message, as a person asks for it.
@@ -10,6 +11,8 @@
 //!
 //! - A row of the list is `[role=option]` with `data-convid`. Its texts are the sender's initials (not always), the sender, the subject,
 //!   the time (whole in `title`: `Ter, 22/12/2026 16:52`) and the first words of the body.
+//! - In a search the words looked for are elements of their own inside the subject, so a text is the outermost element with text of its own
+//!   (2026-12-26: ten rows of a search read 7 letters of subjects of 107 to 156; nine of the inbox read the same both ways).
 //! - The list draws about ten rows, and draws others when it is scrolled. While the window is minimized the engine sends no `scroll`
 //!   event and the page keeps the old rows; with the event sent by hand it draws the new ones.
 //! - The open message has headings whose ids do not depend on the language: `CONV_…_SUBJECT`, `MSG_…_FROM`, `MSG_…_DATETIME`. The text
@@ -33,18 +36,20 @@ use crate::hunter::fold;
 use crate::page_file::{split_target, unquoted};
 use crate::site_map::run::eval;
 
-const USAGE: &str = "Use /mail save @outlook <words of the subject> [#<n>, one message of a conversation, 1 is the newest] [to <folder>].";
+const USAGE: &str = "Use /mail save @outlook <words of the subject> [--at <22/12/2026 16:51>] [--query \"<search>\"] [#<n>, one message of a conversation, 1 is the newest] [to <folder>].";
 
 /// The gap between two questions to the page.
-const GAP: Duration = Duration::from_millis(400);
+pub(crate) const GAP: Duration = Duration::from_millis(400);
 /// The longest the page is waited for: to show a message, a menu, or the messages of a conversation.
-const SHOWS_IN: Duration = Duration::from_secs(12);
+pub(crate) const SHOWS_IN: Duration = Duration::from_secs(12);
 /// The longest a file is waited for once it was asked for.
 const SAVED_IN: Duration = Duration::from_secs(60);
 /// How far, in seconds, the time a file carries may be from the one Outlook shows for its message.
 const LATE: u64 = 15 * 60;
 /// Views of the list that are read, about ten mails each: a search reads the newest hundred or so, not the whole mailbox.
 const MOST_VIEWS: usize = 12;
+/// Views read when the line gives a date to go down to: 17 took 22 s and four months of an inbox on 2026-12-26.
+const MOST_DATED: usize = 60;
 /// Messages of one conversation saved by one line: the line holds Lumi's panel while it runs.
 const MOST_MESSAGES: usize = 10;
 /// Mails named when several match.
@@ -54,7 +59,9 @@ const MOST_NAMED: usize = 12;
 const HEAD: &str = r"(()=>{const n=s=>(s||'').replace(/\s+/g,' ').trim();
 const O=[...document.querySelectorAll('[role=listbox] [role=option][data-convid]')];
 let S=O[0];while(S&&!(S.scrollHeight>S.clientHeight+50&&/^(auto|scroll)$/.test(getComputedStyle(S).overflowY)))S=S.parentElement;
-const D=e=>[...e.querySelectorAll('span,div')].filter(x=>!x.children.length&&n(x.textContent));
+const own=x=>[...x.childNodes].some(c=>c.nodeType===3&&c.data);
+const D=e=>[...e.querySelectorAll('span,div')].filter(x=>{if(!n(x.textContent)||x.children.length&&!own(x))return false;
+for(let p=x.parentElement;p&&p!==e;p=p.parentElement)if(own(p))return false;return true});
 const W=L=>n((L.find(x=>/\d{1,2}\D\d{1,2}\D\d{4}/.test(x.title||''))||{}).title);
 const P=L=>L.length>1&&n(L[0].textContent).length<=2?1:0;
 const one=a=>{if(a.length===1)a[0].click();return{found:a.length}};
@@ -73,6 +80,15 @@ const DOWN: &str = "if(S){S.scrollTop+=Math.round(S.clientHeight*0.9);S.dispatch
 /// To `at`, a place of the list.
 const TO: &str = "if(S){S.scrollTop=at;S.dispatchEvent(new Event('scroll'))}return{ok:true}";
 const OPEN: &str = "return one(R(id))";
+/// Types the search and sends it, unless the box holds one already.
+const SEARCH: &str = r"const x=document.querySelector('#topSearchInput');if(!x)return{state:'none'};if(x.value)return{state:'used'};
+x.focus();document.execCommand('insertText',false,q);
+for(const t of['keydown','keypress','keyup'])x.dispatchEvent(new KeyboardEvent(t,{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true,cancelable:true}));
+return{state:x.value===q?'sent':'none'}";
+/// Whether the search is on, and whether it shows mails or says there are none.
+const FOUND: &str = r"const L=document.querySelector('#MailList');return{in:[...document.querySelectorAll('button')].some(b=>b.getAttribute('aria-label')==='Sair da pesquisa'),
+rows:O.length>0,none:!O.length&&!!L&&/não encontramos nenhum/i.test(L.innerText)}";
+const LEAVE: &str = r"return one([...document.querySelectorAll('button')].filter(b=>b.getAttribute('aria-label')==='Sair da pesquisa'))";
 /// The message shown: the subject, and the key, sender and time of each message the reading pane holds.
 /// Some invitations have nothing under `CONV_`: their subject is the one heading whose id is empty (five read on 2026-12-26: three have
 /// `CONV_`, two do not).
@@ -96,7 +112,7 @@ const a=K(f&&f.memoizedProps.menuItems.overflowActions,'SaveEmail').flatMap(x=>K
 const on=a.filter(x=>!x.disabled);
 if(on.length===1)on[0].onClick(new MouseEvent('click',{bubbles:true,cancelable:true}));return{found:on.length,off:a.length-on.length}";
 
-fn script(body: &str) -> String {
+pub(crate) fn script(body: &str) -> String {
     format!("{HEAD}{body}}})()")
 }
 
@@ -114,6 +130,8 @@ struct Asked<'a> {
     place: Option<usize>,
     /// The time Outlook shows for the mail, as [`stamp`] writes it: tells mails of one subject apart.
     at: Option<String>,
+    /// A search the mail is looked for in, instead of the folder shown.
+    query: Option<String>,
     folder: Option<PathBuf>,
 }
 
@@ -128,6 +146,14 @@ fn parse(args: &str) -> Result<Asked<'_>, String> {
         folder.is_absolute().then(|| (rest[..at].trim(), folder))
     });
     let (subject, folder) = split.map_or((rest, None), |(subject, folder)| (subject, Some(folder)));
+    let (subject, query) = match subject.split_once(" --query \"") {
+        Some((before, after)) => {
+            let (query, left) = after.split_once('"').filter(|(q, _)| !q.trim().is_empty()).ok_or_else(|| USAGE.to_owned())?;
+            (format!("{before}{left}"), Some(query.trim().to_owned()))
+        }
+        None => (subject.to_owned(), None),
+    };
+    let subject = subject.trim();
     let (subject, place) = match subject.rsplit_once(char::is_whitespace) {
         Some((before, last)) if last.strip_prefix('#').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) => {
             let place = last[1..].parse::<usize>().ok().filter(|n| *n > 0).ok_or_else(|| USAGE.to_owned())?;
@@ -149,7 +175,7 @@ fn parse(args: &str) -> Result<Asked<'_>, String> {
     if words.is_empty() {
         return Err(USAGE.to_owned());
     }
-    Ok(Asked { target, words, place, at, folder })
+    Ok(Asked { target, words, place, at, query, folder })
 }
 
 /// The words of a subject, folded.
@@ -163,26 +189,26 @@ fn holds(subject: &str, words: &[String]) -> bool {
     words.iter().all(|w| subject.contains(w.as_str()))
 }
 
-fn text(value: &Value) -> String {
+pub(crate) fn text(value: &Value) -> String {
     value.as_str().unwrap_or_default().to_owned()
 }
 
-fn list(value: &Value) -> &[Value] {
+pub(crate) fn list(value: &Value) -> &[Value] {
     value.as_array().map(Vec::as_slice).unwrap_or_default()
 }
 
 /// One row of the list.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Row {
-    id: String,
-    who: String,
-    subject: String,
-    when: String,
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Row {
+    pub(crate) id: String,
+    pub(crate) who: String,
+    pub(crate) subject: String,
+    pub(crate) when: String,
     /// Whether it is a conversation of several messages.
-    thread: bool,
-    unread: bool,
+    pub(crate) thread: bool,
+    pub(crate) unread: bool,
     /// Where the list was when it was read: only the rows near the view are in the page.
-    top: i64,
+    pub(crate) top: i64,
 }
 
 /// Adds the rows of one read that were not met yet.
@@ -238,7 +264,7 @@ fn choose<'a>(rows: &'a [Row], words: &[String], at: Option<&str>) -> Result<&'a
 
 /// The time of a message as the first words of its file's name, `2026-12-22 1651 `, so that two answers of one conversation, which
 /// have one subject, are told apart; empty when the time is not read. `when` is `Ter, 22/12/2026 16:51`: day, month, year.
-fn stamp(when: &str) -> String {
+pub(crate) fn stamp(when: &str) -> String {
     let numbers: Vec<u32> = when.split(|c: char| !c.is_ascii_digit()).filter(|p| !p.is_empty()).filter_map(|p| p.parse().ok()).collect();
     match numbers.as_slice() {
         [day @ 1..=31, month @ 1..=12, year @ 1970..=9999, hour @ 0..=23, minute @ 0..=59] => {
@@ -257,7 +283,7 @@ fn same_time(at: i64, when: &str) -> bool {
 }
 
 /// Asks the page the same until `ready` takes its answer, or none does in `most`.
-fn until(page: &Webview, script: &str, most: Duration, ready: impl Fn(&Value) -> bool) -> Result<Option<Value>, String> {
+pub(crate) fn until(page: &Webview, script: &str, most: Duration, ready: impl Fn(&Value) -> bool) -> Result<Option<Value>, String> {
     let began = Instant::now();
     loop {
         let now = eval(page, script)?;
@@ -272,15 +298,62 @@ fn until(page: &Webview, script: &str, most: Duration, ready: impl Fn(&Value) ->
 }
 
 /// Presses the one control `script` looks for, once it is there; `what` names it when it is not, or when there are several.
-fn press(page: &Webview, script: &str, what: &str) -> Result<(), String> {
+pub(crate) fn press(page: &Webview, script: &str, what: &str) -> Result<(), String> {
     match until(page, script, SHOWS_IN, |now| now["found"] == 1)? {
         Some(_) => Ok(()),
         None => Err(format!("Outlook did not show exactly one \"{what}\"")),
     }
 }
 
-/// The rows of the list, from the newest down to [`MOST_VIEWS`] views.
-fn rows(page: &Webview) -> Result<Vec<Row>, String> {
+/// What was read of a list.
+#[derive(Debug)]
+pub(crate) struct Read {
+    pub(crate) rows: Vec<Row>,
+    /// Whether it was read to its end, or past the date asked.
+    pub(crate) whole: bool,
+}
+
+/// Whether every row of one view is older than `since` (as [`stamp`] writes it). The whole view, since a pinned mail stands above
+/// newer ones.
+fn past(view: &Value, since: &str) -> bool {
+    let rows = list(&view["rows"]);
+    !rows.is_empty()
+        && rows.iter().all(|r| {
+            let when = stamp(&text(&r["when"]));
+            !when.is_empty() && when.as_str() < since
+        })
+}
+
+/// Searches Outlook for `query`, does `work` over what it shows, told whether there is any mail, and leaves the search. That there is none
+/// the page says with words of its own, so a list that did not load is an error and not that.
+pub(crate) fn searched<T>(page: &Webview, query: &str, work: impl FnOnce(bool) -> Result<T, String>) -> Result<T, String> {
+    enter(page, query)?;
+    let shown = until(page, &script(FOUND), SHOWS_IN, |now| now["in"] == true && (now["rows"] == true || now["none"] == true));
+    let done = match shown {
+        Ok(Some(now)) => work(now["rows"] == true),
+        Ok(None) => Err("Outlook did not show what its search found".to_owned()),
+        Err(why) => Err(why),
+    };
+    leave(page);
+    done
+}
+
+fn enter(page: &Webview, query: &str) -> Result<(), String> {
+    let typed = eval(page, &script(&format!("const q={};{SEARCH}", Value::from(query))))?;
+    match typed["state"].as_str() {
+        Some("sent") => Ok(()),
+        Some("used") => Err("Outlook's search box already holds a search, so it was left as it is".to_owned()),
+        _ => Err("Outlook shows no search box".to_owned()),
+    }
+}
+
+/// Out of the search; a page that keeps it is left as it is.
+fn leave(page: &Webview) {
+    let _ = eval(page, &script(LEAVE));
+}
+
+/// The rows of the list, from the newest down to [`MOST_VIEWS`] views; with `since`, down to that time or [`MOST_DATED`] views.
+pub(crate) fn rows(page: &Webview, since: Option<&str>) -> Result<Read, String> {
     let read = script(ROWS);
     eval(page, &script(&format!("const at=0;{TO}")))?;
     // A list with no row may still be filling: with the window minimized it took over a minute once (edenred, 2026-12-23).
@@ -292,9 +365,14 @@ fn rows(page: &Webview) -> Result<Vec<Row>, String> {
     }
     let mut met = Vec::new();
     take(&mut met, &now);
-    for _ in 1..MOST_VIEWS {
-        if now["ends"] == true {
-            break;
+    let most = if since.is_some() { MOST_DATED } else { MOST_VIEWS };
+    for _ in 1..most {
+        if since.is_some_and(|since| past(&now, since)) {
+            return Ok(Read { rows: met, whole: true });
+        }
+        // The end can be the end of what is loaded so far.
+        if now["ends"] == true && until(page, &read, GAP * 5, |later| later["ends"] != true)?.is_none() {
+            return Ok(Read { rows: met, whole: true });
         }
         eval(page, &script(DOWN))?;
         std::thread::sleep(GAP);
@@ -306,7 +384,7 @@ fn rows(page: &Webview) -> Result<Vec<Row>, String> {
         };
         take(&mut met, &now);
     }
-    Ok(met)
+    Ok(Read { rows: met, whole: false })
 }
 
 /// A message in its file.
@@ -400,9 +478,20 @@ fn told(row: &Row, saved: &[Saved], of: usize, stopped: Option<&str>) -> String 
     lines.join("\n")
 }
 
-/// Finds the mail and saves it; the answer, and how many files there are.
+/// Finds the mail, in the search asked when there is one, and saves it; the answer, and how many files there are.
 fn save(page: &Webview, asked: &Asked<'_>, folder: &Path) -> Result<(String, usize), String> {
-    let rows = rows(page)?;
+    let Some(query) = &asked.query else { return save_here(page, asked, folder) };
+    searched(page, query, |any| {
+        if any {
+            save_here(page, asked, folder)
+        } else {
+            Ok((format!("Outlook's search for \"{query}\" shows no mail. Nothing was saved."), 0))
+        }
+    })
+}
+
+fn save_here(page: &Webview, asked: &Asked<'_>, folder: &Path) -> Result<(String, usize), String> {
+    let rows = rows(page, asked.at.as_deref())?.rows;
     let row = match choose(&rows, &asked.words, asked.at.as_deref()) {
         Ok(row) => row,
         Err(answer) => return Ok((answer, 0)),
@@ -464,39 +553,55 @@ impl Drop for Turn {
     }
 }
 
-/// `/mail save @outlook …`: saves the mail and answers its file.
-pub(crate) async fn run(app: &AppHandle, args: &str) -> String {
-    let asked = match parse(args) {
-        Ok(asked) => asked,
-        Err(why) => return why,
-    };
-    let page = match crate::tabs::page_for(app, Some(asked.target)).await {
+/// Runs `work` over the page of Outlook, one at a time, off the main thread, and notes the run. `done` ends "3 …" and `not` the failure.
+pub(crate) async fn with_page(
+    app: &AppHandle,
+    target: &str,
+    verb: &'static str,
+    done: &'static str,
+    not: &'static str,
+    work: impl FnOnce(&Webview) -> Result<(String, usize), String> + Send + 'static,
+) -> String {
+    let page = match crate::tabs::page_for(app, Some(target)).await {
         Ok(page) => page,
         Err(why) => return why,
     };
     if RUNNING.swap(true, Ordering::SeqCst) {
-        return "Another mail of Outlook is being saved; ask again when it ends.".to_owned();
+        return "Another reading of Outlook's mail is under way; ask again when it ends.".to_owned();
     }
     let turn = Turn;
-    let (app, args) = (app.clone(), args.to_owned());
-    let work = tauri::async_runtime::spawn_blocking(move || {
+    let app = app.clone();
+    let run = tauri::async_runtime::spawn_blocking(move || {
         let _turn = turn;
         let started = crate::app_state::stamp_now();
-        // The same line, read again on this thread: what was read above borrows it.
+        let result = work(&page);
+        let kept = match &result {
+            Ok((_, count)) => format!("{count} {done}"),
+            Err(why) => format!("not {not}: {why}"),
+        };
+        crate::app_state::note_ran(&app, "outlook", verb, &started, &kept);
+        result.map(|(answer, _)| answer)
+    });
+    match run.await {
+        Ok(Ok(answer)) => answer,
+        Ok(Err(why)) => format!("The mail was not {not}: {why}."),
+        Err(why) => format!("The mail was not {not}: {why}."),
+    }
+}
+
+/// `/mail save @outlook …`: saves the mail and answers its file.
+pub(crate) async fn run(app: &AppHandle, args: &str) -> String {
+    let target = match parse(args) {
+        Ok(asked) => asked.target.to_owned(),
+        Err(why) => return why,
+    };
+    let args = args.to_owned();
+    with_page(app, &target, "save", "mail files saved", "saved", move |page| {
         let asked = parse(&args)?;
         let folder = asked.folder.clone().unwrap_or_else(|| crate::paths::data(&["mail", "outlook"]));
-        let result = save(&page, &asked, &folder);
-        let kept = match &result {
-            Ok((_, files)) => format!("{files} mail files saved"),
-            Err(why) => format!("not saved: {why}"),
-        };
-        crate::app_state::note_ran(&app, "outlook", "save", &started, &kept);
-        result.map(|(answer, _)| answer).map_err(|why| format!("The mail was not saved: {why}."))
-    });
-    match work.await {
-        Ok(Ok(answer)) | Ok(Err(answer)) => answer,
-        Err(why) => format!("The mail was not saved: {why}."),
-    }
+        save(page, &asked, &folder)
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -549,6 +654,19 @@ mod tests {
         assert!(choose(&rows, &words("fatura"), None).unwrap_err().starts_with("No mail among the newest 3"));
         let many: Vec<Row> = (0..MOST_NAMED + 3).map(|n| row(&n.to_string(), "Ata")).collect();
         assert!(choose(&many, &words("ata"), None).unwrap_err().ends_with("and 3 more."));
+    }
+
+    #[test]
+    fn a_line_names_a_search_and_a_view_is_past_a_time_only_whole() {
+        let asked = parse("@outlook Ata de obra --query \"ata obra\" --at 22/09/2026 11:11 #2").unwrap();
+        assert_eq!((asked.words, asked.query.as_deref(), asked.place), (words("ata de obra"), Some("ata obra"), Some(2)));
+        assert_eq!(asked.at.as_deref(), Some("2026-09-22 1111 "));
+        assert!(parse("@outlook Ata --query \"").is_err() && parse("@outlook Ata --query \"\"").is_err());
+        let view = |times: &[&str]| json!({"rows": times.iter().map(|t| json!({"when": t})).collect::<Vec<_>>()});
+        assert!(past(&view(&["Seg, 21/09/2026 23:59"]), "2026-09-22 0000 "));
+        assert!(!past(&view(&["Ter, 22/09/2026 00:00"]), "2026-09-22 0000 "), "the edge is inside");
+        assert!(!past(&view(&["Seg, 21/09/2026 10:00", "Qua, 23/09/2026 10:00"]), "2026-09-22 0000 "), "a pinned mail");
+        assert!(!past(&view(&[]), "2026-09-22 0000 ") && !past(&view(&[""]), "2026-09-22 0000 "));
     }
 
     #[test]
