@@ -92,8 +92,9 @@ const EML: &str = r"const b=[...M.querySelectorAll('button')].filter(b=>n(b.getA
 if(b.length!==1)return{found:0};let f=b[0][Object.keys(b[0]).find(k=>k.startsWith('__reactFiber'))];
 while(f&&!(f.memoizedProps&&f.memoizedProps.menuItems))f=f.return;
 const K=(L,k)=>(L||[]).filter(x=>x.key===k);
-const a=K(f&&f.memoizedProps.menuItems.overflowActions,'SaveEmail').flatMap(x=>K((x.subMenuProps||{}).items,'SaveEmailAsEML')).filter(x=>!x.disabled);
-if(a.length===1)a[0].onClick(new MouseEvent('click',{bubbles:true,cancelable:true}));return{found:a.length}";
+const a=K(f&&f.memoizedProps.menuItems.overflowActions,'SaveEmail').flatMap(x=>K((x.subMenuProps||{}).items,'SaveEmailAsEML'));
+const on=a.filter(x=>!x.disabled);
+if(on.length===1)on[0].onClick(new MouseEvent('click',{bubbles:true,cancelable:true}));return{found:on.length,off:a.length-on.length}";
 
 fn script(body: &str) -> String {
     format!("{HEAD}{body}}})()")
@@ -334,7 +335,19 @@ fn save_shown(page: &Webview, words: &[String], when: Option<&str>, folder: &Pat
     // an `.eml` the person asks for by hand in this tab would be taken for this one. That leaves the second or so the file takes; one of
     // another subject is told below, with where it is.
     let file = crate::downloads::next_file(page, folder, &stamp(&time), "eml");
-    press(page, &script(EML), "Baixar como EML")?;
+    let off = std::cell::Cell::new(false);
+    let asked = until(page, &script(EML), SHOWS_IN, |now| {
+        off.set(now["off"] == 1);
+        now["found"] == 1
+    })?;
+    if asked.is_none() {
+        // Read on 2026-12-26: Outlook turns the three ways to save off for some invitations.
+        return Err(if off.get() {
+            "Outlook has \"Baixar como EML\" turned off for that message, so it gives no file of it".to_owned()
+        } else {
+            "Outlook did not show exactly one \"Baixar como EML\"".to_owned()
+        });
+    }
     let path = file.wait(SAVED_IN).map_err(|why| format!("Outlook was asked for the file of that message and {why}"))?;
     let source = std::fs::read(&path).map_err(|e| format!("the saved file could not be read: {e}"))?;
     let mail =
