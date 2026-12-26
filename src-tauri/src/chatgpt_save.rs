@@ -151,7 +151,7 @@ fn letters(turn: &Turn) -> usize {
 }
 
 /// The chat id in an address or a path: what follows `/c/`, when it is letters, digits and `-` only.
-fn chat_id(address: &str) -> Option<&str> {
+pub(crate) fn chat_id(address: &str) -> Option<&str> {
     let after = address.split("/c/").nth(1)?;
     let id = after.split(['/', '?', '#']).next()?;
     (!id.is_empty() && id.len() <= 80 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')).then_some(id)
@@ -225,7 +225,7 @@ fn markdown(title: &str, address: &str, saved_at: &str, turns: &[Turn], whole: b
 
 /// Runs a script in the page, again when the page is busy: one read of a chat of 100000 letters went past the 5 s the
 /// page is given (2026-12-22) and the same page answered the next. All three scripts can run twice without harm.
-fn ask(page: &Webview, script: &str) -> Result<Value, String> {
+pub(crate) fn ask(page: &Webview, script: &str) -> Result<Value, String> {
     let mut answer = crate::site_map::run::eval(page, script);
     for _ in 1..ASKED {
         if !matches!(&answer, Err(why) if why == crate::site_map::run::NO_ANSWER) {
