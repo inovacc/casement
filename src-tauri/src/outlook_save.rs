@@ -75,7 +75,7 @@ const T=id=>{const r=R(id)[0];return r?[...r.parentElement.querySelectorAll('[ro
 const ROWS: &str = r"return{rows:O.map(r=>{const L=D(r);let i=L.findIndex(x=>(x.title||'').includes('@'));if(i<0)i=P(L);
 return{id:r.getAttribute('data-convid'),who:n((L[i]||{}).textContent),subject:n((L[i+1]||{}).textContent),when:W(L),
 thread:!!r.querySelector('[aria-expanded]'),unread:/^(\S+ )?Não lid/.test(r.getAttribute('aria-label')||'')}}),
-top:S?Math.round(S.scrollTop):0,ends:!S||S.scrollTop>=S.scrollHeight-S.clientHeight-2,lang:document.documentElement.lang}";
+top:S?Math.round(S.scrollTop):0,total:Math.max(0,...O.map(r=>Number(r.getAttribute('aria-setsize'))||0)),ends:!S||S.scrollTop>=S.scrollHeight-S.clientHeight-2,lang:document.documentElement.lang}";
 const DOWN: &str = "if(S){S.scrollTop+=Math.round(S.clientHeight*0.9);S.dispatchEvent(new Event('scroll'))}return{ok:true}";
 /// To `at`, a place of the list.
 const TO: &str = "if(S){S.scrollTop=at;S.dispatchEvent(new Event('scroll'))}return{ok:true}";
@@ -366,13 +366,22 @@ pub(crate) fn rows(page: &Webview, since: Option<&str>) -> Result<Read, String> 
     let mut met = Vec::new();
     take(&mut met, &now);
     let most = if since.is_some() { MOST_DATED } else { MOST_VIEWS };
+    // How many rows there are in all, which one of the rows says.
+    let mut total = 0;
     for _ in 1..most {
         if since.is_some_and(|since| past(&now, since)) {
             return Ok(Read { rows: met, whole: true });
         }
-        // The end can be the end of what is loaded so far.
-        if now["ends"] == true && until(page, &read, GAP * 5, |later| later["ends"] != true)?.is_none() {
-            return Ok(Read { rows: met, whole: true });
+        total = total.max(now["total"].as_u64().and_then(|n| usize::try_from(n).ok()).unwrap_or_default());
+        if now["ends"] == true {
+            if total > 0 && met.len() >= total {
+                return Ok(Read { rows: met, whole: true });
+            }
+            // The end can be the end of what is loaded so far (Codex review, 2026-12-26). A list that stays there without having
+            // given as many rows as it says is not told as whole.
+            if until(page, &read, SHOWS_IN, |later| later["ends"] != true)?.is_none() {
+                break;
+            }
         }
         eval(page, &script(DOWN))?;
         std::thread::sleep(GAP);
@@ -574,6 +583,8 @@ pub(crate) async fn with_page(
     let run = tauri::async_runtime::spawn_blocking(move || {
         let _turn = turn;
         let started = crate::app_state::stamp_now();
+        // The list is drawn only in a page that is shown, and the window may be minimized.
+        let _awake = crate::awake::hold(&page);
         let result = work(&page);
         let kept = match &result {
             Ok((_, count)) => format!("{count} {done}"),

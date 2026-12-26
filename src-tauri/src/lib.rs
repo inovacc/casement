@@ -15,6 +15,7 @@ mod agent_lumi;
 mod app_state;
 mod app_store;
 mod apps;
+mod awake;
 mod badge;
 mod boletos;
 mod calibration;
