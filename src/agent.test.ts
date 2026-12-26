@@ -3,8 +3,12 @@ import { describe, expect, it, vi } from "vitest";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 
-import type { PanelHost } from "lumi";
-import { answerLine, CANCELLED, dialogRefusal, helpText, limited, shownOf, TIMED_OUT } from "./agent";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import type { HostCommand, NoteEvent, PanelHost } from "lumi";
+import { agentLines, answerLine, CANCELLED, dialogRefusal, helpText, limited, shownOf, TIMED_OUT } from "./agent";
+import { showTechnical } from "./errors";
+import { withWorking, workingNotes } from "./working";
 
 const never = new Promise<void>(() => {});
 
@@ -65,6 +69,56 @@ describe("what the panel shows of a program's answer", () => {
   });
   it("leaves sentences as they are, with braces or empty", () => {
     for (const text of ["Use /tab run [@<app>] <js>.", "[cut: 1 of 2]", "{ not data", "one\n\ntwo", ""]) expect(shownOf(text)).toBe(text);
+  });
+});
+
+describe("a program's line in the chat", () => {
+  /** Hands `line` in as the Rust side does; gives the notes drawn and the answer the program got. */
+  const hand = async (line: string): Promise<{ notes: string[]; reply: unknown }> => {
+    const notes: string[] = [];
+    let reply: unknown;
+    let settled = () => {};
+    const done = new Promise<void>((resolve) => (settled = resolve));
+    vi.mocked(listen).mockResolvedValue(() => {});
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === "agent_waiting") return [1];
+      if (command === "agent_take") return line;
+      if (command === "agent_reply") {
+        reply = (args as { text: string }).text;
+        settled();
+      }
+      return undefined;
+    });
+    const run = () => '{"value":"{\\"draft\\":0}"}';
+    const host = { commands: ["tab", "learn", "diagnose", "calls", "mail"].map((name) => withWorking({ name, aliases: [], run } as unknown as HostCommand)) } as unknown as PanelHost;
+    const drawn = (event: NoteEvent) => void (event.kind === "show" && notes.push(event.note.text));
+    const offWorking = workingNotes(drawn);
+    const off = agentLines(host, drawn);
+    await done;
+    off();
+    offWorking();
+    return { notes, reply };
+  };
+  const answer = '{"value":"{\\"draft\\":0}"}';
+
+  it("draws nothing for code run in a page, its reading, its recording or its calls, and answers the program whole", async () => {
+    for (const line of ["/tab run @chatgpt document.querySelector('a').click()", "/TAB look", '/learn script [{"op":"click","selector":"a"}]', "/diagnose @jira 12", "/calls show 3"]) {
+      expect(await hand(line)).toEqual({ notes: [], reply: answer });
+    }
+  });
+  it("draws the other lines, and the page work too with /debug on", async () => {
+    for (const line of ["/mail sync", "/tab reload @chatgpt", "/tab new"]) {
+      const { notes } = await hand(line);
+      expect(notes).toHaveLength(2);
+      expect(notes[0]).toContain("Working on");
+      expect(notes[1]).toContain(line);
+    }
+    showTechnical(true);
+    try {
+      expect((await hand("/tab run 1+1")).notes[1]).toContain("/tab run 1+1");
+    } finally {
+      showTechnical(false);
+    }
   });
 });
 

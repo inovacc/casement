@@ -1,12 +1,13 @@
 // Agent to Lumi (BACKLOG B-90, `src-tauri/src/agent_lumi.rs`): a line a program of this Windows user handed Casement with
 // `casement --lumi "<line>"`. It runs here as if typed: one of Casement's own commands, `/debug on|off|status`, or one turn.
-// The line and its answer are shown in a note marked as not typed by the person, and the answer goes back to the Rust side,
-// which writes it to the reply file. Lines run one after another, in the order they arrived.
+// The line and its answer are shown in a note marked as not typed by the person, unless the line is page work (`isPageWork`), which the
+// chat never draws; the answer goes back to the Rust side, which writes it to the reply file. Lines run one after another, in the order they arrived.
 import { invoke } from "@tauri-apps/api/core";
 import { hostTexts } from "./host-texts";
 import { listen } from "@tauri-apps/api/event";
 import type { NoteEvent, PanelHost } from "lumi";
 import { debugText, inWords, technicalShown } from "./errors";
+import { unseen } from "./working";
 
 type Line = { id: number };
 
@@ -114,6 +115,15 @@ export function shownOf(reply: string): string {
   return said.join("\n");
 }
 
+/**
+ * Whether a program's line only works on a page: code or a script run in it, its reading, its recording or its calls. The person neither
+ * typed it nor needs to know it exists, so the chat draws nothing of it (operator, 2026-12-26; BUGS B-lumi-panel-shows-raw). What changes
+ * something the person meets (a new tab, a reload, a file given or downloaded, a device allowed) is still drawn.
+ */
+export function isPageWork(line: string): boolean {
+  return /^\s*\/(tab\s+(run|look|dom|find|url|images)|learn|diagnose|diagnosis|calls|llamadas)(\s|$)/i.test(line);
+}
+
 /** How long a line may run before its caller is told to stop waiting and the next line runs (wave 2, decision 4). */
 export const LINE_LIMIT_MS = 15 * 60 * 1000;
 export const TIMED_OUT: unique symbol = Symbol("timed out");
@@ -153,7 +163,7 @@ export function agentLines(host: PanelHost, note: (event: NoteEvent) => void): (
     cancels.set(id, cancel);
     try {
       const out = await limited(
-        answerLine(host, text).catch((error: unknown) => inWords(error)),
+        (isPageWork(text) && !technicalShown() ? unseen(() => answerLine(host, text)) : answerLine(host, text)).catch((error: unknown) => inWords(error)),
         LINE_LIMIT_MS,
         cancelled,
       );
@@ -163,9 +173,11 @@ export function agentLines(host: PanelHost, note: (event: NoteEvent) => void): (
     } finally {
       cancels.delete(id);
     }
-    const told = technicalShown() ? reply : shownOf(reply);
-    const shown = told.length > 2000 ? `${told.slice(0, 2000)}…` : told;
-    note({ kind: "show", note: { id: `agent-line-${id}`, text: `${text}\n\n${shown}`, mark: hostTexts().agentLine } });
+    if (technicalShown() || !isPageWork(text)) {
+      const told = technicalShown() ? reply : shownOf(reply);
+      const shown = told.length > 2000 ? `${told.slice(0, 2000)}…` : told;
+      note({ kind: "show", note: { id: `agent-line-${id}`, text: `${text}\n\n${shown}`, mark: hostTexts().agentLine } });
+    }
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         await invoke("agent_reply", { id, text: reply });
