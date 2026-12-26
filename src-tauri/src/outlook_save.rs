@@ -42,6 +42,9 @@ const USAGE: &str = "Use /mail save @outlook <words of the subject> [--at <22/12
 pub(crate) const GAP: Duration = Duration::from_millis(400);
 /// The longest the page is waited for: to show a message, a menu, or the messages of a conversation.
 pub(crate) const SHOWS_IN: Duration = Duration::from_secs(12);
+/// The longest the reading pane is waited for. The first mail opened after Casement started took more than 12 s once (2026-12-26); the same
+/// one took 0.2 s later.
+const PANE_IN: Duration = Duration::from_secs(30);
 /// The longest a file is waited for once it was asked for.
 const SAVED_IN: Duration = Duration::from_secs(60);
 /// How far, in seconds, the time a file carries may be from the one Outlook shows for its message.
@@ -414,7 +417,7 @@ fn save_shown(page: &Webview, words: &[String], when: Option<&str>, folder: &Pat
         matches!((subjects, keys, times), ([subject], [key], [time])
             if holds(&text(subject), words) && !done.contains(&text(key)) && when.is_none_or(|w| text(time) == w))
     };
-    let shown = until(page, &script(SHOWN), SHOWS_IN, wanted)?.ok_or("Outlook did not show that message alone in its reading pane")?;
+    let shown = until(page, &script(SHOWN), PANE_IN, wanted)?.ok_or("Outlook did not show that message alone in its reading pane")?;
     let (who, time) = (text(&shown["who"][0]), text(&shown["when"][0]));
     done.push(text(&shown["keys"][0]));
 
