@@ -41,6 +41,8 @@ const GAP: Duration = Duration::from_millis(400);
 const SHOWS_IN: Duration = Duration::from_secs(12);
 /// The longest a file is waited for once it was asked for.
 const SAVED_IN: Duration = Duration::from_secs(60);
+/// How far, in seconds, the time a file carries may be from the one Outlook shows for its message.
+const LATE: u64 = 15 * 60;
 /// Views of the list that are read, about ten mails each: a search reads the newest hundred or so, not the whole mailbox.
 const MOST_VIEWS: usize = 12;
 /// Messages of one conversation saved by one line: the line holds Lumi's panel while it runs.
@@ -216,6 +218,14 @@ fn stamp(when: &str) -> String {
     }
 }
 
+/// Whether a file written at `at` (UNIX seconds, its `Date`) can be the message shown at `when` on this machine's clock: a mail is
+/// received some time after it was written. A time that is not read refuses nothing.
+fn same_time(at: i64, when: &str) -> bool {
+    let shown = chrono::NaiveDateTime::parse_from_str(stamp(when).trim(), "%Y-%m-%d %H%M");
+    let shown = shown.ok().and_then(|t| t.and_local_timezone(chrono::Local).earliest());
+    shown.is_none_or(|t| t.timestamp().abs_diff(at) <= LATE)
+}
+
 /// Asks the page the same until `ready` takes its answer, or none does in `most`.
 fn until(page: &Webview, script: &str, most: Duration, ready: impl Fn(&Value) -> bool) -> Result<Option<Value>, String> {
     let began = Instant::now();
@@ -302,6 +312,12 @@ fn save_shown(page: &Webview, words: &[String], when: Option<&str>, folder: &Pat
         mailbox::one(&source, 0, Vec::new()).ok_or_else(|| format!("the file is there and does not read as a mail: {}", path.display()))?;
     if !holds(&mail.subject, words) {
         return Err(format!("the file saved is of another mail: {}", path.display()));
+    }
+    if !same_time(mail.at, &time) {
+        return Err(format!(
+            "the file saved carries another time than the {time} Outlook shows, so it may be of another mail: {}",
+            path.display()
+        ));
     }
     let attachments = mail.attachments.iter().filter(|a| !a.inline).count();
     Ok(Saved { path, bytes: source.len(), attachments, who, when: time })
@@ -511,6 +527,17 @@ mod tests {
         for unread in ["", "Ter, 16:52", "12/22/2026 16:52", "Ter, 22/12/2026", "22/12/2026 24:00", "22/12/99999999999 16:52"] {
             assert_eq!(stamp(unread), "", "{unread}");
         }
+    }
+
+    #[test]
+    fn a_file_of_one_subject_and_another_time_is_not_the_message_shown() {
+        let shown = "Ter, 22/12/2026 14:19";
+        let at = chrono::NaiveDate::from_ymd_opt(2026, 12, 22).unwrap().and_hms_opt(14, 19, 0).unwrap();
+        let at = at.and_local_timezone(chrono::Local).unwrap().timestamp();
+        assert!(same_time(at, shown) && same_time(at - 900, shown));
+        assert!(!same_time(at - 901, shown));
+        assert!(!same_time(at - 86_340, shown), "the mail of the day before");
+        assert!(same_time(at, "not read"));
     }
 
     #[test]
