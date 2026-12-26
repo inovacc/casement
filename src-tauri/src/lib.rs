@@ -113,6 +113,7 @@ mod splash;
 mod stores;
 mod supervisor;
 mod tabs;
+mod teams_read;
 mod theme;
 mod toast;
 mod tools;
@@ -693,6 +694,7 @@ pub fn run() {
             devtools::devtools_open,
             page_context::seen_run,
             mail::mail_run,
+            teams_read::teams_run,
             google_command::google_run,
             google_command::boletos_run,
             hunter::hunter_run,
