@@ -34,6 +34,8 @@ pub enum VaultError {
     Os(u32),
     /// The `safe` library refused: the kind of refusal.
     Storage(safe::storage::ErrorKind),
+    /// The check of the vault file that failed. One that fails while saving leaves the file as it was.
+    Check(&'static str),
 }
 
 impl fmt::Display for VaultError {
@@ -54,6 +56,7 @@ impl fmt::Display for VaultError {
             Self::Unreadable => f.write_str("the stored credential could not be read"),
             Self::Os(code) => write!(f, "windows error {code}"),
             Self::Storage(kind) => write!(f, "vault file: {kind:?}"),
+            Self::Check(what) => write!(f, "vault file: {what}"),
         }
     }
 }
@@ -77,7 +80,10 @@ impl From<masterkey::Error> for VaultError {
 
 impl From<safe::storage::SafeError> for VaultError {
     fn from(e: safe::storage::SafeError) -> Self {
-        use safe::storage::ErrorKind as K;
+        use safe::storage::{error::IntegrityError, ErrorKind as K, SafeError};
+        if let SafeError::IntegrityFailure(IntegrityError::VerifyFailed { what }) = &e {
+            return Self::Check(what);
+        }
         match e.kind() {
             K::AuthenticationFailure => Self::WrongKey,
             kind => Self::Storage(kind),

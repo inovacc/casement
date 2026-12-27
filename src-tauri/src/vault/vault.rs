@@ -1298,10 +1298,8 @@ mod tests {
         assert!(shown.contains("<redacted>") && !shown.contains(secret.expose()));
         let setup = vault.begin_setup().expect("begin");
         let shown = format!("{setup:?}");
+        // The whole text, not each word: "act", one of the recovery words, is inside "redacted".
         assert_eq!(shown, "Setup(<redacted>)");
-        for word in setup.words() {
-            assert!(!shown.contains(word), "the setup's Debug shows a word");
-        }
         set_up(&vault);
         vault.put("linkedin", "email", &secret).expect("put");
         assert!(!format!("{vault:?}").contains(secret.expose()));
