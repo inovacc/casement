@@ -30,25 +30,27 @@ const BACK_IN: Duration = Duration::from_secs(180);
 /// The longest an older part is waited for before the reading stops as not whole.
 const OLDER_IN: Duration = Duration::from_secs(20);
 /// How long a chat shows no older part before that is taken as its beginning: a part still loading may show none either.
-const SETTLES: Duration = Duration::from_secs(2);
+const SETTLES: Duration = Duration::from_secs(4);
 /// Messages taken from the page in one answer.
 const PART: usize = 40;
 
-/// `T` the rows of chats, `up` the nearest props that hold a key, `C` the id of a row's chat, `P` the pane's own props.
+/// `T` the rows of chats, `up` the nearest props that hold a key, `C` the id of a row's chat, `U` whether it
+/// has unread messages (a state that is not read counts as unread), `P` the pane's own props.
 const HEAD: &str = r"(()=>{const n=s=>(s||'').replace(/\s+/g,' ').trim();
 const N=t=>t.querySelector('[id^=title-chat-list-item]');
 const T=[...document.querySelectorAll('[role=treeitem]')].filter(t=>!t.querySelector('[role=treeitem]')&&N(t));
 const F=x=>x[Object.keys(x).find(k=>k.startsWith('__reactFiber'))];
 const up=(x,k)=>{let f=x&&F(x);for(let i=0;f&&i<60;i++,f=f.return)if(f.memoizedProps&&k in f.memoizedProps)return f.memoizedProps;return null};
 const C=t=>(up(t,'hasUnread')||{}).conversationId||'';
+const U=t=>(up(t,'hasUnread')||{}).hasUnread!==false||+getComputedStyle(N(t)).fontWeight>500;
 const V=document.querySelector('[data-tid=message-pane-list-viewport]');
 const P=up(V,'listId');const I=P&&P.items||[];";
 
-/// A row whose state is not read counts as unread, so it is not opened.
-const CHATS: &str = r"return{host:location.hostname,chats:T.map(t=>({id:C(t),name:n(N(t).textContent),
-unread:(up(t,'hasUnread')||{}).hasUnread!==false||+getComputedStyle(N(t)).fontWeight>500}))}";
-const OPEN: &str = "const r=T.filter(t=>C(t)===id);if(r.length)r[0].click();return{found:r.length}";
-const PANE: &str = r"const l=I[I.length-1];return{open:P?P.listId:'',count:I.length,more:!!P&&typeof P.loadPrev==='function',
+const CHATS: &str = "return{host:location.hostname,chats:T.map(t=>({id:C(t),name:n(N(t).textContent),unread:U(t)}))}";
+/// The unread state is read again at the click: a message may have come since the list was read.
+const OPEN: &str =
+    "const r=T.filter(t=>C(t)===id);const no=r.length>0&&!even&&r.some(U);if(r.length&&!no)r[0].click();return{found:r.length,unread:no}";
+const PANE: &str = r"const l=I[I.length-1];return{open:P?P.listId:'',count:I.length,more:!!P&&(typeof P.loadPrev==='function'||(up(V,'loadingPrev')||{}).loadingPrev===true),
 oldest:l?String(l.originalArrivalTime||''):''}";
 const OLDER: &str = "if(V){V.scrollTop=0;V.dispatchEvent(new Event('scroll'))}return{ok:!!V}";
 const ITEMS: &str = r"return{open:P?P.listId:'',items:I.slice(from,from+many).map(x=>x.__typename!=='Message'?null:{id:String(x.id),at:String(x.originalArrivalTime||''),
@@ -59,8 +61,9 @@ fn script(body: &str) -> String {
     format!("{HEAD}{body}}})()")
 }
 
-fn of_chat(id: &str, body: &str) -> String {
-    script(&format!("const id={};{body}", Value::from(id)))
+/// Opens a chat of the list; one with unread messages only when `even` says so.
+fn open(page: &Webview, id: &str, even: bool) -> Result<Value, String> {
+    eval(page, &script(&format!("const id={},even={even};{OPEN}", Value::from(id))))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -274,25 +277,28 @@ fn back(page: &Webview, id: &str, since: Option<NaiveDate>) -> Result<Back, Why>
 }
 
 /// Opens the chat, reads it, and leaves the one that was open.
-fn messages(page: &Webview, chat: &Chat, all: &[Chat], since: Option<NaiveDate>, open_unread: bool) -> Result<Back, Why> {
+fn messages(page: &Webview, chat: &Chat, since: Option<NaiveDate>, open_unread: bool) -> Result<Back, Why> {
+    let unread =
+        || Why("unread", "it has unread messages, and opening it tells the others they were read; --open-unread opens it".to_owned());
     if chat.unread && !open_unread {
-        return Err(Why(
-            "unread",
-            "it has unread messages, and opening it tells the others they were read; --open-unread opens it".to_owned(),
-        ));
+        return Err(unread());
     }
     let before = text(&eval(page, &script(PANE))?["open"]);
     if before != chat.id {
-        if eval(page, &of_chat(&chat.id, OPEN))?["found"] == 0 {
+        let opened = open(page, &chat.id, open_unread)?;
+        if opened["found"] == 0 {
             return Err(Why("not_found", "the chat is no longer in Teams' list".to_owned()));
+        }
+        if opened["unread"] == true {
+            return Err(unread());
         }
         let shows = |now: &Value| now["open"] == chat.id.as_str() && now["count"].as_u64() > Some(0);
         until(page, &script(PANE), SHOWS_IN, shows)?.ok_or_else(|| Why("not_opened", "Teams did not open the chat".to_owned()))?;
     }
     let read = back(page, &chat.id, since);
-    if before != chat.id && all.iter().any(|c| c.id == before && !c.unread) {
+    if before != chat.id && !before.is_empty() {
         // Where the person was; the reading stands when it cannot be put back.
-        let _ = eval(page, &of_chat(&before, OPEN));
+        let _ = open(page, &before, false);
     }
     read
 }
@@ -350,8 +356,8 @@ fn read(page: &Webview, asked: &Asked) -> Value {
     let all = chats(page);
     let Asked::Messages { chat, since, until, open_unread } = asked else { return told_chats(&all) };
     let days = (*since, *until);
-    match all.as_ref().map_err(Clone::clone).and_then(|all| choose(all, chat).map(|one| (all, one))) {
-        Ok((all, one)) => told(chat, days, Some(one), &messages(page, one, all, *since, *open_unread)),
+    match all.as_ref().map_err(Clone::clone).and_then(|all| choose(all, chat)) {
+        Ok(one) => told(chat, days, Some(one), &messages(page, one, *since, *open_unread)),
         Err(why) => told(chat, days, None, &Err(why)),
     }
 }
