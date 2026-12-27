@@ -76,7 +76,7 @@ rule is enforced by which tools the turn's model is declared (section "Who may c
 ### Where the scripts live
 
 ```
-D:\casement\apps\             app_store::ROOT, Casement's own disk beside the mail (operator, 2026-11-27); moved once at start-up from <app local data>\apps, which is renamed apps.moved-<time>
+B:\casement\apps\             app_store::ROOT, Casement's own disk beside the mail (operator, 2026-11-27); moved once at start-up from <app local data>\apps, which is renamed apps.moved-<time>
   <app id>\                   one folder per application that has a seed, a bootstrap or a script
     app.json
     icon.png                  bootstrapped applications only

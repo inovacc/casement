@@ -9,7 +9,7 @@
 //!
 //! A reading happens two ways. By itself: a page that finishes loading in an application of the category `jobs` is read and scored
 //! with no order from anybody ([`loaded`]). On order: `/sources map` opens every source of the catalogue in one tab, one after another,
-//! reads and scores each and keeps the run on disk ([`run`]). Both write `apps\jobs\sources\` under the data root (`paths.rs`; `D:\casement` on the operator's machine): `readings.jsonl` (every
+//! reads and scores each and keeps the run on disk ([`run`]). Both write `apps\jobs\sources\` under the data root (`paths.rs`; `B:\casement` on the operator's machine): `readings.jsonl` (every
 //! reading, one line each), `latest.json` (the last result per source) and, for a map, the run's folder with a screenshot per source.
 //!
 //! The counts the probe takes were first taken by hand in the live pages through `/learn script` on 2026-12-03 (the twelve boards of

@@ -419,7 +419,7 @@ fn boletos_blocking(vault: Arc<Vault>, days: u32) -> String {
     }
 }
 
-/// `/boletos [dias]`: the report of the charges addressed to the person's company, written to `<day>.md` in `crate::boletos::report_dir` (`D:\casement\apps\boletos` on the operator's machine).
+/// `/boletos [dias]`: the report of the charges addressed to the person's company, written to `<day>.md` in `crate::boletos::report_dir` (`B:\casement\apps\boletos` on the operator's machine).
 #[tauri::command]
 pub(crate) async fn boletos_run(args: String, app: AppHandle) -> String {
     let Some(days) = crate::boletos::parse_days(&args) else {

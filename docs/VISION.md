@@ -120,7 +120,7 @@ flowchart LR
   SUP -->|Pipes heredados / Job Object| J[Worker Job Search — jobs]
   L -->|Contrato versionado| J
   J -->|Operaciones de datos| B
-  B --> DB[(D:/casement — datos de dominio)]
+  B --> DB[(B:/casement — datos de dominio)]
   V --> SEC[(Cofre cifrado)]
   L -->|Datos autorizados| M[Proveedor LLM]
 ```
@@ -442,7 +442,7 @@ Estos son criterios consolidados para las épicas, no una reproducción de los 2
 
 ### 8.1 Datos y gobierno
 
-Actual declarado: registros bajo `D:\casement`, incluidos mapas, correo, exportaciones ChatGPT, dossiers y consultas; archivos grandes de Instagram y fotos bajo `B:\casement`, con junctions de las aplicaciones anteriores; perfiles WebView2 por aplicación y cofre cifrado. `data/jobs.sqlite` conserva columnas sin sellar (B-27/B-38, decisión temporal); las fotos del shell de mensajería siguen selladas bajo su clave. B-65 conserva cuerpos de peticiones/respuestas e imágenes del host sin política de retención, aunque excluye credencial. B-71 propone backup, no lo acredita como existente. No se conoce el esquema físico completo ni la protección de todos los archivos. La centralización de ruta no significa que todos los datos estén cifrados ni que el aislamiento esté demostrado.
+Actual declarado: registros bajo `B:\casement`, incluidos mapas, correo, exportaciones ChatGPT, dossiers y consultas; archivos grandes de Instagram y fotos bajo `B:\casement`, con junctions de las aplicaciones anteriores; perfiles WebView2 por aplicación y cofre cifrado. `data/jobs.sqlite` conserva columnas sin sellar (B-27/B-38, decisión temporal); las fotos del shell de mensajería siguen selladas bajo su clave. B-65 conserva cuerpos de peticiones/respuestas e imágenes del host sin política de retención, aunque excluye credencial. B-71 propone backup, no lo acredita como existente. No se conoce el esquema físico completo ni la protección de todos los archivos. La centralización de ruta no significa que todos los datos estén cifrados ni que el aislamiento esté demostrado.
 
 Propuesta de clasificación y controles:
 

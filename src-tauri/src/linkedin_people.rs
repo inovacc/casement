@@ -14,7 +14,7 @@ use crate::hunter::{self, fold, key_words};
 use crate::recruiters;
 
 /// The folder of the LinkedIn people's profiles, inside the recruiters' one.
-/// `linkedin` in [`recruiters::folder`] (`recruiters\linkedin` under the data root, `paths.rs`; `D:\casement` on the operator's
+/// `linkedin` in [`recruiters::folder`] (`recruiters\linkedin` under the data root, `paths.rs`; `B:\casement` on the operator's
 /// machine). [`run`] creates it.
 pub(crate) fn folder() -> PathBuf {
     recruiters::folder().join("linkedin")

@@ -15,7 +15,7 @@ use tauri::{AppHandle, Manager};
 
 use crate::app_state::DOMAIN;
 
-/// Where the packages are kept: `<folder>\<id>\<version>`, `extensions` under the data root (`paths.rs`; `D:\casement\extensions` on
+/// Where the packages are kept: `<folder>\<id>\<version>`, `extensions` under the data root (`paths.rs`; `B:\casement\extensions` on
 /// the operator's machine). `fetch_one` creates it with the package's own folder.
 fn folder() -> PathBuf {
     crate::paths::data(&["extensions"])

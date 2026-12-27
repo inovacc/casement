@@ -34,7 +34,7 @@ fn jobs_run(conn: &rusqlite::Connection, operation: &str, params: &Value) -> Res
 pub(crate) const MAIL: &str = "mail";
 
 /// Where the application keeps the mail (operator, 2026-11-25): its own file, beside nothing of the broker's folder:
-/// `database.sqlite` in the data root (`paths.rs`; `D:\casement\database.sqlite` on the operator's machine). The broker makes the
+/// `database.sqlite` in the data root (`paths.rs`; `B:\casement\database.sqlite` on the operator's machine). The broker makes the
 /// file's folder when it opens it (`crates/broker/src/lib.rs:300`).
 pub(crate) fn mail_file() -> PathBuf {
     crate::paths::data(&["database.sqlite"])

@@ -956,7 +956,7 @@ Use /app <name> [words], or /app close <name>.`;
         catch (error) { return inWords(error); }
       },
     },
-    // A person's file on one matter, kept on D:\casement\dossiers (src-tauri/src/dossier.rs): its mail and WhatsApp chats, read by Lumi.
+    // A person's file on one matter, kept on B:\casement\dossiers (src-tauri/src/dossier.rs): its mail and WhatsApp chats, read by Lumi.
     {
       name: "dossier",
       aliases: ["expediente"],

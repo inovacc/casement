@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Webview};
 
-/// Where the LinkedIn reading is kept: `linkedin` under the data root (`paths.rs`; `D:\casement\linkedin` on the operator's machine).
+/// Where the LinkedIn reading is kept: `linkedin` under the data root (`paths.rs`; `B:\casement\linkedin` on the operator's machine).
 pub(crate) fn folder() -> std::path::PathBuf {
     crate::paths::data(&["linkedin"])
 }

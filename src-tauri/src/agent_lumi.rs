@@ -3,7 +3,7 @@
 //! `casement --lumi "<line>" [--lumi-reply <name>]` started while Casement runs: the single-instance plugin hands the arguments to the running
 //! instance (`lib.rs`), which sends the line to Lumi's panel as the event `agent-line`. The panel runs it as one of Casement's own commands or
 //! as one turn (`src/agent.ts`), shows it with its answer in a note, and calls `agent_reply`, which writes the answer to
-//! `agent\<name>.txt` under the data root (`paths.rs`; `D:\casement` on the operator's machine). The name is a plain word, never a path. A start with no instance running delivers nothing.
+//! `agent\<name>.txt` under the data root (`paths.rs`; `B:\casement` on the operator's machine). The name is a plain word, never a path. A start with no instance running delivers nothing.
 //!
 //! Observed before this existed (2026-12-02, the self-check log of that day): the only way in was the global desktop hand typing into the
 //! panel's box, 17.9 s for a 115-character line.
@@ -19,7 +19,7 @@ use tauri::{AppHandle, Emitter, Manager, State, Webview};
 pub(crate) const LINE_ARG: &str = "--lumi";
 /// `--lumi-reply <name>`: the name of the answer's file in [`folder`].
 pub(crate) const REPLY_ARG: &str = "--lumi-reply";
-/// Where the answers are written: `agent` under the data root (`paths.rs`; `D:\casement\agent` on the operator's machine).
+/// Where the answers are written: `agent` under the data root (`paths.rs`; `B:\casement\agent` on the operator's machine).
 pub(crate) fn folder() -> std::path::PathBuf {
     crate::paths::data(&["agent"])
 }

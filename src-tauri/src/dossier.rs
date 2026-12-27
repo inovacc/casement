@@ -1,6 +1,6 @@
 //! A person's file on one matter, kept on Casement's disk so it is not searched for again (operator, 2026-11-27: "tráelo todo
 //! de Gmail, tráelo todo de WhatsApp y almacénalo local en el disco D, en alguna estructura que crees, y para tenerlo a la
-//! mano"). `dossiers\<name>\` under the data root (`paths.rs`; `D:\casement` on the operator's machine):
+//! mano"). `dossiers\<name>\` under the data root (`paths.rs`; `B:\casement` on the operator's machine):
 //!
 //! - `dossier.json`: its sources, the mail's sender domains and the phrases its messages name, the date it starts on, and
 //!   the titles of its WhatsApp chats (`/dossier sources <name> <json>`);
@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
 
-/// Where the dossiers are kept: `dossiers` under the data root (`paths.rs`; `D:\casement\dossiers` on the operator's machine).
+/// Where the dossiers are kept: `dossiers` under the data root (`paths.rs`; `B:\casement\dossiers` on the operator's machine).
 /// A dossier's own folder is created by `/dossier sources` and [`save`].
 pub(crate) fn root() -> PathBuf {
     crate::paths::data(&["dossiers"])

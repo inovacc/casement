@@ -1,7 +1,7 @@
 //! The person's ChatGPT history kept on Casement's disk (operator, 2026-11-27: "se abre un chat y tú internamente consigues
 //! traer toda la estructura del chat y colocarlo en un archivo dentro del disco de Casement y poder recorrer todos los chats,
 //! todos los proyectos"). `/chatgpt export` reads, through the ChatGPT tab's own signed-in session, every conversation, archived
-//! ones, every project with its instructions and the chats inside it, and writes `chatgpt\` under the data root (`paths.rs`; `D:\casement` on the operator's machine):
+//! ones, every project with its instructions and the chats inside it, and writes `chatgpt\` under the data root (`paths.rs`; `B:\casement` on the operator's machine):
 //!
 //! - `index.json`: every conversation (id, title, dates, project, file) and every project (id, name, chats);
 //! - `projects\<project>.json`: the project as ChatGPT gives it (name, instructions, dates);
@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, Webview};
 
-/// Where the history is kept: `chatgpt` under the data root (`paths.rs`; `D:\casement\chatgpt` on the operator's machine).
+/// Where the history is kept: `chatgpt` under the data root (`paths.rs`; `B:\casement\chatgpt` on the operator's machine).
 /// [`export`] creates `conversations` and `projects` in it.
 pub(crate) fn root() -> PathBuf {
     crate::paths::data(&["chatgpt"])

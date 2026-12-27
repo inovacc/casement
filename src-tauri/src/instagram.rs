@@ -23,7 +23,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Webview};
 
-/// The small records: the feed's cursor. `instagram` under the data root (`paths.rs`; `D:\casement\instagram` on the operator's
+/// The small records: the feed's cursor. `instagram` under the data root (`paths.rs`; `B:\casement\instagram` on the operator's
 /// machine). [`saved_run`] creates it.
 pub(crate) fn folder() -> PathBuf {
     crate::paths::data(&["instagram"])

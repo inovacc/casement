@@ -35,7 +35,7 @@ use platformknowledge::{Client, JobRequest, PlatformError, Toggle};
 use serde_json::{json, Value};
 use tauri::AppHandle;
 
-/// Where the bases are kept, one folder per video id: `kb\video` under the data root (`paths.rs`; `D:\casement\kb\video` on the
+/// Where the bases are kept, one folder per video id: `kb\video` under the data root (`paths.rs`; `B:\casement\kb\video` on the
 /// operator's machine). A job's folder is created with its first write.
 pub(crate) fn root() -> PathBuf {
     crate::paths::data(&["kb", "video"])

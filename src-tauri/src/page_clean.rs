@@ -5,7 +5,7 @@
 //!
 //! Seen before it existed, 2026-12-03, `/tab look` on www.vagas.com.br/vagas-de-desenvolvedor: frames from `cm.g.doubleclick.net`
 //! and `www.google.com`, four scripts from `tags.refinery89.com`, and three advertisements drawn over the listing
-//! (`D:\casement\agent\look-01M8XXYAVF6PS7KJVGR30EZ1AT-b.png`).
+//! (`B:\casement\agent\look-01M8XXYAVF6PS7KJVGR30EZ1AT-b.png`).
 //!
 //! Only hosts whose business is serving advertisements are named: a site's own scripts, its sign-in, its consent manager and its
 //! analytics are let through (refusing analytics breaks pages that wait for it). A page part left out for a diagnostic run:

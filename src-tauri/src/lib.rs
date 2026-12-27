@@ -945,7 +945,7 @@ pub fn run() {
             if let Err(e) = peers_host::start(app.handle()) {
                 eprintln!("peers: {e}");
             }
-            // Ideas another program leaves in D:\casement\consults\inbox are worked over by Lumi and ChatGPT (`chatgpt_consult.rs`).
+            // Ideas another program leaves in B:\casement\consults\inbox are worked over by Lumi and ChatGPT (`chatgpt_consult.rs`).
             chatgpt_consult::watch_inbox(app.handle().clone());
             let _ = app.emit_to("main", "host-ready", ());
             Ok(())
