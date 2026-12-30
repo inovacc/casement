@@ -104,7 +104,8 @@ fn clean_arg(line: &str) -> Option<bool> {
 /// Whether a file of the answers folder is an answer (`<name>.txt`, or the `.part` a write that ended badly left) or a picture
 /// `/tab look` took. Anything else there was put by someone and stays.
 fn is_answer(name: &str) -> bool {
-    name.ends_with(".txt") || name.ends_with(".part") || (name.starts_with("look-") && name.ends_with(".png"))
+    let answer = name.strip_suffix(".txt").or_else(|| name.strip_suffix(".part"));
+    answer.is_some_and(valid_name) || (name.starts_with("look-") && name.ends_with(".png"))
 }
 
 /// The answers and page pictures older than [`CLEAN_AFTER`] in `folder`: counted, and deleted only when `confirmed` (BACKLOG B-154).
@@ -445,7 +446,8 @@ pub(crate) fn agent_waiting(webview: Webview, pending: State<'_, Pending>) -> Re
 
 /// The panel's answer to line `id`: written whole to the reply file, through a temporary file so a reader never sees half of it.
 /// The row is taken out first, so a second answer to the same line writes nothing, and the file is written with no lock held.
-#[tauri::command]
+/// Off the interface thread: a program that is slow to take its answer from its pipe holds no window.
+#[tauri::command(async)]
 pub(crate) fn agent_reply(webview: Webview, id: u64, text: String, pending: State<'_, Pending>) -> Result<(), String> {
     if webview.label() != "lumi" {
         return Err("Only Lumi answers an agent line.".into());
@@ -494,7 +496,7 @@ mod tests {
         assert_eq!(clean_arg("/agent cleaning"), None);
         let folder = std::env::temp_dir().join(format!("casement-clean-{}", ulid::Ulid::new()));
         std::fs::create_dir_all(&folder).unwrap();
-        for name in ["r1.txt", "r2.part", "look-1-a.png", "mine.png", "rows.csv"] {
+        for name in ["r1.txt", "r2.part", "look-1-a.png", "mine.png", "rows.csv", "My notes.txt"] {
             std::fs::write(folder.join(name), "0123456789").unwrap();
         }
         let now = std::time::SystemTime::now();
@@ -505,7 +507,7 @@ mod tests {
         assert_eq!(clean(&folder, true, later), "Deleted 3 answers and page pictures, 1 KB.");
         let mut kept: Vec<_> = std::fs::read_dir(&folder).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
         kept.sort();
-        assert_eq!(kept, ["mine.png", "rows.csv"]);
+        assert_eq!(kept, ["My notes.txt", "mine.png", "rows.csv"]);
         std::fs::remove_dir_all(&folder).unwrap();
     }
 

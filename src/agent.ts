@@ -121,7 +121,7 @@ export function shownOf(reply: string): string {
  * something the person meets (a new tab, a reload, a file given or downloaded, a device allowed) is still drawn.
  */
 export function isPageWork(line: string): boolean {
-  return /^\s*\/(tab\s+(run|look|dom|find|url|images)|learn|diagnose|diagnosis|calls|llamadas)(\s|$)/i.test(line);
+  return /^\s*\/(tab\s+(run|look|dom|find|url|images|text|list)|learn|diagnose|diagnosis|calls|llamadas)(\s|$)/i.test(line);
 }
 
 /** How long a line may run before its caller is told to stop waiting and the next line runs (wave 2, decision 4). */

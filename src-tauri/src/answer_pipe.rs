@@ -22,7 +22,11 @@ const PIPE: &str = "pipe:";
 const WAIT: Duration = Duration::from_secs(60 * 60);
 
 /// How long Casement gives the asking process to take its answer.
-const TAKEN_IN: Duration = Duration::from_secs(5);
+const TAKEN_IN: Duration = Duration::from_secs(2);
+
+/// How long an answer may take to arrive once Casement began to write it.
+#[cfg(windows)]
+const READ_IN: Duration = Duration::from_secs(30);
 
 /// The id a reply name carries when it names a pipe: 26 lower-case letters and digits (a ULID), nothing that could name another path.
 pub(crate) fn pipe_id(reply: &str) -> Option<&str> {
@@ -41,6 +45,7 @@ fn framed(text: &str) -> Vec<u8> {
 }
 
 /// The answer in `got`, or `None` when it did not arrive whole.
+#[cfg(any(windows, test))]
 fn whole(got: &[u8]) -> Option<&[u8]> {
     let (head, body) = got.split_first_chunk::<8>()?;
     (u64::from_le_bytes(*head) == body.len() as u64).then_some(body)
@@ -145,10 +150,10 @@ async fn answer_of(line: &str) -> Result<Vec<u8>, (i32, String)> {
     }
     let mut got = Vec::new();
     // The other side closing the pipe ends the reading, told by Windows as a broken pipe; `whole` says whether all of it came.
-    if let Err(e) = pipe.read_to_end(&mut got).await {
-        if e.kind() != std::io::ErrorKind::BrokenPipe {
-            return Err(failed(e));
-        }
+    match tokio::time::timeout(READ_IN, pipe.read_to_end(&mut got)).await {
+        Err(_) => return Err((4, "the answer stopped arriving".to_owned())),
+        Ok(Err(e)) if e.kind() != std::io::ErrorKind::BrokenPipe => return Err(failed(e)),
+        Ok(_) => {}
     }
     whole(&got).map(<[u8]>::to_vec).ok_or_else(|| (4, "the answer arrived cut".to_owned()))
 }
