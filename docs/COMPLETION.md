@@ -1,0 +1,49 @@
+# Casement: lo hecho y lo que falta
+
+<!-- rev:001 (RFC 3339) 2026-12-30T18:45:00Z -->
+
+**Dónde está el trabajo:** Lumi 3.0 dentro de Casement. Lo último incorporado: las fuentes de cada respuesta (C-03). Lo siguiente: C-09 y C-04.
+
+## Request
+
+2026-12-24: Lumi 3.0 implementado y funcionando en Casement. 2026-12-30: las pruebas se hacen en otra máquina y sus fallos vuelven aquí para corregirse.
+
+## Rules
+
+Una línea se tacha solo cuando terminó, con su evidencia. Una línea del operador se tacha solo con su palabra. Lo que dice una máquina es un hecho, no un veredicto. El detalle vive en `BUGS.md` y `BACKLOG.md`; aquí solo se cita.
+
+## Done line
+
+Las líneas de *Lumi 3.0* y de *Instalación y prueba* tachadas, `task check` con exit 0 en `main`, y el operador ha dicho que funciona.
+
+## Assumptions
+
+- 2026-12-30: "implementado" son las piezas que el panel 3.0 ya sabe dibujar y Casement todavía no le da.
+
+## Lumi 3.0
+
+- [x] ~~**C-01 · BACKLOG B-150** (agent) `casement serve` abre la ventana y los demás son clientes, partes 1 y 2 — done-signal: incorporado a `main`~~ — done 2026-12-24 (self-verified (same-model))
+- [x] ~~**C-02 · new** (agent) los errores se dicen con una frase y la pestaña cerrada cuenta lo que llegó — done-signal: `codeLabel` conectado~~ — done 2026-12-30: PR 138, `task check` exit 0 (self-verified (same-model); Codex: revisión)
+- [x] ~~**C-03 · new** (agent) las fuentes de cada respuesta: páginas y correos leídos — done-signal: `references` y `openSource` conectados~~ — done 2026-12-30: PR 139, `task check` exit 0 (self-verified (same-model); Codex: revisión); no visto en una ventana
+- [ ] **C-04 · new** (agent) las aprobaciones — done-signal: `approvals` conectado y una decisión sobre una tarjeta vieja se rechaza
+- [ ] **C-05 · new** (agent) las imágenes adjuntas — done-signal: `attachments` conectado con su límite de tamaño
+- [ ] **C-06 · new** (agent) la voz, sin guardar el audio — done-signal: `voice` conectado
+- [ ] **C-07 · new** (agent) las menciones con @ — done-signal: `mentions` conectado
+- [ ] **C-08 · new** (agent) los agentes en el panel: qué hacen, crear, archivar, borrar — done-signal: un agente archivado no hace nada
+- [ ] **C-12 · new** (agent) fuentes también para los demás lectores — done-signal: cada lector deja su fuente
+
+## Instalación y prueba
+
+- [~] **C-09 · BUGS B-install-says-late-that-ffmpeg-is-missing, B-install-leaves-out-the-ffmpeg-libraries** (agent) la instalación avisa al principio de lo que falta y copia las librerías — done-signal: `task install` exit 0 con las cuatro librerías junto al programa — since 2026-12-30T18:45:00Z: escrito, falta una instalación completa
+- [~] **C-10 · new** (agent) Casement abierto en una máquina virtual limpia — done-signal: informe con capturas — since 2026-12-30T18:45:00Z: se está compilando
+- [!] **C-11 · new** (agent) mirar el panel de Lumi en una ventana, claro y oscuro — done-signal: capturas — blocked by C-10
+
+## Operator
+
+- [ ] **C-20 · BACKLOG B-142** (operator) iniciar sesión en Claude, Kimi y Qwen dentro de Casement — done-signal: las tres con sesión
+- [ ] **C-21 · BACKLOG B-151** (operator) revisar el refinamiento antes de que salga de él un plan — done-signal: su respuesta
+
+## Out of complete
+
+- El panel a página completa: no mientras las pestañas sean ventanas nativas.
+- Los pedidos de `BACKLOG.md` y los fallos de `BUGS.md` que ninguna línea de arriba cita.
