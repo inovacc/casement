@@ -80,6 +80,11 @@ export function setHostLocale(locale: HostLocale): void {
   current = locale;
 }
 
+/** The language in use. */
+export function hostLocale(): HostLocale {
+  return current;
+}
+
 /** The host's words in the language in use. */
 export function hostTexts(): Texts {
   return TEXTS[current];

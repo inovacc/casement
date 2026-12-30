@@ -32,6 +32,7 @@ import { appNames, completeApp, pickTarget, type AppRow } from "./sites";
 import { parseAccount } from "./accounts";
 import { LOCK_USAGE, parseLock } from "./lock";
 import { LockForm, openLockForm } from "./lock-form";
+import { codeWords } from "./code-words";
 import { openPlatformSetup, PlatformSetup, READY } from "./setup-form";
 import { useEffect, useState } from "react";
 import { LumiPanel, type HostCommand, type NoteEvent, type PanelHost, type ProgressEvent, type TurnAnswer } from "lumi";
@@ -1077,7 +1078,7 @@ function Panel() {
     };
   }, []);
   if (look3 === null) return null;
-  return <LumiPanel key={round} host={host} flags={{ "q-26-26": true, "q-32-21": look3 }} locale={locale} context={hostTexts().context} toolLabel={toolWords} />;
+  return <LumiPanel key={round} host={host} flags={{ "q-26-26": true, "q-32-21": look3 }} locale={locale} context={hostTexts().context} toolLabel={toolWords} codeLabel={codeWords} />;
 }
 
 keepKeyboardInField();
