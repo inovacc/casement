@@ -27,7 +27,7 @@ const CODES: Record<string, Said> = {
   "platform.credential_unreadable": say("The key of the AI service could not be read from Windows.", "No se pudo leer de Windows la clave del servicio de IA.", "Não foi possível ler do Windows a chave do serviço de IA."),
   "platform.route_forbidden": say("The key in use has no permission for this model.", "La clave en uso no tiene permiso para este modelo.", "A chave em uso não tem permissão para este modelo."),
   "platform.internal_error": say("The AI service failed on its side. Ask again.", "El servicio de IA falló de su lado. Pregunta de nuevo.", "O serviço de IA falhou do lado dele. Pergunte de novo."),
-  "platform.capability_unavailable": say("The model in use cannot do this.", "El modelo en uso no puede hacer esto.", "O modelo em uso não consegue fazer isso."),
+  "platform.capability_unavailable": say("The AI service does not offer this here.", "El servicio de IA no ofrece esto aquí.", "O serviço de IA não oferece isto aqui."),
   "turn.cancelled": say("The answer was stopped.", "La respuesta se detuvo.", "A resposta foi interrompida."),
   "turn.empty_answer": say("The model answered nothing. Ask again.", "El modelo no respondió nada. Pregunta de nuevo.", "O modelo não respondeu nada. Pergunte de novo."),
   "turn.malformed_response": say("The model's answer could not be understood. Ask again.", "No se pudo entender la respuesta del modelo. Pregunta de nuevo.", "Não foi possível entender a resposta do modelo. Pergunte de novo."),
