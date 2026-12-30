@@ -140,11 +140,19 @@ tasks:
     desc: "Install the release build with cargo install (frontend, worker, application) into ROOT/bin; ROOT defaults to Cargo's home. Stop Casement first"
     vars:
       ROOT: '{{.ROOT | default "${CARGO_HOME:-$USERPROFILE/.cargo}"}}'
+    # Asked before anything compiles: without them the build ends at ffmpeg-sys-next, after 50 minutes (BUGS B-install-says-late-that-ffmpeg-is-missing).
+    preconditions:
+      - sh: 'test -f "$FFMPEG_DIR/include/libavcodec/avcodec.h" && test -f "$FFMPEG_DIR/lib/avcodec.lib" && test -f "$FFMPEG_DIR/bin/avutil-61.dll" && test -f "$FFMPEG_DIR/bin/avcodec-63.dll" && test -f "$FFMPEG_DIR/bin/avformat-63.dll" && test -f "$FFMPEG_DIR/bin/swresample-7.dll"'
+        msg: 'FFMPEG_DIR must point to an FFmpeg 9 shared build with its include, lib and bin folders; .github/workflows/release.yml names the archive'
+      - sh: 'test -e "${LIBCLANG_PATH:-none}/libclang.dll" || test -e "$PROGRAMFILES/LLVM/bin/libclang.dll" || { C="$(command -v clang)" && test -e "${C%[/\\]*}/libclang.dll"; }'
+        msg: 'libclang was not found: install LLVM, or set LIBCLANG_PATH to the folder that holds libclang.dll'
     cmds:
       - task: ui:build
       - 'cargo install -j {{.JOBS}} --locked --path worker --root "{{.ROOT}}"'
       # `custom-protocol`: the pages come from the executable (see build:release).
       - 'cargo install -j {{.JOBS}} --locked --path src-tauri --features tauri/custom-protocol --root "{{.ROOT}}"'
+      # The libraries casement.exe loads when it starts.
+      - 'cp "$FFMPEG_DIR/bin/avutil-61.dll" "$FFMPEG_DIR/bin/avcodec-63.dll" "$FFMPEG_DIR/bin/avformat-63.dll" "$FFMPEG_DIR/bin/swresample-7.dll" "{{.ROOT}}/bin/"'
 
   run:cargo:
     desc: Start the Casement that task install put in ROOT/bin, compiling nothing (the binary every proof of a release version runs)
