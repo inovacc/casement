@@ -16,6 +16,8 @@ pub(crate) const MAX_BYTES: usize = 5 * 1024 * 1024;
 /// How many images wait at most: the panel holds one, and a second may be read while the first is being forgotten.
 const WAITING: usize = 2;
 const PANEL: &str = "lumi";
+/// The codes of a message the secret filter neither stored nor sent (`SECRET_HELD_CODE` and `SECRET_FILTER_FAILED_CODE` of the panel).
+const HELD: [&str; 2] = ["host.secret_held", "host.secret_filter_failed"];
 
 /// The images read and not sent yet.
 #[derive(Default)]
@@ -44,14 +46,20 @@ impl Images {
         Ok(id)
     }
 
-    /// Hands the image over for the message that goes now; it is no longer kept. An id that is not there is an error: a message
-    /// never goes without the image the person saw beside it.
-    pub(crate) fn take(&self, id: &str) -> Result<Attachment, String> {
-        let mut waiting = self.lock();
-        let at = waiting.images.iter().position(|(kept, _)| kept == id);
-        at.and_then(|at| waiting.images.remove(at))
-            .map(|(_, image)| image)
-            .ok_or_else(|| "The image is no longer here, so nothing was sent. Attach it again.".to_owned())
+    /// The image for the message that goes now. It stays until [`Images::settle`]: a message the secret filter holds gives it back to the
+    /// person. An id that is not there is an error: a message never goes without the image the person saw beside it.
+    pub(crate) fn get(&self, id: &str) -> Result<Attachment, String> {
+        let waiting = self.lock();
+        let found = waiting.images.iter().find(|(kept, _)| kept == id);
+        found.map(|(_, image)| image.clone()).ok_or_else(|| "The image is no longer here, so nothing was sent. Attach it again.".to_owned())
+    }
+
+    /// After the turn: the image goes, unless the filter held the message, the one end after which the panel offers the same id again.
+    pub(crate) fn settle(&self, id: &str, answer: &Result<serde_json::Value, String>) {
+        let held = answer.as_ref().is_ok_and(|a| a["code"].as_str().is_some_and(|code| HELD.contains(&code)));
+        if !held {
+            self.forget(id);
+        }
     }
 
     fn forget(&self, id: &str) {
@@ -118,21 +126,25 @@ mod tests {
     }
 
     #[test]
-    fn an_image_goes_with_one_message_only_and_a_forgotten_one_with_none() {
+    fn a_sent_image_goes_a_held_one_stays_and_a_forgotten_one_goes_with_no_message() {
         let images = Images::default();
-        let first = images.keep(PNG).unwrap();
-        assert_eq!(images.take(&first).unwrap().bytes, PNG);
-        assert!(images.take(&first).is_err(), "sent once");
+        let id = images.keep(PNG).unwrap();
+        for code in HELD {
+            images.settle(&id, &Ok(serde_json::json!({ "kind": "failure", "code": code })));
+            assert_eq!(images.get(&id).unwrap().bytes, PNG, "{code}: the person still has it");
+        }
+        images.settle(&id, &Ok(serde_json::json!({ "kind": "text", "text": "a" })));
+        assert!(images.get(&id).is_err(), "sent once");
         let second = images.keep(JPEG).unwrap();
         images.forget(&second);
-        assert!(images.take(&second).is_err());
+        assert!(images.get(&second).is_err());
     }
 
     #[test]
     fn no_more_than_two_wait_and_the_oldest_goes() {
         let images = Images::default();
         let ids: Vec<String> = (0..3).map(|_| images.keep(PNG).unwrap()).collect();
-        assert!(images.take(&ids[0]).is_err());
-        assert!(images.take(&ids[1]).is_ok() && images.take(&ids[2]).is_ok());
+        assert!(images.get(&ids[0]).is_err());
+        assert!(images.get(&ids[1]).is_ok() && images.get(&ids[2]).is_ok());
     }
 }

@@ -403,8 +403,7 @@ async fn lumi_send(
             return Ok(serde_json::json!({"kind": "text", "text": outcome.unwrap_or_else(|error| error)}));
         }
     }
-    // The image is taken only now: a message that was held keeps it beside the question.
-    let image = image.map(|id| app.state::<images::Images>().take(&id)).transpose()?;
+    let attached = image.as_deref().map(|id| app.state::<images::Images>().get(id)).transpose()?;
     // While the companion page is on, the person's message and the answer also go to its memory-only mirror, which a paired phone reads.
     if let Some(companion) = app.try_state::<companion::Companion>() {
         companion.person(&text);
@@ -415,7 +414,10 @@ async fn lumi_send(
     }
     // Every turn is measured (spec/26 section 27.1, H-168): from this call to the answer, whatever the answer is.
     let started = std::time::Instant::now();
-    let outcome = send_turn(text, image, &app, &link).await;
+    let outcome = send_turn(text, attached, &app, &link).await;
+    if let Some(id) = &image {
+        app.state::<images::Images>().settle(id, &outcome);
+    }
     measure::turn_done(&app, started, &outcome);
     if let Some(companion) = app.try_state::<companion::Companion>() {
         companion.finished(&outcome, false);
