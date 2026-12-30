@@ -1,8 +1,8 @@
 # Casement: lo hecho y lo que falta
 
-<!-- rev:003 (RFC 3339) 2026-12-30T19:31:09Z -->
+<!-- rev:004 (RFC 3339) 2026-12-30T19:42:37Z -->
 
-**Dónde está el trabajo:** Lumi 3.0 dentro de Casement. Lo último incorporado: las fuentes de cada respuesta (C-03). Lo siguiente: C-13, que las aprobaciones (C-04) necesitan antes.
+**Dónde está el trabajo:** Lumi 3.0 dentro de Casement. Lo último incorporado: las fuentes de los demás lectores (C-12). Lo siguiente: C-13, que las aprobaciones (C-04) necesitan antes.
 
 ## Request
 
@@ -31,7 +31,7 @@ Las líneas de *Lumi 3.0* y de *Instalación y prueba* tachadas, `task check` co
 - [ ] **C-06 · new** (agent) la voz, sin guardar el audio — done-signal: `voice` conectado
 - [ ] **C-07 · new** (agent) las menciones con @ — done-signal: `mentions` conectado
 - [ ] **C-08 · new** (agent) los agentes en el panel: qué hacen, crear, archivar, borrar — done-signal: un agente archivado no hace nada
-- [ ] **C-12 · new** (agent) fuentes también para los demás lectores — done-signal: cada lector deja su fuente
+- [x] ~~**C-12 · new** (agent) fuentes también para los demás lectores — done-signal: cada lector deja su fuente~~ — done 2026-12-30: correos buscados, ChatGPT, consultas, documentos de repositorios, expedientes, publicaciones y páginas; `task check` exit 0 (self-verified (same-model); Codex: revisión, dos hallazgos aplicados); no visto en una ventana
 
 ## Instalación y prueba
 
