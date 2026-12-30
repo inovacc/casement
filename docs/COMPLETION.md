@@ -1,8 +1,8 @@
 # Casement: lo hecho y lo que falta
 
-<!-- rev:001 (RFC 3339) 2026-12-30T18:45:00Z -->
+<!-- rev:002 (RFC 3339) 2026-12-30T19:05:53Z -->
 
-**Dónde está el trabajo:** Lumi 3.0 dentro de Casement. Lo último incorporado: las fuentes de cada respuesta (C-03). Lo siguiente: C-09 y C-04.
+**Dónde está el trabajo:** Lumi 3.0 dentro de Casement. Lo último incorporado: las fuentes de cada respuesta (C-03). Lo siguiente: C-04.
 
 ## Request
 
@@ -34,7 +34,7 @@ Las líneas de *Lumi 3.0* y de *Instalación y prueba* tachadas, `task check` co
 
 ## Instalación y prueba
 
-- [~] **C-09 · BUGS B-install-says-late-that-ffmpeg-is-missing, B-install-leaves-out-the-ffmpeg-libraries** (agent) la instalación avisa al principio de lo que falta y copia las librerías — done-signal: `task install` exit 0 con las cuatro librerías junto al programa — since 2026-12-30T18:45:00Z: escrito, falta una instalación completa
+- [x] ~~**C-09 · BUGS B-install-says-late-that-ffmpeg-is-missing, B-install-leaves-out-the-ffmpeg-libraries** (agent) la instalación avisa al principio de lo que falta y copia las librerías — done-signal: `task install` exit 0 con las cuatro librerías junto al programa~~ — done 2026-12-30: PR 140, `task install ROOT=<carpeta>` exit 0 en 30 min, dos programas y cuatro librerías en `bin` (self-verified (same-model); Codex: revisión); no abierto
 - [~] **C-10 · new** (agent) Casement abierto en una máquina virtual limpia — done-signal: informe con capturas — since 2026-12-30T18:45:00Z: se está compilando
 - [!] **C-11 · new** (agent) mirar el panel de Lumi en una ventana, claro y oscuro — done-signal: capturas — blocked by C-10
 
