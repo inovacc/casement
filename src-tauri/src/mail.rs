@@ -1262,7 +1262,7 @@ fn read_new(app: &AppHandle, broker: &Broker, account: String, query: &str, foun
     let halted = std::cell::Cell::new(false);
     let walk = |each: Walk<'_>| {
         let mut heard = |item: ArchiveItem| {
-            if crate::team::halted(app, "gmail", NEW_MAIL) {
+            if crate::team::halted(app, "gmail") {
                 halted.set(true);
                 return ControlFlow::Break(());
             }

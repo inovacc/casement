@@ -379,6 +379,16 @@ pub(crate) fn is_running(application: &str, command: &str) -> bool {
     BUSY.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().any(|(a, c)| a == application && c == command)
 }
 
+std::thread_local! {
+    /// Whether this thread is running a scheduled job.
+    static IN_JOB: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether what runs on this thread is a scheduled job, and not something the person asked for by hand.
+pub(crate) fn in_job() -> bool {
+    IN_JOB.get()
+}
+
 /// The claim on a job that is running; dropping it frees the job.
 pub(crate) struct Busy(String, String);
 
@@ -390,12 +400,14 @@ impl Busy {
             return None;
         }
         running.push((application.to_owned(), command.to_owned()));
+        IN_JOB.set(true);
         Some(Busy(application.to_owned(), command.to_owned()))
     }
 }
 
 impl Drop for Busy {
     fn drop(&mut self) {
+        IN_JOB.set(false);
         let mut running = BUSY.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         running.retain(|(a, c)| !(a == &self.0 && c == &self.1));
     }
@@ -802,6 +814,16 @@ mod tests {
         change("archived", "enabled", t(13, 0, 0));
         assert!(due_at(t(13, 14, 59)).is_empty(), "what came due while it was archived is not made up for");
         assert_eq!(due_at(t(13, 15, 0)), ["gmail"], "a whole interval after it came back");
+    }
+
+    #[test]
+    fn only_the_thread_of_a_scheduled_job_counts_as_one() {
+        assert!(!in_job());
+        let job = Busy::begin("test-app", "job-c").expect("free");
+        assert!(in_job());
+        assert!(!std::thread::spawn(in_job).join().unwrap(), "what the person asks for meanwhile runs on another thread");
+        drop(job);
+        assert!(!in_job());
     }
 
     #[test]

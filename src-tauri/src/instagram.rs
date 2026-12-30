@@ -893,7 +893,7 @@ pub(crate) fn collect_job(app: &AppHandle) {
 
 /// Whether the scheduled collect is running and its agent was archived since (`team.rs`): each loop ends before its next step.
 fn job_halted(app: &AppHandle) -> bool {
-    crate::team::halted(app, "instagram", "collect-at-start")
+    crate::team::halted(app, "instagram")
 }
 
 /// Whether the lowercased words of an `/instagram` line ask for the unsave step: `saved` (or `salvos`, `guardados`)

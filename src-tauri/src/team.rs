@@ -144,10 +144,10 @@ pub(crate) fn application_rests(app: &AppHandle, application: &str) -> bool {
 /// What a job says when it ends because its agent was archived.
 pub(crate) const HALTED: &str = "its agent was archived";
 
-/// Whether the scheduled job `command` of `application` is running for an agent that was archived meanwhile: it asks between two of
-/// its steps and ends there. What the person asks for by hand is not the agent's job and goes on.
-pub(crate) fn halted(app: &AppHandle, application: &str, command: &str) -> bool {
-    crate::schedule::is_running(application, command) && application_rests(app, application)
+/// Whether this is a scheduled job of `application` whose agent was archived since it began: it asks between two of its steps and
+/// ends there. What the person asks for by hand is not the agent's job and goes on.
+pub(crate) fn halted(app: &AppHandle, application: &str) -> bool {
+    crate::schedule::in_job() && application_rests(app, application)
 }
 
 /// The specialists a turn may route to: all but the archived agents'.
