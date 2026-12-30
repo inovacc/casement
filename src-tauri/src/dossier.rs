@@ -436,9 +436,9 @@ pub(crate) fn read(root: &Path, name: &str, ask: &Ask<'_>) -> Result<Value, Tool
             .into_iter()
             .find(|e| e["file"] == file)
             .ok_or_else(|| ToolError::reason("dossier.not_listed", "that file is not in the dossier's index"))?;
-        return Ok(
-            json!({ "file": file, "attachment": att, "path": dir.join(file.replace('/', "\\")).display().to_string(), "text": null, "note": "a document kept as it came (PDF or picture); its name, chat and size are what this tool reads" }),
-        );
+        let mut read = json!({ "file": file, "attachment": att, "path": dir.join(file.replace('/', "\\")).display().to_string(), "text": null, "note": "a document kept as it came (PDF or picture); its name, chat and size are what this tool reads" });
+        crate::sources::note(&mut read, crate::sources::Source::kept("document", file, name));
+        return Ok(read);
     }
     let listed =
         index["mail"].as_array().into_iter().flatten().chain(index["chats"].as_array().into_iter().flatten()).any(|e| e["file"] == file);

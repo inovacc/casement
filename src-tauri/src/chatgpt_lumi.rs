@@ -111,9 +111,9 @@ pub(crate) fn chatgpt(root: &Path, args: &Value) -> Result<Value, ToolError> {
             .filter(|c| c["project"] == p)
             .map(|c| json!({ "id": c["id"], "title": c["title"], "updated": c["updated"] }))
             .collect();
-        return Ok(
-            json!({ "id": p, "name": raw["display"]["name"], "description": raw["display"]["description"], "instructions": raw["instructions"], "created_at": raw["created_at"], "updated_at": raw["updated_at"], "chats": chats }),
-        );
+        let mut v = json!({ "id": p, "name": raw["display"]["name"], "description": raw["display"]["description"], "instructions": raw["instructions"], "created_at": raw["created_at"], "updated_at": raw["updated_at"], "chats": chats });
+        crate::sources::note(&mut v, Source::kept("document", raw["display"]["name"].as_str().unwrap_or_default(), "ChatGPT"));
+        return Ok(v);
     }
     match args["part"].as_str() {
         None => {
@@ -415,6 +415,7 @@ mod tests {
         assert_eq!(chatgpt(&r, &json!({ "part": "conversations", "loose": true })).unwrap()["entries"][0]["id"], "c-2");
         assert!(chatgpt(&r, &json!({ "id": "c-1" })).unwrap()["text"].as_str().unwrap().contains("abas"));
         let p = chatgpt(&r, &json!({ "project": "g-p-1" })).unwrap();
+        assert!(p["cite_as"].is_string(), "a project that was read can be cited");
         assert_eq!((p["instructions"].as_str(), p["chats"].as_array().map(Vec::len)), (Some("Um shell"), Some(1)));
         assert!(chatgpt(&r, &json!({ "id": "../index" })).is_err());
         std::fs::remove_dir_all(r).ok();
