@@ -26,6 +26,7 @@ import { ActionPicker, pickSources, type Offer } from "./action-picker";
 import { agentLines } from "./agent";
 import { hostApprovals } from "./approvals";
 import { attachments } from "./images";
+import { appMentions, type NamedApp } from "./mentions";
 import { jobNotes } from "./jobs";
 import { dropNotes } from "./drop";
 import { DIAGNOSE_ACT_USAGE, parseAct, splitCommand } from "./diagnose";
@@ -75,6 +76,8 @@ const host: PanelHost = {
     return withSourceWords(answer);
   },
   openSource: (id) => invoke("source_open", { id }),
+  // What an `@` offers: the applications (`mentions.ts`).
+  mentions: async () => appMentions(await invoke<NamedApp[]>("app_list")),
   // The image that goes with one message, kept in memory until it is sent (`src-tauri/src/images.rs`).
   attachments,
   // What Lumi proposes to change, approved with the PIN or declined (`src-tauri/src/approvals.rs`).
