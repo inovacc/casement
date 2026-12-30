@@ -113,6 +113,7 @@ mod splash;
 mod stores;
 mod supervisor;
 mod tabs;
+mod teams_read;
 mod theme;
 mod toast;
 mod tools;
@@ -693,6 +694,7 @@ pub fn run() {
             devtools::devtools_open,
             page_context::seen_run,
             mail::mail_run,
+            teams_read::teams_run,
             google_command::google_run,
             google_command::boletos_run,
             hunter::hunter_run,
@@ -943,7 +945,7 @@ pub fn run() {
             if let Err(e) = peers_host::start(app.handle()) {
                 eprintln!("peers: {e}");
             }
-            // Ideas another program leaves in D:\casement\consults\inbox are worked over by Lumi and ChatGPT (`chatgpt_consult.rs`).
+            // Ideas another program leaves in B:\casement\consults\inbox are worked over by Lumi and ChatGPT (`chatgpt_consult.rs`).
             chatgpt_consult::watch_inbox(app.handle().clone());
             let _ = app.emit_to("main", "host-ready", ());
             Ok(())

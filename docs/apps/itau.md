@@ -45,7 +45,7 @@ on the operator's machine. Nothing here is a value of the account: the document 
   the map sends the tab back to its start address, so the bank no longer held the session there. Since 2026-12-03 a banking
   application's map stays on the host it started on (fixed, not observed on a signed-in bank).
   It pressed nothing and skipped the links named `sair`, `pagar`, `enviar`, `emitir` and the downloads.
-  The map is in `D:\casement\apps\itau\sitemap\3MwPrOpKBcDO8HEPgfeZwxHDbR1\`.
+  The map is in `B:\casement\apps\itau\sitemap\3MwPrOpKBcDO8HEPgfeZwxHDbR1\`.
 - **Only this page of this bank is known.** `BANK_PAGES` holds one row. `itau-pj` and every other bank answer that Casement
   does not know the page's fields yet, and write and press nothing.
 

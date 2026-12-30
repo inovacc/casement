@@ -42,7 +42,7 @@ rusqlite = { version = "0.41", features = ["bundled"] }
 mailbox = { path = "../crates/mailbox" }
 # The integrity check of third-party text before the model reads it (`guard.rs`, absorbed from ai-job-search).
 posting-guard = { path = "../crates/posting-guard" }
-# Where the mail is kept and searched (D:\casement\database.sqlite), through the broker like every store.
+# Where the mail is kept and searched (B:\casement\database.sqlite), through the broker like every store.
 mail-store = { path = "../stores/mail" }
 # The search by meaning over the kept mail: multilingual-e5-small on ONNX Runtime, on this computer (operator, 2026-11-25).
 # No image models; the model is downloaded once from Hugging Face and the runtime's binaries at build time.

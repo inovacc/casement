@@ -30,7 +30,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use serde_json::{json, Value};
 
-/// Where the collector writes: `outbound` under the data root (`paths.rs`; `D:\casement\outbound` on the operator's machine).
+/// Where the collector writes: `outbound` under the data root (`paths.rs`; `B:\casement\outbound` on the operator's machine).
 /// `record_in` makes each exchange's own folder, parents included.
 pub(crate) fn folder() -> PathBuf {
     crate::paths::data(&["outbound"])

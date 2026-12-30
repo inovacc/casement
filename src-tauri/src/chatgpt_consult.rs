@@ -4,7 +4,7 @@
 //! The person types the command, which is the send: Casement puts the question in a ChatGPT **temporary** chat of the ChatGPT
 //! tab, reads the answer, hands it to Lumi as a turn (Lumi checks it with its tools and answers `ACUERDO:` or `OBJECIONES:`),
 //! and, while there are objections, gives them back to ChatGPT, at most [`ROUNDS`] rounds. Every round is a note in the panel;
-//! the whole exchange is kept in `consults\<time>.md` under the data root (`paths.rs`; `D:\casement` on the operator's machine).
+//! the whole exchange is kept in `consults\<time>.md` under the data root (`paths.rs`; `B:\casement` on the operator's machine).
 //!
 //! Each consult opens a ChatGPT tab of its own, in the background, on a temporary chat, and up to [`PARALLEL`] run at once
 //! (operator, 2026-11-27). When it ends, the exchange is kept in its Markdown file and the tab is closed, which discards the
@@ -28,7 +28,7 @@ use tauri::{AppHandle, Emitter, Manager, Webview};
 
 use crate::site_map::run::eval;
 
-/// Where the consults are kept: `consults` under the data root (`paths.rs`; `D:\casement\consults` on the operator's machine).
+/// Where the consults are kept: `consults` under the data root (`paths.rs`; `B:\casement\consults` on the operator's machine).
 pub(crate) fn root() -> PathBuf {
     crate::paths::data(&["consults"])
 }
@@ -45,7 +45,7 @@ const ANSWER: Duration = Duration::from_secs(15 * 60);
 /// The longest one Lumi turn may take.
 const TURN: Duration = Duration::from_secs(10 * 60);
 /// The characters of a ChatGPT answer kept. It was 30 000 until 2026-11-27, when the answer to a rule review stopped there,
-/// mid-section (`D:\casement\consults\regla-ramas.answer.md`, exactly 30 000 characters).
+/// mid-section (`B:\casement\consults\regla-ramas.answer.md`, exactly 30 000 characters).
 const ANSWER_CAP: usize = 400_000;
 
 /// The consults running now, each in its own ChatGPT tab.
@@ -215,7 +215,7 @@ pub(crate) fn read(root: &std::path::Path, args: &Value) -> Result<Value, lumi::
 
 pub(crate) fn review_message(round: usize, chars: usize) -> String {
     let ask = "Comprueba con tus herramientas lo que puedas comprobar (repositorios, expedientes, chats guardados). Lee la respuesta entera antes de juzgar.";
-    // The first consult (2026-11-27, D:\casement\consults\20261127-104805.md) agreed at round 1 with no objection: a
+    // The first consult (2026-11-27, B:\casement\consults\20261127-104805.md) agreed at round 1 with no objection: a
     // consensus nobody tested. Round 1 is always a review; agreement counts from round 2 (see `accepted`).
     let close = if round == 1 {
         "Esta es la primera ronda: empieza con \"OBJECIONES:\" y da al menos una objeción concreta (algo que la propuesta afirma y los repositorios contradicen, algo que falta, o un riesgo que no trata), citando lo que comprobaste.".to_owned()

@@ -1,5 +1,5 @@
 //! The meaning of the kept mail (operator, 2026-11-25: "some kind of semantic search" over the mail in
-//! `database.sqlite` in the data root (`paths.rs`; `D:\casement` on the operator's machine); the model approved the same day: intfloat's multilingual-e5-small, fp32, about 470 MB).
+//! `database.sqlite` in the data root (`paths.rs`; `B:\casement` on the operator's machine); the model approved the same day: intfloat's multilingual-e5-small, fp32, about 470 MB).
 //!
 //! Every kept message gets a vector of its subject, sender and the start of its text, computed on this computer by
 //! `fastembed` (ONNX Runtime) with multilingual-e5-small, and kept beside the message (`mail_store::put_vectors`). A
@@ -21,7 +21,7 @@ use crate::stores::MAIL;
 
 /// The name the vectors are kept under: a vector of another model is never compared with these.
 pub(crate) const MODEL: &str = "multilingual-e5-small";
-/// Where the model is kept once downloaded: `models` under the data root (`paths.rs`; `D:\casement\models` on the operator's
+/// Where the model is kept once downloaded: `models` under the data root (`paths.rs`; `B:\casement\models` on the operator's
 /// machine). [`load`] creates it.
 pub(crate) fn models() -> PathBuf {
     crate::paths::data(&["models"])

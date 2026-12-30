@@ -14,6 +14,7 @@
 use std::io::BufRead;
 use std::ops::ControlFlow;
 
+pub use mail_parser::decoders::html::html_to_text;
 use mail_parser::mailbox::mbox::MessageIterator;
 use mail_parser::{Message, MessageParser};
 

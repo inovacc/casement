@@ -364,6 +364,7 @@ pub(crate) fn kind(e: &VaultError) -> String {
         VaultError::Unreadable => "unreadable".to_owned(),
         VaultError::Os(code) => format!("windows-error-{code}"),
         VaultError::Storage(k) => format!("vault-file-{k:?}"),
+        VaultError::Check(_) => "vault-file-check".to_owned(),
         _ => "error".to_owned(),
     }
 }

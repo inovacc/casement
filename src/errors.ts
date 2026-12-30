@@ -2,7 +2,7 @@
 // CMP-002 and CMP-003; BUGS B-raw-json-and-error-text-in-lumi-notes). Most errors already arrive from the Rust side as a
 // sentence and stay as they are. What changes is the technical fragment inside one, in its place, so the sentence around it
 // keeps saying what was being done: "C:\a.md cannot be read: The system cannot find the file specified. (os error 2)" (a real
-// reply, D:\casement\agent\m7.txt). The technical text is shown only while `/debug` is on; turning it on shows the last one.
+// reply, B:\casement\agent\m7.txt). The technical text is shown only while `/debug` is on; turning it on shows the last one.
 //
 // The forms are the ones the libraries write, read in their sources: std::io (`(os error N)`), reqwest 0.12 and ureq 3.5,
 // rusqlite 0.41, serde_json (`at line N column N`), Tauri 2.12's calls, and Windows' own errors (`(0x8…)`).

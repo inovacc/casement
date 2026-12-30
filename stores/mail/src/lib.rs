@@ -1,5 +1,5 @@
 //! The store of the person's mail (operator, 2026-11-25: "a database where I can keep the mail, the mail ingestion, and
-//! run some kind of semantic search on it", at `D:\casement\database.sqlite`).
+//! run some kind of semantic search on it", at `B:\casement\database.sqlite`).
 //!
 //! One row per message an import read (`src-tauri/src/mail.rs`), keyed by its `Message-ID`: who sent it, when, its
 //! subject, its text (as `mailbox` cut it), Gmail's labels, the receiving server's verdicts and the classifier's class.

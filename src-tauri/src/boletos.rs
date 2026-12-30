@@ -22,7 +22,7 @@ pub(crate) const DEFAULT_DAYS: u32 = 60;
 pub(crate) const MAX_DAYS: u32 = 730;
 /// The most messages one report reads.
 pub(crate) const CEILING: usize = 200;
-/// Where the reports are written, one file per day: `apps\boletos` under the data root (`paths.rs`; `D:\casement` on the operator's
+/// Where the reports are written, one file per day: `apps\boletos` under the data root (`paths.rs`; `B:\casement` on the operator's
 /// machine). [`save`] creates the folder.
 pub(crate) fn report_dir() -> PathBuf {
     crate::paths::data(&["apps", "boletos"])

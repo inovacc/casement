@@ -55,7 +55,7 @@ Casement calls the Platform with one bearer key that is not its own. Read from t
   leave the computer to the Platform's model route when Lumi uses those tools. Draft 1's "mail never leaves" was false.
 - **Where turns are kept on disk.** `<app local data>\conversations\records.jsonl` (`conversations.rs:109-111`),
   `history\history.sqlite` (`history.rs:461`), and the outbound collector, which writes every request and response
-  body whole to `D:\casement\outbound` and never deletes it (`outbound.rs:19-21, 33, 208-255`; headers are redacted,
+  body whole to `B:\casement\outbound` and never deletes it (`outbound.rs:19-21, 33, 208-255`; headers are redacted,
   bodies are not).
 - **No knowledge base.** No `knowledge:*` call exists, and no embedding call: vectors are made on this computer with
   multilingual-e5-small (`meaning.rs`, `instagram_meaning.rs`). The earlier Instagram application's `kb.json` entries that Casement reads for
@@ -174,14 +174,14 @@ manifest" deliverable is this section: empty.
 
 | Data | Kept on this computer | Leaves the computer | Identity today |
 |---|---|---|---|
-| Lumi's turns, with tool results: page text, mail excerpts and bodies, Instagram posts, paired Lumi answers | `conversations\records.jsonl`, `history\history.sqlite`, `D:\casement\outbound` | yes, `lumi.infer` to the Platform model route | shared key |
-| Cookie banner text (≤600 characters, `adjust/cookies/accept.js:227`), control labels (≤80), page host | `D:\casement\outbound` | yes, `decide.consent` | shared key |
+| Lumi's turns, with tool results: page text, mail excerpts and bodies, Instagram posts, paired Lumi answers | `conversations\records.jsonl`, `history\history.sqlite`, `B:\casement\outbound` | yes, `lumi.infer` to the Platform model route | shared key |
+| Cookie banner text (≤600 characters, `adjust/cookies/accept.js:227`), control labels (≤80), page host | `B:\casement\outbound` | yes, `decide.consent` | shared key |
 | The credential's status | none | yes, `/platform` | shared key |
-| Lumi's answers sent through the ChatGPT tab by `/consult` | `D:\casement\consults` | yes, to ChatGPT, in the browser tab (`chatgpt_consult.rs:1-11`) | the person's ChatGPT session |
+| Lumi's answers sent through the ChatGPT tab by `/consult` | `B:\casement\consults` | yes, to ChatGPT, in the browser tab (`chatgpt_consult.rs:1-11`) | the person's ChatGPT session |
 | Browser sessions, cookies | WebView2 profiles, `<app data>\profiles` | no | none |
 | Vault entries | Credential Manager, the vault store | no | none |
-| Mail and mail vectors | `D:\casement\database.sqlite` (mail-store, through the broker) | only inside `lumi.infer` turns | none |
-| Kept Instagram posts and their vectors | `D:\casement\instagram\posts` | only inside `lumi.infer` turns | none |
+| Mail and mail vectors | `B:\casement\database.sqlite` (mail-store, through the broker) | only inside `lumi.infer` turns | none |
+| Kept Instagram posts and their vectors | `B:\casement\instagram\posts` | only inside `lumi.infer` turns | none |
 | `/action` findings | `%LOCALAPPDATA%\Lumi\Casement\action\` | no | none |
 | Installation credential (planned) | Credential Manager, DPAPI-encrypted | only in the token exchange | its own |
 | Access token (planned) | memory only | in each call's header | its own |

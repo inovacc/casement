@@ -19,7 +19,7 @@ use broker::Broker;
 use serde::Serialize;
 use serde_json::Value;
 
-/// Where the profiles are written: beside the mail store, `recruiters` under the data root (`paths.rs`; `D:\casement\recruiters`
+/// Where the profiles are written: beside the mail store, `recruiters` under the data root (`paths.rs`; `B:\casement\recruiters`
 /// on the operator's machine). [`write`] creates it.
 pub(crate) fn folder() -> std::path::PathBuf {
     crate::paths::data(&["recruiters"])

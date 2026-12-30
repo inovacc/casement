@@ -109,12 +109,12 @@ fn now() -> String {
 
 /// Where the applications' folders live (operator, 2026-11-27: on Casement's own disk, beside the mail, "ahí tengo un poco más
 /// de control"). Until then they were under `<app local data>\apps`; [`move_old`] brings them over once. Now under the data root
-/// (`paths.rs`), `D:\casement` on the operator's machine.
+/// (`paths.rs`), `B:\casement` on the operator's machine.
 pub(crate) fn root_folder() -> PathBuf {
     crate::paths::data(&["apps"])
 }
 
-/// `apps` under the data root (`paths.rs`; `D:\casement\apps` on the operator's machine).
+/// `apps` under the data root (`paths.rs`; `B:\casement\apps` on the operator's machine).
 pub(crate) fn root(_app: &tauri::AppHandle) -> Result<PathBuf, String> {
     Ok(root_folder())
 }

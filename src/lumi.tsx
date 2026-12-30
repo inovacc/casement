@@ -730,6 +730,17 @@ Use /app <name> [words], or /app close <name>.`;
       },
     },
     {
+      name: "teams",
+      aliases: [],
+      line: "Reads the chats Teams shows, or the messages of one chat, into a JSON file. It writes nothing in Teams and leaves a chat with unread messages closed.",
+      usage: "/teams chats @teams [to <folder>] | /teams messages @teams <id or \"exact name\"> [--since <date>] [--until <date>] [--open-unread] [to <folder>]",
+      kind: "action",
+      run: async (args) => {
+        try { return await invoke<string>("teams_run", { args }); }
+        catch (error) { return inWords(error); }
+      },
+    },
+    {
       name: "mail",
       aliases: ["correo"],
       line: "Reads your exported mail (Google Takeout .mbox) into database.sqlite in Casement's data folder, searches it by words and by meaning, and lists the employment mail.",
@@ -945,7 +956,7 @@ Use /app <name> [words], or /app close <name>.`;
         catch (error) { return inWords(error); }
       },
     },
-    // A person's file on one matter, kept on D:\casement\dossiers (src-tauri/src/dossier.rs): its mail and WhatsApp chats, read by Lumi.
+    // A person's file on one matter, kept on B:\casement\dossiers (src-tauri/src/dossier.rs): its mail and WhatsApp chats, read by Lumi.
     {
       name: "dossier",
       aliases: ["expediente"],

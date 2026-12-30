@@ -45,7 +45,7 @@ tasks:
       - '"${CARGO_TARGET_DIR:-target}/debug/casement{{exeExt}}"'
 
   lumi:say:
-    desc: "Hand the running Casement one line for Lumi: task lumi:say -- --lumi '/tab url' --lumi-reply r1 (the answer is r1.txt in the agent folder of Casement's data root, src-tauri/src/paths.rs: D:/casement/agent on the operator's machine)"
+    desc: "Hand the running Casement one line for Lumi: task lumi:say -- --lumi '/tab url' --lumi-reply r1 (the answer is r1.txt in the agent folder of Casement's data root, src-tauri/src/paths.rs: B:/casement/agent on the operator's machine)"
     cmds:
       - '"$CARGO_TARGET_DIR/debug/casement.exe" {{.CLI_ARGS}}'
 
