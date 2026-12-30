@@ -1257,8 +1257,15 @@ fn read_new(app: &AppHandle, broker: &Broker, account: String, query: &str, foun
     let known = linked_gmail(broker, Some(&account))?;
     let local = local_message_ids(broker)?;
     let now = Utc::now().timestamp();
+    // Archived in the middle (`team.rs`): the read ends before the next message, and as one that stopped, so that the next one
+    // starts where this one did and skips nothing.
+    let halted = std::cell::Cell::new(false);
     let walk = |each: Walk<'_>| {
         let mut heard = |item: ArchiveItem| {
+            if crate::team::halted(app, "gmail", NEW_MAIL) {
+                halted.set(true);
+                return ControlFlow::Break(());
+            }
             if let ArchiveItem::Whole(whole) = &item {
                 let labels = mailbox::gmail_labels(&whole.labels);
                 found.extend(mailbox::one(&whole.rfc822, whole.received_ms / 1000, labels).as_ref().and_then(arrived));
@@ -1278,7 +1285,11 @@ fn read_new(app: &AppHandle, broker: &Broker, account: String, query: &str, foun
         )
         .map(|(_, _, listed, linked, left)| (listed.saturating_sub(linked), left))
     };
-    sync(broker, now, &format!("mail-new-{now}"), Some(account), true, &attachments_root(), walk, |_| {}).map(|_| ())
+    sync(broker, now, &format!("mail-new-{now}"), Some(account), true, &attachments_root(), walk, |_| {})?;
+    if halted.get() {
+        return Err(crate::team::HALTED.to_owned());
+    }
+    Ok(())
 }
 
 fn counts(broker: &Broker) -> String {

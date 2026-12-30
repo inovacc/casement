@@ -141,6 +141,15 @@ pub(crate) fn application_rests(app: &AppHandle, application: &str) -> bool {
     of_application(application).is_some_and(|a| archived(app).contains(&a.id))
 }
 
+/// What a job says when it ends because its agent was archived.
+pub(crate) const HALTED: &str = "its agent was archived";
+
+/// Whether the scheduled job `command` of `application` is running for an agent that was archived meanwhile: it asks between two of
+/// its steps and ends there. What the person asks for by hand is not the agent's job and goes on.
+pub(crate) fn halted(app: &AppHandle, application: &str, command: &str) -> bool {
+    crate::schedule::is_running(application, command) && application_rests(app, application)
+}
+
 /// The specialists a turn may route to: all but the archived agents'.
 pub(crate) fn awake(all: &[Specialist], archived: &[&str]) -> Vec<Specialist> {
     all.iter().filter(|s| !archived.contains(&s.id.as_str())).cloned().collect()
@@ -222,8 +231,7 @@ fn list_text(changes: &[Change], jobs: &[Job], working: &[&str], now: DateTime<U
         let own: Vec<&Job> = jobs.iter().filter(|j| agent.application == Some(j.application.as_str())).collect();
         let running = own.iter().any(|j| crate::schedule::is_running(&j.application, &j.command));
         let state = match changes.iter().find(|c| c.agent == agent.id && c.archived) {
-            // A job that was running when its agent was archived goes on to its own end (BUGS `B-archiving-does-not-stop-a-running-job`).
-            Some(c) if running => format!("archived since {}; a job that had begun is ending", crate::app_state::shown(&c.at, offset)),
+            Some(c) if running => format!("archived since {}; its job ends at its next step", crate::app_state::shown(&c.at, offset)),
             Some(c) => format!("archived since {}", crate::app_state::shown(&c.at, offset)),
             None if running || working.contains(&agent.id) => "working now".to_owned(),
             None => "idle".to_owned(),

@@ -1,6 +1,6 @@
 # Casement: lo hecho y lo que falta
 
-<!-- rev:013 (RFC 3339) 2026-12-30T23:12:24Z -->
+<!-- rev:014 (RFC 3339) 2026-12-30T23:19:51Z -->
 
 **Dónde está el trabajo:** Lumi 3.0 dentro de Casement. Escritas y en verificación en otra máquina: las imágenes adjuntas (C-05) y las aplicaciones con `@` (C-07), junto con los arreglos que pidió la corrida en una máquina limpia (C-10). Lo siguiente: los agentes (C-08). La voz (C-06) espera a la librería.
 
@@ -30,7 +30,7 @@ Las líneas de *Lumi 3.0* y de *Instalación y prueba* tachadas, `task check` co
 - [ ] **C-05 · new** (agent) las imágenes adjuntas — done-signal: `attachments` conectado con su límite de tamaño
 - [!] **C-06 · new** (agent) la voz, sin guardar el audio — done-signal: `voice` conectado — bloqueado por: la librería de Lumi no puede registrar la salida del audio cuando todavía no hay una pregunta guardada; pedido a su repositorio el 2026-12-30
 - [ ] **C-07 · new** (agent) las menciones con @ — done-signal: `mentions` conectado. Escrito con las aplicaciones de Casement, falta la verificación; las personas no se ofrecen todavía
-- [~] **C-08 · agente.** Los agentes en el panel. Primera parte escrita, sin compilar: `/team` lista los cinco (correo, Instagram, `hunter`, otros Lumi, páginas web) con lo que hacen, si trabajan, están parados o archivados, y sus trabajos con la última corrida; `/team archive` y `/team enable`. Archivado: ni instrucción ni herramientas en el turno, llamada rechazada también a mitad de un turno, trabajos sin correr; al volver no recupera lo vencido. Falta: verla en una ventana, detener un trabajo ya empezado (`B-archiving-does-not-stop-a-running-job`), y la segunda parte, crear y borrar agentes.
+- [~] **C-08 · agente.** Los agentes en el panel. Primera parte escrita, sin compilar: `/team` lista los cinco (correo, Instagram, `hunter`, otros Lumi, páginas web) con lo que hacen, si trabajan, están parados o archivados, y sus trabajos con la última corrida; `/team archive` y `/team enable`. Archivado: ni instrucción ni herramientas en el turno, llamada rechazada también a mitad de un turno, trabajos sin correr; al volver no recupera lo vencido. Un trabajo ya empezado termina antes de su siguiente paso. Falta: compilarla, verla en una ventana, y la segunda parte, crear y borrar agentes.
 - [x] ~~**C-12 · new** (agent) fuentes también para los demás lectores — done-signal: cada lector deja su fuente~~ — done 2026-12-30: correos buscados, ChatGPT, consultas, documentos de repositorios, expedientes, publicaciones y páginas; `task check` exit 0 (self-verified (same-model); Codex: revisión, dos hallazgos aplicados); no visto en una ventana
 
 ## Instalación y prueba
