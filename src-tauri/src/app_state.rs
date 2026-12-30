@@ -201,6 +201,28 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     INSERT OR IGNORE INTO schedule(application, command, every_minutes, at_start, enabled, created_at)
         VALUES ('gmail', 'new-mail', 15, 0, 1, '2026-12-25T00:00:00.000Z');
     ",
+    "
+    CREATE TABLE approval_gate(
+        id              INTEGER PRIMARY KEY CHECK (id = 1),
+        failures        INTEGER NOT NULL,
+        last_failure_at INTEGER
+    );
+    CREATE TABLE approval_snapshot(
+        id        TEXT PRIMARY KEY,
+        action_id INTEGER NOT NULL,
+        taken_at  INTEGER NOT NULL,
+        state     TEXT NOT NULL
+    );
+    CREATE TABLE approval_event(
+        seq       INTEGER PRIMARY KEY,
+        at        INTEGER NOT NULL,
+        actor     TEXT NOT NULL,
+        outcome   TEXT NOT NULL,
+        action_id INTEGER,
+        counter   INTEGER,
+        form      TEXT
+    );
+    ",
 ];
 
 const OPENED: &str = "application.opened";
@@ -912,7 +934,7 @@ mod tests {
 
     #[test]
     fn the_third_batch_marks_the_old_collect_at_start_runs_unattended_and_leaves_the_others_asked() {
-        assert_eq!(MIGRATIONS.len(), 14);
+        assert_eq!(MIGRATIONS.len(), 15);
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(MIGRATIONS[0]).unwrap();
         conn.execute_batch(MIGRATIONS[1]).unwrap();

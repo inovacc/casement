@@ -131,6 +131,15 @@ pub(crate) fn gate_state(app: &AppHandle) -> GateState {
     gate_of(kept.as_ref().map(|found| found.as_ref().map(Secret::expose)).map_err(|_| ()))
 }
 
+/// The same state with the verifier an approval is checked against, both from one read of the vault; the verifier only while the PIN may
+/// approve.
+pub(crate) fn approval_pin(app: &AppHandle) -> (GateState, Option<zeroize::Zeroizing<String>>) {
+    let kept = stored_verifier(app);
+    let state = gate_of(kept.as_ref().map(|found| found.as_ref().map(Secret::expose)).map_err(|_| ()));
+    let verifier = kept.ok().flatten().filter(|_| state == GateState::Active);
+    (state, verifier.map(|v| zeroize::Zeroizing::new(v.expose().to_owned())))
+}
+
 fn hashed(argon: &Argon2<'_>, pin: &str, salt: &[u8]) -> Option<String> {
     argon.hash_password_with_salt(pin.as_bytes(), salt).ok().map(|h| h.to_string())
 }
