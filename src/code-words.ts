@@ -59,7 +59,7 @@ const FAMILIES: Record<string, Said> = {
   vault: say("The vault did not do what it was asked.", "La bóveda no hizo lo que se le pidió.", "O cofre não fez o que foi pedido."),
 };
 
-const own = <T>(of: Record<string, T>, key: string): T | undefined => (Object.hasOwn(of, key) ? of[key] : undefined);
+const own = <T>(of: Record<string, T>, key: string): T | undefined => (Object.prototype.hasOwnProperty.call(of, key) ? of[key] : undefined);
 
 /** The sentence of a code in the language in use; nothing for a code of no known family. */
 export function codeWords(code: string): string | undefined {
