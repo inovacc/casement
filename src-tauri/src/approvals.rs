@@ -561,7 +561,7 @@ mod tests {
         fn propose(&mut self, arguments: Value) -> ActionRow {
             let broker = self.broker.clone();
             let tool = ScheduleChange(Box::new(move || Some(broker.clone())));
-            let p = tool.prepare(&self.data.scope(1, lumi::tools::Proposer::Person.reader()), &arguments).unwrap();
+            let p = tool.prepare(&self.data.scope(1, lumi::records::visibility::Reader::Model), &arguments).unwrap();
             let action = NewAction {
                 session_id: self.session,
                 question_message_id: None,
