@@ -182,16 +182,24 @@ pub(crate) struct AppToolsSelector {
     names: Vec<String>,
     slots: usize,
     app: Option<AppHandle>,
+    /// The tools of the archived agents (`team.rs`), declared to no turn.
+    withheld: Vec<&'static str>,
 }
 
 impl AppToolsSelector {
     #[cfg(test)]
     pub(crate) fn new(specialists: Vec<Specialist>, names: Vec<String>, slots: usize) -> Self {
-        Self { specialists, names, slots, app: None }
+        Self { specialists, names, slots, app: None, withheld: Vec::new() }
     }
 
     pub(crate) fn new_with_app(specialists: Vec<Specialist>, names: Vec<String>, slots: usize, app: AppHandle) -> Self {
-        Self { specialists, names, slots, app: Some(app) }
+        Self { specialists, names, slots, app: Some(app), withheld: Vec::new() }
+    }
+
+    /// What the next turn routes with: the specialists that are not archived, and the tools it may not declare.
+    pub(crate) fn point(&mut self, specialists: Vec<Specialist>, withheld: Vec<&'static str>) {
+        self.specialists = specialists;
+        self.withheld = withheld;
     }
 
     pub(crate) fn routed(&self, route: &str, message: &str) -> bool {
@@ -204,6 +212,17 @@ impl AppToolsSelector {
 
 impl Selector for AppToolsSelector {
     fn select(&mut self, ask: &SelectAsk<'_>) -> Selection {
+        match self.of_turn(ask) {
+            Selection::All if self.withheld.is_empty() => Selection::All,
+            Selection::All => Selection::Only(self.names.iter().filter(|n| !self.withheld.contains(&n.as_str())).cloned().collect()),
+            Selection::Only(names) => Selection::Only(names.into_iter().filter(|n| !self.withheld.contains(&n.as_str())).collect()),
+        }
+    }
+}
+
+impl AppToolsSelector {
+    /// What the turn declares when no agent is archived.
+    fn of_turn(&self, ask: &SelectAsk<'_>) -> Selection {
         if self.routed(ask.route, ask.message) {
             #[cfg(windows)]
             if !self.app.as_ref().is_some_and(crate::hand_lumi::enabled) {
@@ -262,6 +281,21 @@ mod tests {
             let engine = route_specialists(&all, "/", m, s.slots, &mut CatalogueOrder).into_iter().any(|i| all[i].id == ID);
             assert_eq!(s.routed("/", m), engine, "{m}");
         }
+    }
+
+    #[test]
+    fn no_turn_is_declared_a_tool_of_an_archived_agent() {
+        let mut s = selector();
+        let ask = "cambia el script de login de Agilize";
+        assert!(declared(&mut s, "/", ask).contains(&APP_SCRIPTS.to_owned()));
+        let rest = crate::team::awake(&s.specialists, &[ID]);
+        s.point(rest, crate::team::withheld(&[ID]));
+        assert!(!s.routed("/", ask));
+        assert_eq!(declared(&mut s, "/", ask), ["page_read", "mail_find"]);
+        // Withheld even from a turn that is declared every tool.
+        let all = selector().specialists;
+        s.point(all, vec![APP_SCRIPTS]);
+        assert!(!declared(&mut s, "/", ask).contains(&APP_SCRIPTS.to_owned()));
     }
 
     #[test]

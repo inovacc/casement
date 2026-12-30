@@ -650,6 +650,18 @@ Use /app <name> [words], or /app close <name>.`;
         }
       },
     },
+    // `/team` (`src-tauri/src/team.rs`): Lumi's agents. `/agents` was already a name of `/links` and keeps meaning that.
+    {
+      name: "team",
+      aliases: ["equipo", "agentes"],
+      line: "Lists Lumi's agents: what each one does, whether it is working, idle or archived, and its jobs with their last run. Archives one, so that it does nothing at all, and brings it back.",
+      usage: "/team [list] | /team archive <agent> [why] | /team enable <agent> [why]",
+      kind: "action",
+      run: async (args) => {
+        try { return await invoke<string>("team_run", { args }); }
+        catch (error) { return inWords(error); }
+      },
+    },
     // `/diagnose` (`src-tauri/src/diagnose.rs`, BACKLOG B-104, B-105): Casement records a page's console, exceptions, navigations and
     // failed requests, or an extension worker's console, through the engine's developer protocol, with no developer tools window.
     // `act` runs here because the command it wraps is a Lumi command: begin the recording (armed: every tab the command opens joins it

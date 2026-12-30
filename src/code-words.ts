@@ -21,6 +21,7 @@ const CODES: Record<string, Said> = {
   "page.budget_time": say("Lumi stopped at its time limit on a page.", "Lumi se detuvo en su límite de tiempo en una página.", "A Lumi parou no limite de tempo em uma página."),
   "page.typing_not_allowed": say("Lumi may not type in that field.", "Lumi no puede escribir en ese campo.", "A Lumi não pode escrever nesse campo."),
   "page.stopped": say("The work on the page was stopped.", "Se detuvo el trabajo en la página.", "O trabalho na página foi interrompido."),
+  "agent.archived": say("That agent is archived. /team brings it back.", "Ese agente está archivado. /team lo trae de vuelta.", "Esse agente está arquivado. /team o traz de volta."),
   "transport.no_credential": say("Lumi has no key for the AI service yet. /setup adds it.", "Lumi todavía no tiene la clave del servicio de IA. /setup la agrega.", "A Lumi ainda não tem a chave do serviço de IA. /setup a adiciona."),
   "platform.unreachable": say("The AI service could not be reached. Check the internet connection.", "No se pudo llegar al servicio de IA. Revisa la conexión a internet.", "Não foi possível acessar o serviço de IA. Verifique a conexão com a internet."),
   "platform.rate_limited": say("The AI service asks to wait before the next question.", "El servicio de IA pide esperar antes de la próxima pregunta.", "O serviço de IA pede para esperar antes da próxima pergunta."),

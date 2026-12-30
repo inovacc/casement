@@ -116,6 +116,9 @@ fn catalogue(app: AppHandle, domains: &Domains, call: &crate::tools::Call, scrip
     #[cfg(windows)]
     let learn_app = app.clone();
     let site_app = app.clone();
+    // The brake of the agents (`team.rs`): a tool of an archived one is refused, in the middle of a turn too.
+    let team_app = app.clone();
+    let own = move |entry: Entry| crate::team::guarded(&team_app, entry);
     c.add(
         Entry::read(
             PAGE_READ,
@@ -133,20 +136,20 @@ fn catalogue(app: AppHandle, domains: &Domains, call: &crate::tools::Call, scrip
     )
     .expect("a valid catalogue entry");
     // The kept mail, searched by words and by meaning (`mail_lumi.rs`).
-    c.add(crate::sources::cites(crate::mail_lumi::entry(mail_app.clone()))).expect("a valid catalogue entry");
-    c.add(crate::mail_lumi::read_entry(mail_app)).expect("a valid catalogue entry");
+    c.add(own(crate::sources::cites(crate::mail_lumi::entry(mail_app.clone())))).expect("a valid catalogue entry");
+    c.add(own(crate::mail_lumi::read_entry(mail_app))).expect("a valid catalogue entry");
     for entry in crate::hunter::entries() {
-        c.add(entry).expect("a valid catalogue entry");
+        c.add(own(entry)).expect("a valid catalogue entry");
     }
     // The kept Instagram posts, searched by meaning and by account (`instagram_lumi.rs`).
-    c.add(crate::sources::cites(crate::instagram_lumi::entry())).expect("a valid catalogue entry");
+    c.add(own(crate::sources::cites(crate::instagram_lumi::entry()))).expect("a valid catalogue entry");
     // The applications' page scripts, read only to a turn routed to the web-pages specialist (`web_pages_lumi.rs`).
-    c.add(crate::web_pages_lumi::entry(web_app.clone())).expect("a valid catalogue entry");
-    c.add(crate::web_pages_lumi::open_url_entry(web_app.clone())).expect("a valid catalogue entry");
+    c.add(own(crate::web_pages_lumi::entry(web_app.clone()))).expect("a valid catalogue entry");
+    c.add(own(crate::web_pages_lumi::open_url_entry(web_app.clone()))).expect("a valid catalogue entry");
     #[cfg(windows)]
     c.add(crate::hand_lumi::search_entry(web_app.clone())).expect("a valid catalogue entry");
     #[cfg(windows)]
-    c.add(crate::hand_lumi::entry(learn_app)).expect("a valid catalogue entry");
+    c.add(own(crate::hand_lumi::entry(learn_app))).expect("a valid catalogue entry");
     // The dossiers kept on D: (`dossier.rs`).
     c.add(crate::sources::cites(crate::dossier::entry())).expect("a valid catalogue entry");
     // The ChatGPT export and the person's projects (`chatgpt_lumi.rs`).
@@ -161,7 +164,7 @@ fn catalogue(app: AppHandle, domains: &Domains, call: &crate::tools::Call, scrip
     c.add(crate::approvals::entry(web_app.clone())).expect("a valid catalogue entry");
     // Another Lumi on this computer, asked under the grants the person gave (`peers_lumi.rs`, B-77).
     for entry in crate::peers_lumi::entries(peers_app) {
-        c.add(entry).expect("a valid catalogue entry");
+        c.add(own(entry)).expect("a valid catalogue entry");
     }
     for entry in crate::tools::entries(domains, call, &copied, scripted) {
         // A domain's tool the library refuses (a name taken, a bad declaration) is left out; the page tool still works.
@@ -383,6 +386,7 @@ pub fn run(app: AppHandle, jobs: Receiver<Job>) {
     // The same rules the seam reads with: the turn reads the person's message with them before anything is stored (R-10.60).
     let filter = crate::secret_rules::filter();
     let (mut selector, mut tie) = (app_tools, CatalogueOrder);
+    let everyone = engine.config().specialists.clone();
 
     for job in jobs {
         // A decision needs no model and no credential of the platform.
@@ -402,6 +406,11 @@ pub fn run(app: AppHandle, jobs: Receiver<Job>) {
         }
         let mut infer = infer;
         point_route(&mut engine, &cfg, infer.as_deref());
+        // An archived agent is not in the turn: neither its instruction nor its tools.
+        let archived = crate::team::archived(&app);
+        let awake = crate::team::awake(&everyone, &archived);
+        engine.config_mut().specialists.clone_from(&awake);
+        selector.point(awake, crate::team::withheld(&archived));
         // One episode per turn, stored before anything is sent; its steps are recorded under it. Not stored, the turn does not start.
         let Ok(episode) = store.open_episode("turn", "person", "turn", chrono::Utc::now()) else {
             let _ = job.reply.send(failure(history::STEP_UNRECORDED));

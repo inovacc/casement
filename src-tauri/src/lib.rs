@@ -116,6 +116,7 @@ mod splash;
 mod stores;
 mod supervisor;
 mod tabs;
+mod team;
 mod teams_read;
 mod theme;
 mod toast;
@@ -753,6 +754,7 @@ pub fn run() {
             lock::lock_list,
             app_state::app_state_run,
             schedule::schedule_run,
+            team::team_run,
             app_state::jobs_untold,
             app_state::jobs_told,
             measure::measure_summary,
