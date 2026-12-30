@@ -1612,6 +1612,12 @@ fn run_script(expression: &str) -> String {
     )
 }
 
+/// The refusal for the tab that holds the page webview `label`, when that tab is locked now; `None` otherwise.
+fn locked_page(app: &AppHandle, label: &str) -> Option<String> {
+    let of = |t: &&Tab| t.closed && t.view.as_ref().is_some_and(|view| view.label() == label);
+    with(app, |i| i.tabs.iter().find(of).map(|t| locked_message(t.app.as_deref()))).ok().flatten()
+}
+
 /// One line of `/tab list`: `* 3 | Gmail | https://mail.google.com/mail/u/0/`, the star on the active tab.
 fn list_line(id: u32, active: bool, title: &str, told: &str) -> String {
     format!("{} {id} | {title} | {told}", if active { "*" } else { " " })
@@ -1628,7 +1634,15 @@ pub(crate) async fn tab_list(app: AppHandle) -> Result<String, String> {
             let told = match page {
                 _ if closed => "locked".to_owned(),
                 None => "no page".to_owned(),
-                Some(page) => page.url().map_or_else(|_| "address not known".to_owned(), |url| told_address(&url)),
+                Some(page) => {
+                    let told = page.url().map_or_else(|_| "address not known".to_owned(), |url| told_address(&url));
+                    // Locked while its address was read: nothing of the page is said.
+                    if closed_tab(&app, id) {
+                        "locked".to_owned()
+                    } else {
+                        told
+                    }
+                }
             };
             list_line(id, active, &title, &told)
         })
@@ -1709,11 +1723,16 @@ pub(crate) async fn tab_text(args: String, app: AppHandle) -> Result<String, Str
         }
     };
     crate::awake::for_a_while(&view);
+    let label = view.label().to_owned();
     let line = format!(
         "(() => {{ const t = Array.from(document.body ? document.body.innerText : \"\"); \
          return {{ total: t.length, text: t.slice({from}, {from} + {TEXT_PIECE}).join(\"\") }}; }})()"
     );
     let answer = tauri::async_runtime::spawn_blocking(move || run_in(&view, &line)).await.map_err(|e| e.to_string())??;
+    // Locked while the page was read: what it gave is not told.
+    if let Some(locked) = locked_page(&app, &label) {
+        return Err(locked);
+    }
     let value = &answer["value"];
     match (value["total"].as_u64().and_then(|n| usize::try_from(n).ok()), value["text"].as_str()) {
         (Some(total), Some(text)) => Ok(text_piece(from, total, text)),
