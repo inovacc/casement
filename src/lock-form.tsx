@@ -105,11 +105,11 @@ export function LockForm() {
       <div className="vault-login__title">{TITLES[asked.mode]}{what ? `: ${what}` : ""}</div>
       <div className="vault-login__note">Typed here, checked by Casement: never sent to Lumi, the model, the chat or a log. A new PIN is 6 to 12 digits. It opens what you locked and approves the changes Lumi proposes; one set earlier only opens, until you set it again.</div>
       {asked.mode === "pin" ? (<>
-        {hasPin && <label>Current PIN <input ref={current} className="lumi-textarea" type="password" inputMode="numeric" autoComplete="off" /></label>}
-        <label>New PIN <input ref={fresh} className="lumi-textarea" type="password" inputMode="numeric" autoComplete="new-password" /></label>
-        <label>New PIN again <input ref={again} className="lumi-textarea" type="password" inputMode="numeric" autoComplete="new-password" /></label>
+        {hasPin && <label>Current PIN <input ref={current} className="vault-login__field" type="password" inputMode="numeric" autoComplete="off" /></label>}
+        <label>New PIN <input ref={fresh} className="vault-login__field" type="password" inputMode="numeric" autoComplete="new-password" /></label>
+        <label>New PIN again <input ref={again} className="vault-login__field" type="password" inputMode="numeric" autoComplete="new-password" /></label>
       </>) : (
-        <label>PIN <input ref={pin} className="lumi-textarea" type="password" inputMode="numeric" autoComplete="off" /></label>
+        <label>PIN <input ref={pin} className="vault-login__field" type="password" inputMode="numeric" autoComplete="off" /></label>
       )}
       {info && <div className="vault-login__info">{info}</div>}
       <div className="vault-login__buttons">

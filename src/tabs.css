@@ -58,7 +58,7 @@
 .apps__grid > li[hidden] { display: none; }
 .apps__tile:hover { background: var(--lumi-surface-card-hi); }
 .apps__tile:focus-visible { outline: 2px solid var(--lumi-accent); outline-offset: 2px; }
-.apps__mark { display: inline-flex; flex: none; align-items: center; justify-content: center; box-sizing: border-box; width: var(--apps-mark); height: var(--apps-mark); padding: 6px; border: 1px solid rgba(0,0,0,.08); border-radius: 12px; background: #fff; color: var(--lumi-token-fg); font-size: calc(var(--apps-mark) * 0.5); font-weight: 700; box-shadow: 0 1px 2px rgba(0,0,0,.12); }
+.apps__mark { display: inline-flex; flex: none; align-items: center; justify-content: center; box-sizing: border-box; width: var(--apps-mark); height: var(--apps-mark); padding: 6px; border: 1px solid rgba(0,0,0,.08); border-radius: 12px; background: #fff; color: #1f2937; font-size: calc(var(--apps-mark) * 0.5); font-weight: 700; box-shadow: 0 1px 2px rgba(0,0,0,.12); }
 .apps__mark--x { background: #000; border-color: #000; }
 .apps__official-icon { display: block; width: 100%; height: 100%; object-fit: contain; }
 .apps__name { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 500; }

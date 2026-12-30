@@ -29,7 +29,10 @@ body[data-kind="browser"] .bar__error { top: calc(var(--casement-tabs) + var(--c
 .vault-login__title { font-weight: 600; }
 .vault-login__note, .vault-login__info { font-size: 12px; line-height: 16px; color: var(--lumi-muted); }
 .vault-login label { display: flex; flex-direction: column; gap: var(--lumi-space-2); font-size: 12px; color: var(--lumi-muted); }
-.vault-login .lumi-textarea { min-height: 0; field-sizing: fixed; color: var(--lumi-text); }
+/* The cards' own field, not the composer's: the 3.0 look draws that one with no edge and no ground, as part of its box
+   (B-card-fields-cannot-be-seen). */
+.vault-login .vault-login__field { box-sizing: border-box; width: 100%; height: 32px; padding: 0 10px; border: 1px solid var(--lumi-3-border-control, var(--lumi-border)); border-radius: 8px; background: var(--lumi-3-surface, var(--lumi-surface-card)); color: var(--lumi-text); font: inherit; font-size: 13px; }
+.vault-login .vault-login__field:focus-visible { outline: 2px solid var(--lumi-accent); outline-offset: 1px; }
 .vault-login__buttons { display: flex; justify-content: flex-end; gap: var(--lumi-space-2); }
 /* The card of /action (src/action-picker.tsx): one row per source, its reason under it. */
 .action-pick__row { flex-direction: column; gap: 2px; color: var(--lumi-text) !important; }
