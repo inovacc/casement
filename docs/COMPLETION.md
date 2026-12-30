@@ -1,7 +1,6 @@
 # Casement: lo hecho y lo que falta
 
-<!-- rev:007 (RFC 3339) 2026-12-30T21:17:17Z
- -->
+<!-- rev:007 (RFC 3339) 2026-12-30T21:17:17Z -->
 
 **Dónde está el trabajo:** Lumi 3.0 dentro de Casement. Lo último incorporado: las aprobaciones, con la primera tarjeta, un cambio de la programación (C-04). Lo siguiente: C-05, las imágenes adjuntas.
 
