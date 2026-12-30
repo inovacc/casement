@@ -180,7 +180,7 @@ fn lumi(app: &AppHandle, text: String) -> Result<String, String> {
     link.0
         .lock()
         .map_err(|_| "Lumi's engine is unavailable")?
-        .send(crate::engine::Job { work: crate::engine::Work::Turn(text), reply })
+        .send(crate::engine::Job { work: crate::engine::Work::Turn(text, None), reply })
         .map_err(|_| "Lumi's engine is unavailable")?;
     let answer = rx.recv_timeout(TURN).map_err(|_| "Lumi did not answer in time".to_owned())?;
     match answer["kind"].as_str() {

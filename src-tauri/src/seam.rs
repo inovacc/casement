@@ -6,10 +6,12 @@
 //! `redact_outbound` and `check_attachment` are the R-10.62 operations, and it is the same filter the composer uses (`lib.rs`,
 //! `composer_screen`). The verdicts are the earlier application's: a text with a
 //! finding is not passed but redacted with the library's fixed mark in the bytes that leave (the kinds are named, never a value); a
-//! text with none passes; an attachment (a `Bytes` part) is refused, since nothing in this application attaches one; and a filter
+//! text with none passes; an attachment (the image the person put beside the question) passes when
+//! the filter finds nothing in its bytes and is refused otherwise; and a filter
 //! that cannot run fails the seam (`transport.seam_unavailable`), so nothing leaves unchecked.
 
 use lumi::host::secret_filter::Filter;
+use lumi::host::HostError;
 use lumi::transport::{Part, Payload, Seam, SeamFailure, SeamVerdict};
 
 /// The seam over the application's one secret filter.
@@ -29,7 +31,11 @@ impl Seam for FilterSeam {
         let mut verdicts = Vec::with_capacity(parts.len());
         for p in parts {
             verdicts.push(match &p.payload {
-                Payload::Bytes(_) => SeamVerdict::refuse(&p.name),
+                Payload::Bytes(bytes) => match self.filter.check_attachment(bytes) {
+                    Ok(()) => SeamVerdict::pass(&p.name),
+                    Err(HostError::AttachmentRefused { .. }) => SeamVerdict::refuse(&p.name),
+                    Err(_) => return Err(SeamFailure),
+                },
                 Payload::Text(text) => {
                     let redacted = self.filter.redact_outbound(text).map_err(|_| SeamFailure)?;
                     if redacted.kinds.is_empty() {
@@ -55,10 +61,15 @@ mod tests {
     }
 
     #[test]
-    fn clean_text_passes_and_an_attachment_is_refused() {
-        let parts = [Part::text("message", "hello", &[]), Part::attachment("shot", b"x", &[])];
+    fn clean_parts_pass_and_an_attachment_with_a_finding_is_refused() {
+        let hidden = format!("\u{89}PNG {} end", card());
+        let parts = [
+            Part::text("message", "hello", &[]),
+            Part::attachment("shot", b"\x89PNG\r\n\x1a\n", &[]),
+            Part::attachment("shot", hidden.as_bytes(), &[]),
+        ];
         let v = FilterSeam::default().judge(&parts).expect("answers");
-        assert_eq!((v[0].verdict.as_str(), v[1].verdict.as_str()), ("pass", "refuse"));
+        assert_eq!(v.iter().map(|v| v.verdict.as_str()).collect::<Vec<_>>(), ["pass", "pass", "refuse"]);
     }
 
     #[test]

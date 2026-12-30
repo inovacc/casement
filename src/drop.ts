@@ -40,7 +40,7 @@ export function dropNotes(listener: (event: NoteEvent) => void): () => void {
         const name = path.split(/[\\/]/).pop() ?? path;
         const run = kbArgs(path);
         if (!run) {
-          say(`${name}: only recordings (.mp4 .mkv .webm .mov .m4a .mp3 .wav) and minutes or transcripts (.txt .md .docx .vtt .srt) can be kept.`);
+          say(`${name}: only recordings (.mp4 .mkv .webm .mov .m4a .mp3 .wav) and minutes or transcripts (.txt .md .docx .vtt .srt) can be kept. An image goes with a question through the image button beside it.`);
           continue;
         }
         try {

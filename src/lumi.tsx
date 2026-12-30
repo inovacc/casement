@@ -25,6 +25,7 @@ import { openVaultBank, openVaultLogin, VaultLogin, type Bank } from "./vault-lo
 import { ActionPicker, pickSources, type Offer } from "./action-picker";
 import { agentLines } from "./agent";
 import { hostApprovals } from "./approvals";
+import { attachments } from "./images";
 import { jobNotes } from "./jobs";
 import { dropNotes } from "./drop";
 import { DIAGNOSE_ACT_USAGE, parseAct, splitCommand } from "./diagnose";
@@ -67,13 +68,15 @@ function showLast() {
 const host: PanelHost = {
   // `/setup` (spec/13 R-13.31): the card that takes the platform key (`setup-form.tsx`).
   openSetup: () => openPlatformSetup(),
-  send: async (text) => {
+  send: async (text, image) => {
     if (debugOn) console.debug("[Lumi debug] turn started", { characters: text.length });
-    const answer = await invoke<TurnAnswer>("lumi_send", { text });
+    const answer = await invoke<TurnAnswer>("lumi_send", { text, image: image ?? null });
     if (debugOn) console.debug("[Lumi debug] turn ended", answer.kind === "failure" ? { kind: answer.kind, code: answer.code } : { kind: answer.kind });
     return withSourceWords(answer);
   },
   openSource: (id) => invoke("source_open", { id }),
+  // The image that goes with one message, kept in memory until it is sent (`src-tauri/src/images.rs`).
+  attachments,
   // What Lumi proposes to change, approved with the PIN or declined (`src-tauri/src/approvals.rs`).
   approvals: hostApprovals(subscribe),
   // Whether the platform credential and the inference route are in place, from the Rust side (`lumi_platform_status`: no value, only states). With one

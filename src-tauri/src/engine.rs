@@ -35,9 +35,9 @@ pub(crate) const PAGE_READ: &str = "page_read";
 /// The one context of this host: the open browser.
 const CONTEXT: u64 = 1;
 
-/// What the engine's thread is asked: a turn with the person's text, or the decision of a card (`approvals.rs`).
+/// What the engine's thread is asked: a turn with the person's text and the image that goes with it, or the decision of a card (`approvals.rs`).
 pub(crate) enum Work {
-    Turn(String),
+    Turn(String, Option<lumi::turn::Attachment>),
     Decide(crate::approvals::Ask),
 }
 
@@ -386,8 +386,8 @@ pub fn run(app: AppHandle, jobs: Receiver<Job>) {
 
     for job in jobs {
         // A decision needs no model and no credential of the platform.
-        let text = match &job.work {
-            Work::Turn(text) => text,
+        let (text, image) = match &job.work {
+            Work::Turn(text, image) => (text, image),
             Work::Decide(ask) => {
                 let _ = job.reply.send(crate::approvals::decide(&app, &mut engine, &registry, ask));
                 continue;
@@ -443,7 +443,8 @@ pub fn run(app: AppHandle, jobs: Receiver<Job>) {
         // code, then the question again under the next route.
         let chosen = cfg.routes.infer.as_deref().is_none_or(str::is_empty);
         let (answer, failed) = loop {
-            let input = SendInput::panel(session, text, Screen::new("/", None, None));
+            let mut input = SendInput::panel(session, text, Screen::new("/", None, None));
+            input.attachment.clone_from(image);
             let mut tools_ran = false;
             let (answer, failed) = match engine.send(&mut deps, input) {
                 Sent::Refused { code } => (failure(&code), Some(code)),
