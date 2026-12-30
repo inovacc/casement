@@ -445,11 +445,15 @@ fn state_line(job: &Job, now: DateTime<Utc>, started_this_run: bool) -> String {
 /// Runs one job now, by the path the start job has always used; `false` for a job that is not on the list, or whose previous
 /// run is still going. The run records itself (`app_state::note_ran_unattended`).
 fn run_job(app: &AppHandle, application: &str, command: &str) -> bool {
-    // Asked again here: the agent may have been archived while an earlier job of the same round ran.
-    if !allowed(application, command) || crate::team::application_rests(app, application) {
+    if !allowed(application, command) {
         return false;
     }
     let Some(_claim) = Busy::begin(application, command) else { return false };
+    // Asked again, and after the claim: the agent may have been archived while an earlier job of the same round ran, and one
+    // archived from here on finds this job already begun, which `/team` says.
+    if crate::team::application_rests(app, application) {
+        return false;
+    }
     match (application, command) {
         ("instagram", "collect-at-start") => crate::instagram::collect_job(app),
         ("gmail", crate::mail::NEW_MAIL) => crate::mail::new_mail_job(app),

@@ -64,10 +64,10 @@ pub(crate) const AGENTS: &[Agent] = &[
     },
     Agent {
         id: crate::web_pages_lumi::ID,
-        does: "Reads the page scripts of the applications and opens an address.",
+        does: "Works on the pages of the applications: searches in one, reads its scripts, opens an address.",
         application: None,
-        // `page_learn` of `hand_lumi.rs`, by name: that module is Windows only.
-        tools: &[crate::web_pages_lumi::APP_SCRIPTS, crate::web_pages_lumi::PAGE_OPEN_URL, "page_learn"],
+        // `page_learn` and `page_search` of `hand_lumi.rs`, by name: that module is Windows only.
+        tools: &[crate::web_pages_lumi::APP_SCRIPTS, crate::web_pages_lumi::PAGE_OPEN_URL, "page_learn", "page_search"],
     },
 ];
 
@@ -305,7 +305,9 @@ mod tests {
             }
         }
         #[cfg(windows)]
-        assert_eq!(of_tool(crate::hand_lumi::PAGE_LEARN).map(|a| a.id), Some("web-pages"));
+        for tool in [crate::hand_lumi::PAGE_LEARN, crate::hand_lumi::PAGE_SEARCH] {
+            assert_eq!(of_tool(tool).map(|a| a.id), Some("web-pages"), "{tool}");
+        }
         assert!(named("lumi").is_none(), "Lumi is not one of its agents");
     }
 

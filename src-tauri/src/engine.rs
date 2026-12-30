@@ -147,7 +147,7 @@ fn catalogue(app: AppHandle, domains: &Domains, call: &crate::tools::Call, scrip
     c.add(own(crate::web_pages_lumi::entry(web_app.clone()))).expect("a valid catalogue entry");
     c.add(own(crate::web_pages_lumi::open_url_entry(web_app.clone()))).expect("a valid catalogue entry");
     #[cfg(windows)]
-    c.add(crate::hand_lumi::search_entry(web_app.clone())).expect("a valid catalogue entry");
+    c.add(own(crate::hand_lumi::search_entry(web_app.clone()))).expect("a valid catalogue entry");
     #[cfg(windows)]
     c.add(own(crate::hand_lumi::entry(learn_app))).expect("a valid catalogue entry");
     // The dossiers kept on D: (`dossier.rs`).
