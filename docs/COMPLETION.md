@@ -1,6 +1,6 @@
 # Casement: lo hecho y lo que falta
 
-<!-- rev:004 (RFC 3339) 2026-12-30T19:42:37Z -->
+<!-- rev:005 (RFC 3339) 2026-12-30T19:47:44Z -->
 
 **Dónde está el trabajo:** Lumi 3.0 dentro de Casement. Lo último incorporado: las fuentes de los demás lectores (C-12). Lo siguiente: C-13, que las aprobaciones (C-04) necesitan antes.
 
@@ -25,7 +25,7 @@ Las líneas de *Lumi 3.0* y de *Instalación y prueba* tachadas, `task check` co
 - [x] ~~**C-01 · BACKLOG B-150** (agent) `casement serve` abre la ventana y los demás son clientes, partes 1 y 2 — done-signal: incorporado a `main`~~ — done 2026-12-24 (self-verified (same-model))
 - [x] ~~**C-02 · new** (agent) los errores se dicen con una frase y la pestaña cerrada cuenta lo que llegó — done-signal: `codeLabel` conectado~~ — done 2026-12-30: PR 138, `task check` exit 0 (self-verified (same-model); Codex: revisión)
 - [x] ~~**C-03 · new** (agent) las fuentes de cada respuesta: páginas y correos leídos — done-signal: `references` y `openSource` conectados~~ — done 2026-12-30: PR 139, `task check` exit 0 (self-verified (same-model); Codex: revisión); no visto en una ventana
-- [ ] **C-13 · BUGS B-lumi-gate-says-active-without-a-pin** (agent) el PIN de las aprobaciones: dónde se guarda y el campo de Casement donde se pone — done-signal: sin PIN, Lumi no ofrece ningún cambio; con PIN, sí
+- [ ] **C-13 · BUGS B-lumi-gate-says-active-without-a-pin** (agent) el PIN de las aprobaciones es el del bloqueo, y Lumi sabe si está puesto — done-signal: sin PIN, o con uno anterior de menos de 6 dígitos, el motor recibe que no hay aprobación
 - [ ] **C-04 · new** (agent) las aprobaciones — done-signal: `approvals` conectado y una decisión sobre una tarjeta vieja se rechaza
 - [ ] **C-05 · new** (agent) las imágenes adjuntas — done-signal: `attachments` conectado con su límite de tamaño
 - [ ] **C-06 · new** (agent) la voz, sin guardar el audio — done-signal: `voice` conectado
@@ -43,7 +43,7 @@ Las líneas de *Lumi 3.0* y de *Instalación y prueba* tachadas, `task check` co
 
 - [ ] **C-20 · BACKLOG B-142** (operator) iniciar sesión en Claude, Kimi y Qwen dentro de Casement — done-signal: las tres con sesión
 - [ ] **C-21 · BACKLOG B-151** (operator) revisar el refinamiento antes de que salga de él un plan — done-signal: su respuesta
-- [ ] **C-22 · new** (operator) poner el PIN de las aprobaciones en Casement — done-signal: el PIN puesto — cuando C-13 esté instalado
+- [ ] **C-22 · new** (operator) poner o renovar el PIN con `/lock pin`, de 6 a 12 dígitos — done-signal: el PIN puesto — cuando C-04 esté instalado
 
 ## Out of complete
 

@@ -344,7 +344,7 @@ Use /app <name> [words], or /app close <name>.`;
               return await invoke<string>("lock_list");
             case "pin":
               openLockForm({ mode: "pin" });
-              return "The PIN card is open above the message box: type the PIN there (4 to 12 digits); it goes to Casement only.";
+              return "The PIN card is open above the message box: type the PIN there (6 to 12 digits); it goes to Casement only.";
             case "clear":
               openLockForm({ mode: "clear" });
               return "The PIN card is open above the message box: type the current PIN there to remove it. It is refused while an app is locked.";

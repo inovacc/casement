@@ -13,7 +13,6 @@ use crate::https::HttpsPost;
 use crate::platform_config;
 use crate::registry::Domains;
 use crate::seam::FilterSeam;
-use lumi::gate::GateState;
 use lumi::host::presence::Waiting;
 use lumi::host::progress::Progress;
 use lumi::host::registry::{Impact, Labels, Operation, Registry, Scope, Tool, ToolKind};
@@ -399,7 +398,7 @@ pub fn run(app: AppHandle, jobs: Receiver<Job>) {
         let mut deps = Deps {
             registry: &registry,
             manifest_version: 1,
-            gate_state: GateState::Active,
+            gate_state: crate::lock::gate_state(&app),
             filter: &filter,
             // Casement does not yet take a value from a held message into its vault, so only redact and hold are offered
             // (R-10.61); BUGS `B-lumi-held-secret-cannot-go-to-the-vault`.
