@@ -147,7 +147,9 @@ pub(crate) fn entries(app: AppHandle) -> Vec<Entry> {
                 std::thread::sleep(Duration::from_secs(4));
                 let read = eval(&page, &format!("JSON.stringify([location.href, document.title, ((document.body && document.body.innerText) || '').replace(/[ \\t]+/g, ' ').replace(/\\n\\s*\\n+/g, '\\n').trim().slice(0, {TEXT})])"))
                     .map_err(|e| ToolError::reason("site.unreadable", &e))?;
-                Ok(ReadOutput::new(json!({ "address": read[0], "title": read[1], "text": read[2] }), &["page"]))
+                let mut value = json!({ "address": read[0], "title": read[1], "text": read[2] });
+                crate::sources::note(&mut value, crate::sources::Source::kept("page", read[1].as_str().unwrap_or_default(), host));
+                Ok(ReadOutput::new(value, &["page"]))
             }),
         )
         .untrusted(true),

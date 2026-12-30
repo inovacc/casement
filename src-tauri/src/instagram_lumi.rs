@@ -119,7 +119,12 @@ pub(crate) fn answer(posts: &Path, args: &Value, meaning: Option<Vec<f32>>) -> R
         (Some(v), false) => nearest(v, &pool, None, limit).into_iter().map(|(s, k)| (Some(s), k.code.clone())).collect(),
         _ => pool.iter().take(limit).map(|k| (None, k.code.clone())).collect(),
     };
-    let found: Vec<Value> = picked.iter().filter_map(|(s, c)| record(posts, c, *s)).collect();
+    let mut found: Vec<Value> = picked.iter().filter_map(|(s, c)| record(posts, c, *s)).collect();
+    for post in &mut found {
+        let said = |name: &str| post[name].as_str().unwrap_or_default().to_owned();
+        let source = crate::sources::Source::kept("post", format!("@{} · {}", said("author"), said("date")), "Instagram");
+        crate::sources::note(post, source);
+    }
     let json = json!({
         "query": query, "account": if account.is_empty() { Value::Null } else { Value::from(account.clone()) },
         "searched": if meaning.is_some() && !query.is_empty() { "by meaning" } else { "by account" },

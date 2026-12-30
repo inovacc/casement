@@ -128,13 +128,13 @@ fn catalogue(app: AppHandle, domains: &Domains, call: &crate::tools::Call, scrip
     )
     .expect("a valid catalogue entry");
     // The kept mail, searched by words and by meaning (`mail_lumi.rs`).
-    c.add(crate::mail_lumi::entry(mail_app.clone())).expect("a valid catalogue entry");
+    c.add(crate::sources::cites(crate::mail_lumi::entry(mail_app.clone()))).expect("a valid catalogue entry");
     c.add(crate::mail_lumi::read_entry(mail_app)).expect("a valid catalogue entry");
     for entry in crate::hunter::entries() {
         c.add(entry).expect("a valid catalogue entry");
     }
     // The kept Instagram posts, searched by meaning and by account (`instagram_lumi.rs`).
-    c.add(crate::instagram_lumi::entry()).expect("a valid catalogue entry");
+    c.add(crate::sources::cites(crate::instagram_lumi::entry())).expect("a valid catalogue entry");
     // The applications' page scripts, read only to a turn routed to the web-pages specialist (`web_pages_lumi.rs`).
     c.add(crate::web_pages_lumi::entry(web_app.clone())).expect("a valid catalogue entry");
     c.add(crate::web_pages_lumi::open_url_entry(web_app.clone())).expect("a valid catalogue entry");
@@ -143,14 +143,14 @@ fn catalogue(app: AppHandle, domains: &Domains, call: &crate::tools::Call, scrip
     #[cfg(windows)]
     c.add(crate::hand_lumi::entry(learn_app)).expect("a valid catalogue entry");
     // The dossiers kept on D: (`dossier.rs`).
-    c.add(crate::dossier::entry()).expect("a valid catalogue entry");
+    c.add(crate::sources::cites(crate::dossier::entry())).expect("a valid catalogue entry");
     // The ChatGPT export and the person's projects (`chatgpt_lumi.rs`).
     for e in crate::chatgpt_lumi::entries() {
-        c.add(e).expect("a valid catalogue entry");
+        c.add(crate::sources::cites(e)).expect("a valid catalogue entry");
     }
     // The site maps: the pages of an application and opening one of them (`site_map/lumi.rs`).
     for entry in crate::site_map::lumi::entries(site_app) {
-        c.add(entry).expect("a valid catalogue entry");
+        c.add(crate::sources::cites(entry)).expect("a valid catalogue entry");
     }
     // Another Lumi on this computer, asked under the grants the person gave (`peers_lumi.rs`, B-77).
     for entry in crate::peers_lumi::entries(peers_app) {

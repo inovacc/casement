@@ -645,6 +645,9 @@ pub(crate) fn answer(app: &AppHandle, args: &Value, context_id: u64) -> Result<R
             for name in ["from", "subject", "excerpt"] {
                 crate::guard::field(&mut message, name);
             }
+            let said = |name: &str| message[name].as_str().unwrap_or_default().to_owned();
+            let source = crate::sources::Source::kept("email", said("subject"), said("from"));
+            crate::sources::note(&mut message, source);
             message
         })
         .collect();
@@ -800,7 +803,7 @@ pub(crate) fn answer_read(app: &AppHandle, args: &Value) -> Result<ReadOutput, T
         crate::guard::field(&mut json["message"], name);
     }
     let said = |name: &str| json["message"][name].as_str().unwrap_or_default().to_owned();
-    let source = crate::sources::Source { kind: "email", title: said("subject"), origin: said("from"), page: None };
+    let source = crate::sources::Source::kept("email", said("subject"), said("from"));
     crate::sources::note(&mut json, source);
     let reading = ReadingResult {
         search: BTreeMap::from([("query".to_owned(), format!("{date_text} {sender} {subject}"))]),

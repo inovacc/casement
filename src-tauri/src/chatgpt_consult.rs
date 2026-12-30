@@ -208,9 +208,9 @@ pub(crate) fn read(root: &std::path::Path, args: &Value) -> Result<Value, lumi::
     let offset = args["offset"].as_u64().map_or(0, |n| usize::try_from(n).unwrap_or(0));
     let total = answer.chars().count();
     let text: String = answer.chars().skip(offset).take(READ_CAP).collect();
-    Ok(
-        json!({ "question": v["question"], "round": v["round"], "rounds": v["rounds"], "chars": total, "offset": offset, "answer": text, "more": offset + READ_CAP < total }),
-    )
+    let mut read = json!({ "question": v["question"], "round": v["round"], "rounds": v["rounds"], "chars": total, "offset": offset, "answer": text, "more": offset + READ_CAP < total });
+    crate::sources::note(&mut read, crate::sources::Source::kept("chat", v["question"].as_str().unwrap_or_default(), "ChatGPT"));
+    Ok(read)
 }
 
 pub(crate) fn review_message(round: usize, chars: usize) -> String {
