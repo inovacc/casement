@@ -19,7 +19,7 @@ import { toolsCommand } from "./tools";
 import { packsCommand } from "./packs";
 import { shellNotes, startupCommand } from "./shell";
 import { LOOK_CHANGED, preferencesCommands } from "./preferences";
-import { hostTexts, setHostLocale, toolWords } from "./host-texts";
+import { hostTexts, setHostLocale, toolWords, withSourceWords } from "./host-texts";
 import { withWorking, workingNotes } from "./working";
 import { openVaultBank, openVaultLogin, VaultLogin, type Bank } from "./vault-login";
 import { ActionPicker, pickSources, type Offer } from "./action-picker";
@@ -35,7 +35,7 @@ import { LockForm, openLockForm } from "./lock-form";
 import { codeWords } from "./code-words";
 import { openPlatformSetup, PlatformSetup, READY } from "./setup-form";
 import { useEffect, useState } from "react";
-import { LumiPanel, type HostCommand, type NoteEvent, type PanelHost, type ProgressEvent, type TurnAnswer } from "lumi";
+import { LumiPanel, type HostCommand, type NoteEvent, type PanelHost, type ProgressEvent, type StoredMessage, type TurnAnswer } from "lumi";
 import { answerInWords, debugText, inWords, keepTechnical, switchDebug } from "./errors";
 import { keepKeyboardInField } from "./keyboard";
 
@@ -70,8 +70,9 @@ const host: PanelHost = {
     if (debugOn) console.debug("[Lumi debug] turn started", { characters: text.length });
     const answer = await invoke<TurnAnswer>("lumi_send", { text });
     if (debugOn) console.debug("[Lumi debug] turn ended", answer.kind === "failure" ? { kind: answer.kind, code: answer.code } : { kind: answer.kind });
-    return answer;
+    return withSourceWords(answer);
   },
+  openSource: (id) => invoke("source_open", { id }),
   // Whether the platform credential and the inference route are in place, from the Rust side (`lumi_platform_status`: no value, only states). With one
   // missing the panel shows its "the platform credential is missing" / "the route is missing" notice, and a turn answers the library's failure code.
   status: async () => {
@@ -192,9 +193,12 @@ const host: PanelHost = {
   // The stored conversations (`src-tauri/src/conversations.rs`, specs H-194): the panel restores the current one when it opens,
   // lists the saved ones, continues one it opens, and "Nova conversa" makes a new one; none is deleted.
   sessions: {
-    current: () => invoke("sessions_current"),
+    current: async () => {
+      const now = await invoke<Awaited<ReturnType<NonNullable<PanelHost["sessions"]>["current"]>>>("sessions_current");
+      return now && { ...now, messages: now.messages.map(withSourceWords) };
+    },
     list: () => invoke("sessions_list"),
-    open: (id) => invoke("sessions_open", { id }),
+    open: async (id) => (await invoke<StoredMessage[]>("sessions_open", { id })).map(withSourceWords),
     create: () => invoke("sessions_create"),
   },
   // The host's own commands (R-13.30). A command typed that is not listed here is answered by the panel as unknown.

@@ -12,6 +12,8 @@ type Texts = {
   agentLine: string;
   /** The mail agent's note (`jobs.ts`): what it found, that it could not look, and where it is paused. */
   mailAgent: { found: (count: number, at: string) => string; stopped: (at: string) => string; mark: string };
+  /** What a source of an answer is (`sources.rs`), by the kind the Rust side gives it. */
+  sources: Record<string, string>;
   /** A tool's id in words. */
   tools: Record<string, string>;
 };
@@ -25,6 +27,7 @@ const TEXTS: Record<HostLocale, Texts> = {
       stopped: (at) => `The mail agent could not look at Gmail at ${at}. It tries again by itself and says so here only once.`,
       mark: "the mail agent looks at Gmail by itself and only reads; /schedule shows its last look and turns it off",
     },
+    sources: { page: "Web page", email: "Email" },
     tools: {
       page_read: "Reading the open page",
       platform_read: "Reading an application",
@@ -43,6 +46,7 @@ const TEXTS: Record<HostLocale, Texts> = {
       stopped: (at) => `El agente de correo no pudo mirar Gmail a las ${at}. Lo intenta de nuevo solo y aquí lo dice una sola vez.`,
       mark: "el agente de correo mira Gmail por su cuenta y solo lee; /schedule muestra su última mirada y lo apaga",
     },
+    sources: { page: "Página web", email: "Correo" },
     tools: {
       page_read: "Leyendo la página abierta",
       platform_read: "Leyendo una aplicación",
@@ -61,6 +65,7 @@ const TEXTS: Record<HostLocale, Texts> = {
       stopped: (at) => `O agente de e-mail não conseguiu olhar o Gmail às ${at}. Ele tenta de novo sozinho e avisa aqui uma vez só.`,
       mark: "o agente de e-mail olha o Gmail por conta própria e só lê; /schedule mostra a última olhada e o desliga",
     },
+    sources: { page: "Página da web", email: "E-mail" },
     tools: {
       page_read: "Lendo a página aberta",
       platform_read: "Lendo um aplicativo",
@@ -93,4 +98,11 @@ export function hostTexts(): Texts {
 /** A tool's id in words: its label, or the id with its separators as spaces when it has none yet. */
 export function toolWords(id: string): string {
   return TEXTS[current].tools[id] ?? id.replace(/[_:.-]+/g, " ");
+}
+
+/** An answer with what each of its sources is said in words (`sources.rs` gives the kind's id). */
+export function withSourceWords<T extends object>(answer: T): T {
+  const { references } = answer as { references?: { kind?: string }[] };
+  if (!references) return answer;
+  return { ...answer, references: references.map((r) => ({ ...r, kind: r.kind && (TEXTS[current].sources[r.kind] ?? r.kind) })) };
 }

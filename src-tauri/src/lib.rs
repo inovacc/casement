@@ -109,6 +109,7 @@ mod shell;
 mod site_ledger;
 mod site_map;
 mod sitemap_host;
+mod sources;
 mod splash;
 mod stores;
 mod supervisor;
@@ -586,6 +587,7 @@ pub fn run() {
             conversations::sessions_current,
             conversations::sessions_list,
             conversations::sessions_open,
+            sources::source_open,
             conversations::sessions_create,
             splash::app_ready,
             splash::update_outcome,
