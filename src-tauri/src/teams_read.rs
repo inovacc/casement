@@ -215,8 +215,10 @@ fn message(item: &Value) -> Value {
         _ => String::new(),
     };
     let when = instant(&text(&item["at"])).map(|t| t.with_timezone(&Local).to_rfc3339_opts(SecondsFormat::Millis, false));
+    // Written by a person and with nothing to show as text (a picture, a card): said, never left as an empty message.
+    let no_text = kind == "RichText/Html" && !body.trim().is_empty() && said.is_empty();
     json!({"id": item["id"], "when": when, "from": item["by"], "from_id": item["by_id"], "type": kind, "text": said,
-        "files": item["files"], "edited": item["edited"], "deleted": item["deleted"]})
+        "content_without_text": no_text, "files": item["files"], "edited": item["edited"], "deleted": item["deleted"]})
 }
 
 /// What was read of a chat: its messages, the newest first, and why it stopped before the date asked, when it did.
@@ -276,6 +278,15 @@ fn back(page: &Webview, id: &str, since: Option<NaiveDate>) -> Result<Back, Why>
     Ok(Back { items, short })
 }
 
+/// Why a chat that was clicked shows no messages: Teams stayed where it was, or opened it with nothing in it.
+fn not_shown(pane: &Value, id: &str) -> Why {
+    if pane["open"] == id {
+        Why("no_messages_shown", "Teams opened the chat and showed no messages in it".to_owned())
+    } else {
+        Why("not_opened", "Teams did not open the chat".to_owned())
+    }
+}
+
 /// Opens the chat, reads it, and leaves the one that was open.
 fn messages(page: &Webview, chat: &Chat, since: Option<NaiveDate>, open_unread: bool) -> Result<Back, Why> {
     let unread =
@@ -284,6 +295,12 @@ fn messages(page: &Webview, chat: &Chat, since: Option<NaiveDate>, open_unread: 
         return Err(unread());
     }
     let before = text(&eval(page, &script(PANE))?["open"]);
+    // Where the person was; what was read stands when it cannot be put back.
+    let put_back = || {
+        if before != chat.id && !before.is_empty() {
+            let _ = open(page, &before, false);
+        }
+    };
     if before != chat.id {
         let opened = open(page, &chat.id, open_unread)?;
         if opened["found"] == 0 {
@@ -293,13 +310,14 @@ fn messages(page: &Webview, chat: &Chat, since: Option<NaiveDate>, open_unread: 
             return Err(unread());
         }
         let shows = |now: &Value| now["open"] == chat.id.as_str() && now["count"].as_u64() > Some(0);
-        until(page, &script(PANE), SHOWS_IN, shows)?.ok_or_else(|| Why("not_opened", "Teams did not open the chat".to_owned()))?;
+        if until(page, &script(PANE), SHOWS_IN, shows)?.is_none() {
+            let why = not_shown(&eval(page, &script(PANE))?, &chat.id);
+            put_back();
+            return Err(why);
+        }
     }
     let read = back(page, &chat.id, since);
-    if before != chat.id && !before.is_empty() {
-        // Where the person was; the reading stands when it cannot be put back.
-        let _ = open(page, &before, false);
-    }
+    put_back();
     read
 }
 
@@ -525,5 +543,21 @@ mod tests {
         call["type"] = "Event/Call".into();
         assert!(message(&call)["text"] == "" && message(&call)["type"] == "Event/Call");
         assert!(message(&item("1", "", "a"))["when"].is_null());
+        assert_eq!(message(&call)["content_without_text"], false);
+    }
+
+    #[test]
+    fn a_message_with_content_and_no_text_says_so() {
+        let picture = message(&item("1", "2026-12-10T10:00:00Z", r#"<p><img src="https://example.test/a.png"></p>"#));
+        assert!(picture["text"] == "" && picture["content_without_text"] == true);
+        assert_eq!(message(&item("1", "", "<p>hola</p>"))["content_without_text"], false);
+        assert_eq!(message(&item("1", "", ""))["content_without_text"], false);
+    }
+
+    #[test]
+    fn a_chat_opened_empty_is_not_told_as_one_that_did_not_open() {
+        assert_eq!(not_shown(&json!({"open": "a", "count": 0}), "a").0, "no_messages_shown");
+        assert_eq!(not_shown(&json!({"open": "b", "count": 9}), "a").0, "not_opened");
+        assert_eq!(not_shown(&json!({"open": "", "count": 0}), "a").0, "not_opened");
     }
 }
