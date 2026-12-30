@@ -361,7 +361,7 @@ fn card_of(row: &ActionRow) -> Card {
         notes: row.notes.clone(),
         proposed_by: row.proposed_by.clone(),
         target: None,
-        status: row.status,
+        status: row.status.clone(),
         labelled: row.untrusted.unwrap_or(true),
         labelled_by: Vec::new(),
         notice: None,
