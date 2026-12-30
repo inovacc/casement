@@ -386,7 +386,10 @@ async fn lumi_send(
     // The secret filter reads the person's message before anything else does (spec/10 R-10.58 to R-10.61): a finding holds it on this
     // computer, and nothing is sent or measured as a turn. This example has no vault and no choice card, so hold is its one outcome
     // (a distance from R-10.61, which also offers redact).
-    composer_screen(&text)?;
+    // The panel puts the question and its image back in the box for these two codes, and only for them.
+    if let Some(code) = held_code(&text) {
+        return Ok(serde_json::json!({"kind": "failure", "code": code}));
+    }
     if webview.label() == "lumi" && image.is_none() && vault::fill::requested_by(&text) {
         if app.try_state::<shell::Shell>().is_some_and(|shell| shell.quitting()) {
             return Err("Casement is closing: nothing was sent.".to_owned());
@@ -439,6 +442,17 @@ pub(crate) async fn phone_turn(app: &AppHandle, text: String) {
     measure::turn_done(app, started, &outcome);
     if let Some(companion) = app.try_state::<companion::Companion>() {
         companion.finished(&outcome, true);
+    }
+}
+
+/// The code of a question the secret filter holds, `None` for one that may go.
+fn held_code(text: &str) -> Option<&'static str> {
+    use lumi::host::error::{SECRET_FILTER_FAILED, SECRET_HELD};
+    use lumi::host::secret_filter::{Screened, VaultState};
+    match secret_rules::filter().screen_message(text, VaultState::Unavailable) {
+        Ok(Screened::Clean(_)) => None,
+        Ok(Screened::Held(_)) => Some(SECRET_HELD),
+        Err(_) => Some(SECRET_FILTER_FAILED),
     }
 }
 
@@ -1001,17 +1015,19 @@ pub fn run() {
 
 #[cfg(test)]
 mod composer_tests {
-    use super::composer_screen;
+    use super::{composer_screen, held_code};
 
     #[test]
     fn a_clean_message_passes_the_composer_filter() {
         assert_eq!(composer_screen("what is on this page?"), Ok(()));
+        assert_eq!(held_code("what is on this page?"), None);
     }
 
     #[test]
     fn a_message_with_a_card_number_is_held_and_the_error_names_only_the_kind() {
         // Built at run time: no credential-shaped literal in the source.
         let card = format!("4{}", "1".repeat(15));
+        assert_eq!(held_code(&format!("my card is {card}, pay with it")), Some("host.secret_held"));
         let err = composer_screen(&format!("my card is {card}, pay with it")).unwrap_err();
         assert!(err.contains("Nothing was sent"), "{err}");
         assert!(!err.contains(&card), "the value must not appear in the error");

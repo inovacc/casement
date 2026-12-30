@@ -16,8 +16,8 @@ pub(crate) const MAX_BYTES: usize = 5 * 1024 * 1024;
 /// How many images wait at most: the panel holds one, and a second may be read while the first is being forgotten.
 const WAITING: usize = 2;
 const PANEL: &str = "lumi";
-/// The codes of a message the secret filter neither stored nor sent (`SECRET_HELD_CODE` and `SECRET_FILTER_FAILED_CODE` of the panel).
-const HELD: [&str; 2] = ["host.secret_held", "host.secret_filter_failed"];
+/// The codes of a message the secret filter neither stored nor sent.
+const HELD: [&str; 2] = [lumi::host::error::SECRET_HELD, lumi::host::error::SECRET_FILTER_FAILED];
 
 /// The images read and not sent yet.
 #[derive(Default)]
