@@ -295,13 +295,10 @@ fn messages(page: &Webview, chat: &Chat, since: Option<NaiveDate>, open_unread: 
         return Err(unread());
     }
     let before = text(&eval(page, &script(PANE))?["open"]);
-    // Where the person was; what was read stands when it cannot be put back.
-    let put_back = || {
-        if before != chat.id && !before.is_empty() {
-            let _ = open(page, &before, false);
-        }
-    };
-    if before != chat.id {
+    if before == chat.id {
+        return back(page, &chat.id, since);
+    }
+    let away = || {
         let opened = open(page, &chat.id, open_unread)?;
         if opened["found"] == 0 {
             return Err(Why("not_found", "the chat is no longer in Teams' list".to_owned()));
@@ -311,13 +308,15 @@ fn messages(page: &Webview, chat: &Chat, since: Option<NaiveDate>, open_unread: 
         }
         let shows = |now: &Value| now["open"] == chat.id.as_str() && now["count"].as_u64() > Some(0);
         if until(page, &script(PANE), SHOWS_IN, shows)?.is_none() {
-            let why = not_shown(&eval(page, &script(PANE))?, &chat.id);
-            put_back();
-            return Err(why);
+            return Err(not_shown(&eval(page, &script(PANE))?, &chat.id));
         }
+        back(page, &chat.id, since)
+    };
+    let read = away();
+    // Where the person was, however the reading ended; what was read stands when it cannot be put back.
+    if !before.is_empty() {
+        let _ = open(page, &before, false);
     }
-    let read = back(page, &chat.id, since);
-    put_back();
     read
 }
 
