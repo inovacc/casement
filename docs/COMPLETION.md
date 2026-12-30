@@ -1,8 +1,8 @@
 # Casement: lo hecho y lo que falta
 
-<!-- rev:005 (RFC 3339) 2026-12-30T19:47:44Z -->
+<!-- rev:006 (RFC 3339) 2026-12-30T20:08:30Z -->
 
-**Dónde está el trabajo:** Lumi 3.0 dentro de Casement. Lo último incorporado: las fuentes de los demás lectores (C-12). Lo siguiente: C-13, que las aprobaciones (C-04) necesitan antes.
+**Dónde está el trabajo:** Lumi 3.0 dentro de Casement. Lo último incorporado: Lumi sabe si hay PIN de aprobaciones (C-13). Lo siguiente: C-04, la primera tarjeta.
 
 ## Request
 
@@ -25,7 +25,7 @@ Las líneas de *Lumi 3.0* y de *Instalación y prueba* tachadas, `task check` co
 - [x] ~~**C-01 · BACKLOG B-150** (agent) `casement serve` abre la ventana y los demás son clientes, partes 1 y 2 — done-signal: incorporado a `main`~~ — done 2026-12-24 (self-verified (same-model))
 - [x] ~~**C-02 · new** (agent) los errores se dicen con una frase y la pestaña cerrada cuenta lo que llegó — done-signal: `codeLabel` conectado~~ — done 2026-12-30: PR 138, `task check` exit 0 (self-verified (same-model); Codex: revisión)
 - [x] ~~**C-03 · new** (agent) las fuentes de cada respuesta: páginas y correos leídos — done-signal: `references` y `openSource` conectados~~ — done 2026-12-30: PR 139, `task check` exit 0 (self-verified (same-model); Codex: revisión); no visto en una ventana
-- [ ] **C-13 · BUGS B-lumi-gate-says-active-without-a-pin** (agent) el PIN de las aprobaciones es el del bloqueo, y Lumi sabe si está puesto — done-signal: sin PIN, o con uno anterior de menos de 6 dígitos, el motor recibe que no hay aprobación
+- [x] ~~**C-13 · BUGS B-lumi-gate-says-active-without-a-pin** (agent) el PIN de las aprobaciones es el del bloqueo, y Lumi sabe si está puesto — done-signal: sin PIN, o con uno anterior de menos de 6 dígitos, el motor recibe que no hay aprobación~~ — done 2026-12-30: `task check` exit 0 (self-verified (same-model); Codex: revisión); no visto en una ventana
 - [ ] **C-04 · new** (agent) las aprobaciones — done-signal: `approvals` conectado y una decisión sobre una tarjeta vieja se rechaza
 - [ ] **C-05 · new** (agent) las imágenes adjuntas — done-signal: `attachments` conectado con su límite de tamaño
 - [ ] **C-06 · new** (agent) la voz, sin guardar el audio — done-signal: `voice` conectado
