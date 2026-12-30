@@ -1,6 +1,6 @@
 # Casement: lo hecho y lo que falta
 
-<!-- rev:008 (RFC 3339) 2026-12-30T21:51:15Z -->
+<!-- rev:009 (RFC 3339) 2026-12-30T22:07:13Z -->
 
 **Dónde está el trabajo:** Lumi 3.0 dentro de Casement. Lo último incorporado: las aprobaciones, con la primera tarjeta, un cambio de la programación (C-04). Lo siguiente: C-05, las imágenes adjuntas.
 
@@ -28,7 +28,7 @@ Las líneas de *Lumi 3.0* y de *Instalación y prueba* tachadas, `task check` co
 - [x] ~~**C-13 · BUGS B-lumi-gate-says-active-without-a-pin** (agent) el PIN de las aprobaciones es el del bloqueo, y Lumi sabe si está puesto — done-signal: sin PIN, o con uno anterior de menos de 6 dígitos, el motor recibe que no hay aprobación~~ — done 2026-12-30: `task check` exit 0 (self-verified (same-model); Codex: revisión); no visto en una ventana
 - [x] ~~**C-04 · new** (agent) las aprobaciones — done-signal: `approvals` conectado y una decisión sobre una tarjeta vieja se rechaza~~ — done 2026-12-30: la primera tarjeta cambia la programación; `task check` exit 0 (self-verified (same-model); Codex: revisión sin hallazgos); no visto en una ventana
 - [ ] **C-05 · new** (agent) las imágenes adjuntas — done-signal: `attachments` conectado con su límite de tamaño
-- [ ] **C-06 · new** (agent) la voz, sin guardar el audio — done-signal: `voice` conectado
+- [!] **C-06 · new** (agent) la voz, sin guardar el audio — done-signal: `voice` conectado — bloqueado por: la librería de Lumi no puede registrar la salida del audio cuando todavía no hay una pregunta guardada; pedido a su repositorio el 2026-12-30
 - [ ] **C-07 · new** (agent) las menciones con @ — done-signal: `mentions` conectado. Escrito con las aplicaciones de Casement, falta la verificación; las personas no se ofrecen todavía
 - [ ] **C-08 · new** (agent) los agentes en el panel: qué hacen, crear, archivar, borrar — done-signal: un agente archivado no hace nada
 - [x] ~~**C-12 · new** (agent) fuentes también para los demás lectores — done-signal: cada lector deja su fuente~~ — done 2026-12-30: correos buscados, ChatGPT, consultas, documentos de repositorios, expedientes, publicaciones y páginas; `task check` exit 0 (self-verified (same-model); Codex: revisión, dos hallazgos aplicados); no visto en una ventana
