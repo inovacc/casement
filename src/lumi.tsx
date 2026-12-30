@@ -24,6 +24,7 @@ import { withWorking, workingNotes } from "./working";
 import { openVaultBank, openVaultLogin, VaultLogin, type Bank } from "./vault-login";
 import { ActionPicker, pickSources, type Offer } from "./action-picker";
 import { agentLines } from "./agent";
+import { hostApprovals } from "./approvals";
 import { jobNotes } from "./jobs";
 import { dropNotes } from "./drop";
 import { DIAGNOSE_ACT_USAGE, parseAct, splitCommand } from "./diagnose";
@@ -73,6 +74,8 @@ const host: PanelHost = {
     return withSourceWords(answer);
   },
   openSource: (id) => invoke("source_open", { id }),
+  // What Lumi proposes to change, approved with the PIN or declined (`src-tauri/src/approvals.rs`).
+  approvals: hostApprovals(subscribe),
   // Whether the platform credential and the inference route are in place, from the Rust side (`lumi_platform_status`: no value, only states). With one
   // missing the panel shows its "the platform credential is missing" / "the route is missing" notice, and a turn answers the library's failure code.
   status: async () => {

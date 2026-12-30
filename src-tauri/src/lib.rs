@@ -14,6 +14,7 @@ mod adjust;
 mod agent_lumi;
 mod app_state;
 mod app_store;
+mod approvals;
 mod apps;
 mod awake;
 mod badge;
@@ -453,7 +454,7 @@ async fn send_turn(text: String, _app: &AppHandle, link: &State<'_, Link>) -> Re
     link.0
         .lock()
         .map_err(|_| "the engine is unavailable".to_owned())?
-        .send(engine::Job { text, reply })
+        .send(engine::Job { work: engine::Work::Turn(text), reply })
         .map_err(|_| "the engine is unavailable".to_owned())?;
     // The turn can take seconds (the page read waits on the page webview), so it is waited for off the async workers.
     tauri::async_runtime::spawn_blocking(move || answer.recv()).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())
@@ -588,6 +589,9 @@ pub fn run() {
             conversations::sessions_list,
             conversations::sessions_open,
             sources::source_open,
+            approvals::approvals_list,
+            approvals::approvals_decide,
+            approvals::approvals_decline,
             conversations::sessions_create,
             splash::app_ready,
             splash::update_outcome,

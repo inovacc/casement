@@ -35,13 +35,19 @@ pub(crate) const PAGE_READ: &str = "page_read";
 /// The one context of this host: the open browser.
 const CONTEXT: u64 = 1;
 
-/// One `lumi_send`: the person's text and where the answer goes.
+/// What the engine's thread is asked: a turn with the person's text, or the decision of a card (`approvals.rs`).
+pub(crate) enum Work {
+    Turn(String),
+    Decide(crate::approvals::Ask),
+}
+
+/// One job and where its answer goes.
 pub struct Job {
-    pub text: String,
+    pub(crate) work: Work,
     pub reply: Sender<Value>,
 }
 
-fn labels(en: &str, pt: &str) -> Labels {
+pub(crate) fn labels(en: &str, pt: &str) -> Labels {
     BTreeMap::from([("en".to_owned(), en.to_owned()), ("pt-BR".to_owned(), pt.to_owned())])
 }
 
@@ -151,6 +157,8 @@ fn catalogue(app: AppHandle, domains: &Domains, call: &crate::tools::Call, scrip
     for entry in crate::site_map::lumi::entries(site_app) {
         c.add(crate::sources::cites(entry)).expect("a valid catalogue entry");
     }
+    // A change of the schedule, proposed as a card the person approves (`approvals.rs`).
+    c.add(crate::approvals::entry(web_app.clone())).expect("a valid catalogue entry");
     // Another Lumi on this computer, asked under the grants the person gave (`peers_lumi.rs`, B-77).
     for entry in crate::peers_lumi::entries(peers_app) {
         c.add(entry).expect("a valid catalogue entry");
@@ -196,6 +204,7 @@ fn registry(domains: &Domains) -> Registry {
     crate::site_map::lumi::declare(&mut r);
     crate::dossier::declare(&mut r);
     crate::chatgpt_lumi::declare(&mut r);
+    crate::approvals::declare(&mut r);
     // The domains' tools, declared from the registry as the catalogue's entries are.
     crate::tools::declare(domains, &mut r);
     r
@@ -376,6 +385,14 @@ pub fn run(app: AppHandle, jobs: Receiver<Job>) {
     let (mut selector, mut tie) = (app_tools, CatalogueOrder);
 
     for job in jobs {
+        // A decision needs no model and no credential of the platform.
+        let text = match &job.work {
+            Work::Turn(text) => text,
+            Work::Decide(ask) => {
+                let _ = job.reply.send(crate::approvals::decide(&app, &mut engine, &registry, ask));
+                continue;
+            }
+        };
         let cfg = platform_file.as_deref().map(platform_config::read).unwrap_or_default();
         // The route the person wrote, else the first one `/v1/models` lists for the stored key (`platform_setup.rs`).
         let infer = cfg.routes.infer.clone().filter(|r| !r.is_empty()).or_else(|| crate::platform_setup::route(&app));
@@ -397,7 +414,7 @@ pub fn run(app: AppHandle, jobs: Receiver<Job>) {
         let mut waiting = |_: Waiting| {};
         let mut deps = Deps {
             registry: &registry,
-            manifest_version: 1,
+            manifest_version: crate::approvals::MANIFEST,
             gate_state: crate::lock::gate_state(&app),
             filter: &filter,
             // Casement does not yet take a value from a held message into its vault, so only redact and hold are offered
@@ -426,7 +443,7 @@ pub fn run(app: AppHandle, jobs: Receiver<Job>) {
         // code, then the question again under the next route.
         let chosen = cfg.routes.infer.as_deref().is_none_or(str::is_empty);
         let (answer, failed) = loop {
-            let input = SendInput::panel(session, &job.text, Screen::new("/", None, None));
+            let input = SendInput::panel(session, text, Screen::new("/", None, None));
             let mut tools_ran = false;
             let (answer, failed) = match engine.send(&mut deps, input) {
                 Sent::Refused { code } => (failure(&code), Some(code)),
@@ -476,6 +493,8 @@ pub fn run(app: AppHandle, jobs: Receiver<Job>) {
         let outcome = if failed.is_some() { "failed" } else { "done" };
         let _ = store.close_episode(&episode, outcome, failed.as_deref(), current.get(), chrono::Utc::now());
         let _ = job.reply.send(answer);
+        // The turn may have proposed a change, or refused an older one.
+        let _ = app.emit_to("lumi", crate::approvals::CHANGED, ());
     }
 }
 

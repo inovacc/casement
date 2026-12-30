@@ -48,7 +48,7 @@ pub(crate) fn allowed(application: &str, command: &str) -> bool {
 }
 
 /// The sentence that refuses a job that is not on the list, naming the ones that are.
-fn refusal(application: &str, command: &str) -> String {
+pub(crate) fn refusal(application: &str, command: &str) -> String {
     let list = ALLOWED.iter().map(|(a, c)| format!("@{a} {c}")).collect::<Vec<_>>().join(", ");
     format!(
         "@{application} {command} cannot be scheduled: a job that runs unattended must not post, send, delete or sign in, so only these can: {list}."
