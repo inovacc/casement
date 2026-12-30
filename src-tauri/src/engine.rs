@@ -73,7 +73,7 @@ fn page_url_title(page: &Webview) -> Result<(String, String, String), ToolError>
 }
 
 /// What the page webview says it is showing.
-fn read_page(page: &Webview, seen: impl FnOnce(&str) -> Option<Value>) -> Result<ReadOutput, ToolError> {
+fn read_page(page: &Webview, tab: u32, seen: impl FnOnce(&str) -> Option<Value>) -> Result<ReadOutput, ToolError> {
     let (url, title, text) = page_url_title(page)?;
     // What the shell read itself of the page when it loaded (`page_context.rs`), for the address just read: the page's
     // own text, like the title.
@@ -84,6 +84,11 @@ fn read_page(page: &Webview, seen: impl FnOnce(&str) -> Option<Value>) -> Result
     crate::guard::field(&mut value, "text");
     if let Some(seen) = seen {
         value["seen"] = seen;
+    }
+    if let Ok(address) = tauri::Url::parse(&url) {
+        let title = value["title"].as_str().unwrap_or_default().to_owned();
+        let origin = address.host_str().unwrap_or_default().to_owned();
+        crate::sources::note(&mut value, crate::sources::Source { kind: "page", title, origin, page: Some((tab, address)) });
     }
     Ok(ReadOutput::new(value, &["page"]))
 }
@@ -109,13 +114,13 @@ fn catalogue(app: AppHandle, domains: &Domains, call: &crate::tools::Call, scrip
     c.add(
         Entry::read(
             PAGE_READ,
-            "Reads the page open in the browser: its address, its title, its visible text (the first 8000 characters) and, when a pack of Casement reads that page, what was read of it as it loaded (for a LinkedIn jobs page, the postings listed with title, company, place and link). Reads only.",
+            &("Reads the page open in the browser: its address, its title, its visible text (the first 8000 characters) and, when a pack of Casement reads that page, what was read of it as it loaded (for a LinkedIn jobs page, the postings listed with title, company, place and link). Reads only.".to_owned() + crate::sources::CITE),
             json!({}),
             Box::new(move |_scope, _args| {
                 // One tab, read once: its page, its address and the context kept for that address belong together.
                 let tab = crate::tabs::active_id(&app).ok_or_else(no_page)?;
                 let page = crate::tabs::page_in(&app, tab).ok_or_else(no_page)?;
-                read_page(&page, |url| crate::page_context::for_tab(&app, tab, url))
+                read_page(&page, tab, |url| crate::page_context::for_tab(&app, tab, url))
             }),
         )
         // The title is written by whoever owns the web page.
@@ -446,7 +451,13 @@ pub fn run(app: AppHandle, jobs: Receiver<Job>) {
                                 .as_ref()
                                 .map(|m| m.tool_traces.iter().map(crate::conversations::trace).collect())
                                 .unwrap_or_default();
-                            (json!({"kind": "text", "text": result.text, "traces": traces}), None)
+                            let (text, references) = crate::sources::cited(&result.text);
+                            let mut answer = json!({"kind": "text", "text": text, "traces": traces});
+                            // None is left out: an empty list would say that nothing could be verified (REF-003).
+                            if !references.is_empty() {
+                                answer["references"] = references.into();
+                            }
+                            (answer, None)
                         }
                     }
                 }

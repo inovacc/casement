@@ -280,7 +280,7 @@ pub(crate) fn answer(c: &Conversations, args: &str) -> String {
             let mut out = vec![format!("Reopened \"{}\" ({} messages). Your next message continues it.", s.title, msgs.len())];
             for m in &msgs {
                 let who = if m.role == Role::Operator { "You" } else { "Lumi" };
-                let text = if m.text.is_empty() { "(no answer)" } else { m.text.as_str() };
+                let text = if m.text.is_empty() { "(no answer)".to_owned() } else { crate::sources::cited(&m.text).0 };
                 out.push(format!("\n{who} · {}\n{text}", day(m.created_at)));
             }
             out.join("\n")
@@ -317,17 +317,25 @@ pub(crate) struct Drawn {
     traces: Vec<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     failure: Option<serde_json::Value>,
+    /// The sources its text cites, while this run still keeps them (`sources.rs`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    references: Option<Vec<serde_json::Value>>,
 }
 
 fn drawn(store: &Journaled, session: Id) -> Vec<Drawn> {
     let mut msgs: Vec<Message> = store.messages().into_iter().filter(|m| m.session_id == session).collect();
     msgs.sort_by_key(|m| m.seq);
     msgs.into_iter()
-        .map(|m| Drawn {
-            role: if m.role == Role::Operator { "person" } else { "lumi" },
-            traces: m.tool_traces.iter().map(trace).collect(),
-            failure: m.error_code.as_ref().map(|c| serde_json::json!({"code": c, "stopped": c == "host.cancelled"})),
-            text: m.text,
+        .map(|m| {
+            let person = m.role == Role::Operator;
+            let (text, references) = if person { (m.text, Vec::new()) } else { crate::sources::cited(&m.text) };
+            Drawn {
+                role: if person { "person" } else { "lumi" },
+                traces: m.tool_traces.iter().map(trace).collect(),
+                failure: m.error_code.as_ref().map(|c| serde_json::json!({"code": c, "stopped": c == "host.cancelled"})),
+                text,
+                references: (!references.is_empty()).then_some(references),
+            }
         })
         .collect()
 }
