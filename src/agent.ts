@@ -56,7 +56,7 @@ export function dialogRefusal(command: string, args: string): string | undefined
 /** What `/help <command>` answers: the usage of the command `asked` names (with or without its slash, by name or alias). */
 export function usageOf(host: PanelHost, asked: string): string {
   const name = asked.trim().split(/\s+/)[0].replace(/^\//, "").toLocaleLowerCase();
-  if (name === "agent") return "/agent status | /agent cancel <n>";
+  if (name === "agent") return "/agent status | /agent cancel <n> | /agent clean [confirm]";
   if (name === "debug" && host.debugMode) return "/debug on | /debug off | /debug status";
   const command = host.commands?.find((c) => c.name === name || c.aliases.includes(name));
   if (!command) return `Unknown command /${name}. ${helpText(host)}`;
@@ -67,7 +67,7 @@ export function usageOf(host: PanelHost, asked: string): string {
 /** The commands a line through `casement --lumi` can run, by name. */
 export function helpText(host: PanelHost): string {
   const names = (host.commands ?? []).map((c) => `/${c.name}`).sort();
-  const own = ["/agent status", "/agent cancel <n>", ...(host.debugMode ? ["/debug on|off|status"] : [])];
+  const own = ["/agent status", "/agent cancel <n>", "/agent clean [confirm]", ...(host.debugMode ? ["/debug on|off|status"] : [])];
   return `Through casement --lumi: ${[...names, ...own].join(", ")}, or a plain question. /help <command> says how one is used.`;
 }
 

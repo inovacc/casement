@@ -148,7 +148,7 @@ describe("/help through the agent channel", () => {
     expect(await answerLine(withUsage, "/help /KB extra words")).toBe("/kb list");
     expect(await answerLine(withUsage, "/help knowledge")).toBe("/kb list");
     expect(await answerLine(withUsage, "/help bare")).toBe("/bare states no usage.");
-    expect(await answerLine(withUsage, "/help agent")).toBe("/agent status | /agent cancel <n>");
+    expect(await answerLine(withUsage, "/help agent")).toBe("/agent status | /agent cancel <n> | /agent clean [confirm]");
     expect(await answerLine(withUsage, "/help nope")).toBe(`Unknown command /nope. ${helpText(withUsage)}`);
   });
   it("is what an unknown command is answered with", async () => {

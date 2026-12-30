@@ -86,6 +86,54 @@ fn cancel_arg(line: &str) -> Option<Option<u64>> {
     Some(rest.trim().parse().ok())
 }
 
+/// `/agent clean`: answered here like [`STATUS_LINE`].
+const CLEAN_LINE: &str = "/agent clean";
+/// An answer younger than this may still be waited for by its caller, so it is never cleaned.
+const CLEAN_AFTER: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// `Some(true)` for `/agent clean confirm`, `Some(false)` for `/agent clean`, `None` for any other line.
+fn clean_arg(line: &str) -> Option<bool> {
+    let words: Vec<String> = line.split_whitespace().map(str::to_lowercase).collect();
+    match words.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["/agent", "clean"] => Some(false),
+        ["/agent", "clean", "confirm"] => Some(true),
+        _ => None,
+    }
+}
+
+/// Whether a file of the answers folder is an answer (`<name>.txt`, or the `.part` a write that ended badly left) or a picture
+/// `/tab look` took. Anything else there was put by someone and stays.
+fn is_answer(name: &str) -> bool {
+    name.ends_with(".txt") || name.ends_with(".part") || (name.starts_with("look-") && name.ends_with(".png"))
+}
+
+/// The answers and page pictures older than [`CLEAN_AFTER`] in `folder`: counted, and deleted only when `confirmed` (BACKLOG B-154).
+fn clean(folder: &std::path::Path, confirmed: bool, now: std::time::SystemTime) -> String {
+    let (mut files, mut bytes, mut left) = (0_usize, 0_u64, 0_usize);
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let Ok(about) = entry.metadata() else { continue };
+        let old = about.modified().ok().and_then(|at| now.duration_since(at).ok()).is_some_and(|age| age >= CLEAN_AFTER);
+        if !about.is_file() || !old || !entry.file_name().to_str().is_some_and(is_answer) {
+            continue;
+        }
+        if confirmed && std::fs::remove_file(entry.path()).is_err() {
+            left += 1;
+            continue;
+        }
+        files += 1;
+        bytes += about.len();
+    }
+    let kb = bytes.div_ceil(1024);
+    if !confirmed {
+        return format!(
+            "{files} answers and page pictures older than an hour, {kb} KB, in {}. {CLEAN_LINE} confirm deletes them; it cannot be undone.",
+            folder.display()
+        );
+    }
+    let kept = if left == 0 { String::new() } else { format!(" {left} could not be deleted.") };
+    format!("Deleted {files} answers and page pictures, {kb} KB.{kept}")
+}
+
 /// What cancelling line `id` did: the answer to the caller of the cancel, and, when a line was cancelled, its reply name and
 /// whether the panel was running it. The line leaves the table, so a late answer from the panel writes nothing (BUGS
 /// B-agent-line-without-time-limit-blocks-the-channel b).
@@ -109,6 +157,11 @@ pub(crate) fn valid_name(name: &str) -> bool {
         && name.as_bytes()[0].is_ascii_alphanumeric()
 }
 
+/// Whether `name` is where an answer can go: a file of the answers folder, or the pipe of the program that asked.
+fn takes_answers(name: &str) -> bool {
+    valid_name(name) || crate::answer_pipe::pipe_id(name).is_some()
+}
+
 /// The state of the lines owed an answer, one per line: number, reply name, waiting or running, and for how long.
 fn status_text(lines: &BTreeMap<u64, Line>, now: Instant) -> String {
     if lines.is_empty() {
@@ -117,7 +170,11 @@ fn status_text(lines: &BTreeMap<u64, Line>, now: Instant) -> String {
     let rows: Vec<String> = lines
         .iter()
         .map(|(id, l)| {
-            let reply = l.reply.as_deref().unwrap_or("(no reply file)");
+            let reply = match l.reply.as_deref() {
+                None => "(no reply file)",
+                Some(name) if valid_name(name) => name,
+                Some(_) => "(answered to its caller)",
+            };
             let state = match l.taken {
                 Some(t) if l.lost => {
                     format!("taken {} s ago by a panel that restarted; told to send it again", now.saturating_duration_since(t).as_secs())
@@ -149,8 +206,12 @@ pub(crate) fn screened_reply(text: &str) -> String {
 
 /// Writes `text`, screened by [`screened_reply`], whole to the reply file `name`, through a temporary file so a reader never
 /// sees half of it.
+/// A name that is a pipe (`answer_pipe.rs`) gets the answer there, and no file is written.
 pub(crate) fn write_reply(name: &str, text: &str) -> Result<(), String> {
     let text = screened_reply(text);
+    if let Some(id) = crate::answer_pipe::pipe_id(name) {
+        return crate::answer_pipe::give(id, &text);
+    }
     let folder = folder();
     std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
     let part = folder.join(format!("{name}.part"));
@@ -179,7 +240,7 @@ pub(crate) fn refusal(line: &str, reply: Option<&str>) -> Option<String> {
     if let Some(broken) = broken_refusal(line) {
         return Some(broken);
     }
-    reply.filter(|name| !valid_name(name)).map(|name| format!("the reply name {name:?} takes a-z, 0-9, - and _, 40 at most"))
+    reply.filter(|name| !takes_answers(name)).map(|name| format!("the reply name {name:?} takes a-z, 0-9, - and _, 40 at most"))
 }
 
 /// `casement --lumi <line> [--lumi-reply <name>]` refused in the process that carries it, before any window: the refusal is
@@ -190,7 +251,7 @@ pub(crate) fn refusal(line: &str, reply: Option<&str>) -> Option<String> {
 pub(crate) fn command_line(args: impl Iterator<Item = String>) -> Option<i32> {
     let (line, reply) = asked(args)?;
     let refused = refusal(&line, reply.as_deref())?;
-    if let Some(name) = reply.as_deref().filter(|name| valid_name(name)) {
+    if let Some(name) = reply.as_deref().filter(|name| takes_answers(name)) {
         if let Err(e) = write_reply(name, &format!("{refused}.")) {
             eprintln!("casement {LINE_ARG}: the refusal could not be written: {e}");
         }
@@ -206,7 +267,7 @@ pub(crate) const NO_INSTANCE: &str = "no Casement is running to take this line; 
 /// the process ends with 3 instead of starting the application. `None` for a start that carries no line.
 pub(crate) fn no_instance(args: impl Iterator<Item = String>) -> Option<i32> {
     let (_, reply) = asked(args)?;
-    if let Some(name) = reply.as_deref().filter(|name| valid_name(name)) {
+    if let Some(name) = reply.as_deref().filter(|name| takes_answers(name)) {
         if let Err(e) = write_reply(name, &format!("{NO_INSTANCE}.")) {
             eprintln!("casement {LINE_ARG}: the refusal could not be written: {e}");
         }
@@ -229,14 +290,14 @@ pub(crate) fn deliver(app: &AppHandle, line: &str, reply: Option<&str>) -> Resul
     let refused = if line.trim().is_empty() || line.len() > LINE_MAX { Some(size_refusal(line.len())) } else { broken_refusal(line) };
     if let Some(refusal) = refused {
         // A caller waiting for an answer file is told why there is none (BUGS B-agent-channel-drops-a-long-line-without-an-answer).
-        if let Some(name) = reply.filter(|name| valid_name(name)) {
+        if let Some(name) = reply.filter(|name| takes_answers(name)) {
             if let Err(e) = write_reply(name, &format!("{refusal}.")) {
                 eprintln!("casement --lumi: the refusal could not be written: {e}");
             }
         }
         return Err(refusal);
     }
-    if reply.is_some_and(|name| !valid_name(name)) {
+    if reply.is_some_and(|name| !takes_answers(name)) {
         return Err("the reply name takes a-z, 0-9, - and _, 40 at most".into());
     }
     if asks_quit(line) {
@@ -253,7 +314,7 @@ pub(crate) fn deliver(app: &AppHandle, line: &str, reply: Option<&str>) -> Resul
         return Ok(());
     }
     let pending = app.state::<Pending>();
-    if let Some(name) = reply {
+    if let Some(name) = reply.filter(|name| valid_name(name)) {
         // An answer of an earlier line with this name is not read as this one's.
         let _ = std::fs::remove_file(folder().join(format!("{name}.txt")));
     }
@@ -277,6 +338,11 @@ pub(crate) fn deliver(app: &AppHandle, line: &str, reply: Option<&str>) -> Resul
             Some(name) => write_reply(name, &text),
             None => Ok(()),
         };
+    }
+    if let Some(confirmed) = clean_arg(line) {
+        drop(lines);
+        let said = clean(&folder(), confirmed, std::time::SystemTime::now());
+        return reply.map_or(Ok(()), |name| write_reply(name, &said));
     }
     if let Some(asked_id) = cancel_arg(line) {
         let Some(asked_id) = asked_id else {
@@ -388,6 +454,13 @@ pub(crate) fn agent_reply(webview: Webview, id: u64, text: String, pending: Stat
         return Ok(());
     };
     let Some(name) = line.reply.clone() else { return Ok(()) };
+    if !valid_name(&name) {
+        // A program that is gone from its pipe will not come back for the answer: there is nothing to try again.
+        if let Err(e) = write_reply(&name, &text) {
+            eprintln!("casement --lumi: an answer was not taken by the program that asked: {e}");
+        }
+        return Ok(());
+    }
     // A write that fails puts the row back, so the panel's retry writes it and is not told it was saved (Codex re-check, PR 41).
     write_reply(&name, &text).inspect_err(|_| {
         pending.lines.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(id, line);
@@ -411,6 +484,29 @@ mod tests {
         assert!(left.starts_with("the page answered ") && left.ends_with(" and 3 rows"), "{left}");
         assert_eq!(screened_reply("3 rows, no secret"), "3 rows, no secret");
         assert_eq!(screened_reply(""), "");
+    }
+
+    #[test]
+    fn clean_counts_first_and_deletes_only_old_answers_when_confirmed() {
+        assert_eq!(clean_arg("/agent clean"), Some(false));
+        assert_eq!(clean_arg(" /AGENT  clean confirm "), Some(true));
+        assert_eq!(clean_arg("/agent clean confirm now"), None);
+        assert_eq!(clean_arg("/agent cleaning"), None);
+        let folder = std::env::temp_dir().join(format!("casement-clean-{}", ulid::Ulid::new()));
+        std::fs::create_dir_all(&folder).unwrap();
+        for name in ["r1.txt", "r2.part", "look-1-a.png", "mine.png", "rows.csv"] {
+            std::fs::write(folder.join(name), "0123456789").unwrap();
+        }
+        let now = std::time::SystemTime::now();
+        let later = now + CLEAN_AFTER + std::time::Duration::from_secs(60);
+        assert!(clean(&folder, true, now).starts_with("Deleted 0 "), "an answer of this hour may still be waited for");
+        assert!(clean(&folder, false, later).starts_with("3 answers and page pictures older than an hour, 1 KB"));
+        assert!(folder.join("r1.txt").exists(), "counting deletes nothing");
+        assert_eq!(clean(&folder, true, later), "Deleted 3 answers and page pictures, 1 KB.");
+        let mut kept: Vec<_> = std::fs::read_dir(&folder).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
+        kept.sort();
+        assert_eq!(kept, ["mine.png", "rows.csv"]);
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

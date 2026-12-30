@@ -12,6 +12,7 @@ mod accounts;
 mod action;
 mod adjust;
 mod agent_lumi;
+mod answer_pipe;
 mod app_state;
 mod app_store;
 mod approvals;
@@ -475,6 +476,10 @@ fn announce_url(app: &AppHandle, url: &Url) {
 pub fn run() {
     // `--platform-key-export` and `--platform-key-import` move the platform key through a pipe and end here, before any window (`credential.rs`).
     if let Some(code) = credential::command_line(std::env::args().skip(1)) {
+        std::process::exit(code);
+    }
+    // `--lumi "<line>" --lumi-print`: waits for the answer, prints it and ends, before any window; no file holds it (`answer_pipe.rs`).
+    if let Some(code) = answer_pipe::command_line(std::env::args().skip(1)) {
         std::process::exit(code);
     }
     // A `--lumi` line this start can already refuse (size, broken characters, reply name) is answered here and ends with 2
