@@ -1612,6 +1612,147 @@ fn run_script(expression: &str) -> String {
     )
 }
 
+/// One line of `/tab list`: `* 3 | Gmail | https://mail.google.com/mail/u/0/`, the star on the active tab.
+fn list_line(id: u32, active: bool, title: &str, told: &str) -> String {
+    format!("{} {id} | {title} | {told}", if active { "*" } else { " " })
+}
+
+/// `/tab list`: every open tab with its number, its application and the address its page is on, told as `/tab url` tells it. A
+/// locked tab is named as locked and nothing of its page is said. It selects nothing and raises no window (BACKLOG B-153).
+#[tauri::command]
+pub(crate) async fn tab_list(app: AppHandle) -> Result<String, String> {
+    let rows = with(&app, |i| i.tabs.iter().map(|t| (t.id, t.id == i.active, t.title.clone(), t.closed, t.page())).collect::<Vec<_>>())?;
+    let lines: Vec<String> = rows
+        .into_iter()
+        .map(|(id, active, title, closed, page)| {
+            let told = match page {
+                _ if closed => "locked".to_owned(),
+                None => "no page".to_owned(),
+                Some(page) => page.url().map_or_else(|_| "address not known".to_owned(), |url| told_address(&url)),
+            };
+            list_line(id, active, &title, &told)
+        })
+        .collect();
+    Ok(format!("Open tabs: {} (* is the active one). /tab text <number> reads one.\n{}", lines.len(), lines.join("\n")))
+}
+
+/// How many characters `/tab text` answers at a time.
+const TEXT_PIECE: usize = 8000;
+const TEXT_USAGE: &str = "Use /tab text [<number> | @<app>[:<account>]] [from <character>]. /tab list gives the numbers.";
+
+/// The tab a `/tab text` line names.
+#[derive(Debug, PartialEq)]
+enum TextOf<'a> {
+    Active,
+    Tab(u32),
+    App(&'a str),
+}
+
+/// What a `/tab text` line asks: the tab, and the character to start at (0 is the first).
+fn text_request(args: &str) -> Result<(TextOf<'_>, usize), String> {
+    let usage = || TEXT_USAGE.to_owned();
+    let mut words = args.split_whitespace().peekable();
+    let of = match words.peek().copied() {
+        None => TextOf::Active,
+        Some(word) if word.eq_ignore_ascii_case("from") => TextOf::Active,
+        Some(word) => {
+            words.next();
+            match word.strip_prefix('@') {
+                Some(name) if !name.is_empty() => TextOf::App(name),
+                Some(_) => return Err(usage()),
+                None => TextOf::Tab(word.parse().map_err(|_| usage())?),
+            }
+        }
+    };
+    let from = match words.next() {
+        None => 0,
+        Some(word) if word.eq_ignore_ascii_case("from") => words.next().and_then(|n| n.parse().ok()).ok_or_else(usage)?,
+        Some(_) => return Err(usage()),
+    };
+    if words.next().is_some() {
+        return Err(usage());
+    }
+    Ok((of, from))
+}
+
+/// A piece of a page's text and where it stands in the whole.
+fn text_piece(from: usize, total: usize, text: &str) -> String {
+    if total == 0 {
+        return "The page shows no text.".to_owned();
+    }
+    if from >= total {
+        return format!("The page's text has {total} characters; there is nothing from {from} on.");
+    }
+    let end = from.saturating_add(text.chars().count()).min(total);
+    let left = total - end;
+    let next = if left == 0 { "the end".to_owned() } else { format!("{left} left, go on with from {end}") };
+    format!("Characters {from} to {end} of {total}, {next}.\n{text}")
+}
+
+/// `/tab text [<number> | @<app>] [from <character>]`: the text a page shows, [`TEXT_PIECE`] characters at a time, in the tab named
+/// and without selecting it. Frames of other sites and what the page has not drawn are not in it; a page that changes between two
+/// pieces moves its characters. A locked tab is refused (BACKLOG B-153).
+#[tauri::command]
+pub(crate) async fn tab_text(args: String, app: AppHandle) -> Result<String, String> {
+    let (of, from) = text_request(&args)?;
+    let view = match of {
+        TextOf::Active => page_for(&app, None).await?,
+        TextOf::App(name) => page_for(&app, Some(name)).await?,
+        TextOf::Tab(id) => {
+            let tab = with(&app, |i| i.tabs.iter().find(|t| t.id == id).map(|t| (t.closed, t.app.clone(), t.page())))?;
+            match tab {
+                None => return Err(format!("There is no tab {id}. /tab list gives the numbers.")),
+                Some((true, application, _)) => return Err(locked_message(application.as_deref())),
+                Some((_, _, None)) => return Err(format!("Tab {id} shows no page.")),
+                Some((_, _, Some(page))) => page,
+            }
+        }
+    };
+    crate::awake::for_a_while(&view);
+    let line = format!(
+        "(() => {{ const t = Array.from(document.body ? document.body.innerText : \"\"); \
+         return {{ total: t.length, text: t.slice({from}, {from} + {TEXT_PIECE}).join(\"\") }}; }})()"
+    );
+    let answer = tauri::async_runtime::spawn_blocking(move || run_in(&view, &line)).await.map_err(|e| e.to_string())??;
+    let value = &answer["value"];
+    match (value["total"].as_u64().and_then(|n| usize::try_from(n).ok()), value["text"].as_str()) {
+        (Some(total), Some(text)) => Ok(text_piece(from, total, text)),
+        _ => Err("The page did not give its text.".to_owned()),
+    }
+}
+
+#[cfg(test)]
+mod tab_text_tests {
+    use super::*;
+
+    #[test]
+    fn a_text_line_names_a_tab_and_where_to_start() {
+        assert_eq!(text_request(""), Ok((TextOf::Active, 0)));
+        assert_eq!(text_request("from 8000"), Ok((TextOf::Active, 8000)));
+        assert_eq!(text_request("3"), Ok((TextOf::Tab(3), 0)));
+        assert_eq!(text_request(" 3  FROM 16000 "), Ok((TextOf::Tab(3), 16000)));
+        assert_eq!(text_request("@whatsapp:work from 1"), Ok((TextOf::App("whatsapp:work"), 1)));
+        for wrong in ["@", "gmail", "-1", "3 4", "3 from", "3 from x", "3 from -1", "3 from 5 6", "99999999999"] {
+            assert_eq!(text_request(wrong), Err(TEXT_USAGE.to_owned()), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn a_piece_says_where_it_stands_and_where_to_go_on() {
+        assert_eq!(text_piece(0, 0, ""), "The page shows no text.");
+        assert_eq!(text_piece(0, 5, "ação!"), "Characters 0 to 5 of 5, the end.\nação!");
+        assert_eq!(text_piece(2, 9, "abc"), "Characters 2 to 5 of 9, 4 left, go on with from 5.\nabc");
+        assert_eq!(text_piece(4, 5, "z"), "Characters 4 to 5 of 5, the end.\nz");
+        assert_eq!(text_piece(5, 5, ""), "The page's text has 5 characters; there is nothing from 5 on.");
+    }
+
+    #[test]
+    fn the_active_tab_is_marked_in_the_list() {
+        assert_eq!(list_line(3, true, "Gmail", "https://mail.google.com/"), "* 3 | Gmail | https://mail.google.com/");
+        assert_eq!(list_line(12, false, "Nubank", "locked"), "  12 | Nubank | locked");
+    }
+}
+
 #[tauri::command]
 pub(crate) async fn tabs_list(app: AppHandle) -> Result<TabsView, String> {
     with(&app, |i| i.snapshot())
