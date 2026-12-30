@@ -2,7 +2,7 @@
 //! podría bloquear una aplicación para no ser vista."). Brought from the reference shell's app lock (`src-tauri/src/lock.rs` of the reference shell), which
 //! this file follows where Casement is the same and says so where it differs ("flag, don't fake").
 //!
-//! What is the same as the reference shell's: one PIN of 4 to 12 digits, kept only as an Argon2id verifier (never the PIN, never logged); 5 wrong
+//! What is the same as the reference shell's: one PIN, kept only as an Argon2id verifier (never the PIN, never logged); 5 wrong
 //! PINs in a row are free and each further try waits 30 s; a right PIN resets the count; an unlock lasts while the person is on
 //! that account and ends [`GRACE_MS`] (60 s) after they leave it, and when Casement ends; the page keeps running behind the lock
 //! (the reference shell's Pin mode, the only one of its two modes brought: the account's page is not closed, its sign-in and its notices go on,
@@ -17,6 +17,9 @@
 //!   Gmail, Google Chat, Google Calendar and Google Drive, which share that session;
 //! - the attempts are one count for the whole run, as the reference shell's, but a try holds the attempts' mutex while it verifies, so two tries
 //!   at the same moment cannot both pass the wait (the reference shell checks, releases and verifies; two at once could);
+//! - a new PIN has 6 to 12 digits and a costlier verifier, because it also approves what Lumi proposes (`spec/19` R-19.45, R-19.117: one
+//!   credential per installation); a PIN of 4 or 5 digits set before that keeps opening locked accounts and approves nothing
+//!   ([`gate_state`]);
 //! - the grace counts from when the account's tab stops being the SELECTED tab; the reference shell also counts the window being minimized,
 //!   hidden to the tray or sitting on Home or Settings, which here is the same as "no tab of this account is selected" except for
 //!   the window minimized: Casement does not read that state;
@@ -44,8 +47,9 @@ use std::time::Instant;
 
 use argon2::password_hash::phc::PasswordHash;
 use argon2::password_hash::{PasswordHasher, PasswordVerifier};
-use argon2::Argon2;
+use argon2::{Algorithm, Argon2, Params, Version};
 use broker::Broker;
+use lumi::gate::GateState;
 use rand::{rngs::OsRng, RngCore};
 use serde::Serialize;
 use tauri::{AppHandle, Manager, Webview};
@@ -60,8 +64,8 @@ use crate::vault::{Secret, VaultError, Vaults};
 pub(crate) const SITE: &str = "casement:lock";
 const FIELD: &str = "pin-verifier";
 
-/// A PIN has at least this many digits and at most [`MAX_PIN`].
-const MIN_PIN: usize = 4;
+/// A new PIN has at least this many digits and at most [`MAX_PIN`] (`spec/19` R-19.117).
+const MIN_PIN: usize = 6;
 const MAX_PIN: usize = 12;
 
 /// How long an unlocked account stays open once the person has left it (the reference shell's `GRACE`, 60 s), in milliseconds.
@@ -71,13 +75,16 @@ const FREE_TRIES: u32 = 5;
 /// The wait between tries once the free ones are used (the reference shell's `BACKOFF`, 30 s), in milliseconds.
 const BACKOFF_MS: u64 = 30_000;
 
+/// The verifier's cost: memory in KiB, passes and lanes (`spec/19` R-19.45: at least 64 MiB, at least 3, exactly 4).
+const COST: (u32, u32, u32) = (65_536, 3, 4);
+
 /// The webview labels that may hand a PIN over: Lumi's panel (its inline form), and the main window for the lock panel only.
 const PANEL: &str = "lumi";
 const MAIN: &str = "main";
 
 const VAULT_NOT_READY: &str = "The vault is not available yet, so the PIN cannot be read or kept. Try again in a moment.";
 const NO_PIN: &str = "No PIN is set yet: run /lock pin first.";
-const PIN_SHAPE: &str = "A PIN is 4 to 12 digits.";
+const PIN_SHAPE: &str = "A PIN is 6 to 12 digits.";
 const STATE_MISSING: &str = "The lock is not available yet.";
 
 /// Milliseconds since this run first asked, from a clock that does not go back. Only differences of it are used.
@@ -86,15 +93,42 @@ fn now_ms() -> u64 {
     u64::try_from(START.get_or_init(Instant::now).elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
-/// A PIN is 4 to 12 ASCII digits (the reference shell's `valid_pin`: its length is in bytes, and a non-digit byte refuses a non-ASCII digit).
+/// A new PIN is 6 to 12 ASCII digits (the reference shell's `valid_pin`: its length is in bytes, and a non-digit byte refuses a non-ASCII digit).
 pub(crate) fn valid_pin(pin: &str) -> bool {
     (MIN_PIN..=MAX_PIN).contains(&pin.len()) && pin.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// The verifier of `pin` with `salt`: the PHC string `$argon2id$v=19$m=…,t=…,p=…$<salt>$<hash>` of Argon2id with the crate's default
-/// parameters. `None` when the salt is refused (under 8 bytes or over 48) or the hash could not be made.
+/// The verifier of `pin` with `salt`: the PHC string `$argon2id$v=19$m=…,t=…,p=…$<salt>$<hash>` of Argon2id at
+/// [`COST`]. `None` when the salt is refused (under 8 bytes or over 48) or the hash could not be made.
 pub(crate) fn verifier(pin: &str, salt: &[u8]) -> Option<String> {
-    hashed(&Argon2::default(), pin, salt)
+    let params = Params::new(COST.0, COST.1, COST.2, None).ok()?;
+    hashed(&Argon2::new(Algorithm::Argon2id, Version::V0x13, params), pin, salt)
+}
+
+/// Whether the PIN behind `verifier` may approve what Lumi proposes: its cost is the specification's. [`set_pin`] makes such a verifier
+/// only from a PIN of the length it asks, so an older PIN, of 4 digits or more and a lower cost, is not one.
+fn approves(verifier: &str) -> bool {
+    PasswordHash::new(verifier).is_ok_and(|parsed| {
+        parsed.algorithm.as_str() == "argon2id"
+            && Params::try_from(&parsed).is_ok_and(|p| p.m_cost() >= COST.0 && p.t_cost() >= COST.1 && p.p_cost() == COST.2)
+    })
+}
+
+/// The approval gate's state for what the vault said of the verifier: only a PIN that [`approves`] makes it active, and a verifier that
+/// cannot be read never does (`spec/19` section 3.1).
+fn gate_of(kept: Result<Option<&str>, ()>) -> GateState {
+    match kept {
+        Ok(Some(verifier)) if approves(verifier) => GateState::Active,
+        Ok(_) => GateState::InitializationPending,
+        Err(()) => GateState::RecoveryRequired,
+    }
+}
+
+/// The state Lumi's engine is told, read from the vault: outside `Active` it offers the model no tool that writes (R-19.13). Reads a
+/// file and derives a key: not for a thread that must not wait.
+pub(crate) fn gate_state(app: &AppHandle) -> GateState {
+    let kept = stored_verifier(app);
+    gate_of(kept.as_ref().map(|found| found.as_ref().map(Secret::expose)).map_err(|_| ()))
 }
 
 fn hashed(argon: &Argon2<'_>, pin: &str, salt: &[u8]) -> Option<String> {
@@ -616,7 +650,6 @@ pub(crate) async fn lock_list(webview: Webview, app: AppHandle) -> Result<String
 #[cfg(test)]
 mod tests {
     use super::*;
-    use argon2::{Algorithm, Params, Version};
     use std::cell::Cell;
 
     /// A salt a test uses; a real one is random (`set_pin`).
@@ -639,17 +672,17 @@ mod tests {
     }
 
     #[test]
-    fn a_pin_is_four_to_twelve_ascii_digits() {
-        assert!(!valid_pin(&pin(3)), "three digits");
-        assert!(valid_pin(&pin(4)), "four digits");
+    fn a_new_pin_is_six_to_twelve_ascii_digits() {
+        assert!(!valid_pin(&pin(5)), "five digits");
+        assert!(valid_pin(&pin(6)), "six digits");
         assert!(valid_pin(&pin(12)), "twelve digits");
         assert!(!valid_pin(&pin(13)), "thirteen digits");
         assert!(!valid_pin(""), "empty");
         assert!(!valid_pin("12a456"), "a letter");
-        assert!(!valid_pin("1234 "), "a space");
+        assert!(!valid_pin("123456 "), "a space");
         assert!(!valid_pin("-12345"), "a sign");
-        assert!(!valid_pin("１２３４５"), "full-width digits are not ASCII digits (and are longer than 4 bytes)");
-        assert!(!valid_pin("١٢٣٤"), "Arabic-Indic digits are refused");
+        assert!(!valid_pin("１２３４５"), "full-width digits are not ASCII digits (and are longer than 6 bytes)");
+        assert!(!valid_pin("١٢٣٤٥٦"), "Arabic-Indic digits are refused");
     }
 
     #[test]
@@ -660,6 +693,7 @@ mod tests {
         assert!(!made.contains(&right), "the PIN is not in its verifier");
         assert!(matches(&made, &right));
         assert!(!matches(&made, &pin(7)), "another PIN");
+        assert_eq!(gate_of(Ok(Some(&made))), GateState::Active, "a PIN set now approves what Lumi proposes");
         // (the default parameters are slow in a test build: the cases below use the cheapest ones, which `matches` reads from the string)
         let quick = cheap(&right);
         assert!(!matches(&quick, ""), "no PIN");
@@ -667,6 +701,16 @@ mod tests {
         assert_eq!(quick, cheap(&right), "the same salt makes the same verifier");
         assert_ne!(quick, cheap_with(&right, &[8; 16]), "another salt makes another one");
         assert_ne!(cheap(&pin(5)), quick, "another PIN makes another one");
+    }
+
+    #[test]
+    fn lumi_is_told_the_gate_is_active_only_with_a_pin_that_may_approve() {
+        assert_eq!(gate_of(Ok(None)), GateState::InitializationPending, "no PIN");
+        let older = hashed(&Argon2::default(), &pin(4), &SALT).expect("a verifier");
+        assert!(matches(&older, &pin(4)), "the older PIN still opens a locked account");
+        assert_eq!(gate_of(Ok(Some(&older))), GateState::InitializationPending, "and approves nothing");
+        assert_eq!(gate_of(Ok(Some("plain"))), GateState::InitializationPending, "a text that is no verifier");
+        assert_eq!(gate_of(Err(())), GateState::RecoveryRequired, "the vault could not be read");
     }
 
     #[test]
