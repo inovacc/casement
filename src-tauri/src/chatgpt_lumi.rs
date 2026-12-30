@@ -11,6 +11,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use crate::sources::Source;
 use lumi::host::registry::{Impact, Labels, Operation, Registry, Tool, ToolKind};
 use lumi::tools::{Entry, ReadOutput, ToolError};
 use serde_json::{json, Value};
@@ -93,6 +94,8 @@ pub(crate) fn chatgpt(root: &Path, args: &Value) -> Result<Value, ToolError> {
         let mut v = cut(&rest);
         v["id"] = json!(id);
         v["offset"] = json!(offset);
+        let title = list("conversations").iter().find(|c| c["id"] == id).and_then(|c| c["title"].as_str().map(str::to_owned));
+        crate::sources::note(&mut v, Source::kept("chat", title.unwrap_or_default(), "ChatGPT"));
         return Ok(v);
     }
     if let Some(p) = args["project"].as_str() {
@@ -310,6 +313,7 @@ pub(crate) fn platform(root: &Path, args: &Value) -> Result<Value, ToolError> {
             v["repo"] = json!(repo);
             v["file"] = json!(file);
             v["docs"] = json!(docs.into_iter().take(80).collect::<Vec<_>>());
+            crate::sources::note(&mut v, Source::kept("document", file, repo));
             Ok(v)
         }
         Err(_) => Ok(json!({ "repo": repo, "file": file, "missing": true, "docs": docs.into_iter().take(80).collect::<Vec<_>>() })),
@@ -478,6 +482,9 @@ mod tests {
         assert!(l["repos"][0]["about"].as_str().unwrap().contains("desktop workspace"));
         let a = platform(&r, &json!({ "repo": "inovacc/sample-repo" })).unwrap();
         assert!(a["text"].as_str().unwrap().contains("sample-repo") && a["docs"][0] == "docs/designs/x.md");
+        let (_, sources) = crate::sources::cited(a["cite_as"].as_str().unwrap());
+        assert_eq!((&sources[0]["title"], &sources[0]["origin"]), (&json!("AGENTS.md"), &json!("inovacc/sample-repo")));
+        assert!(l.get("cite_as").is_none(), "a list of repositories is no source");
         assert_eq!(platform(&r, &json!({ "repo": "inovacc/sample-repo", "file": "docs/designs/x.md" })).unwrap()["text"], "design");
         for bad in [
             json!({ "repo": "inovacc/sample-repo", "file": "secret.txt" }),

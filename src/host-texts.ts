@@ -27,7 +27,7 @@ const TEXTS: Record<HostLocale, Texts> = {
       stopped: (at) => `The mail agent could not look at Gmail at ${at}. It tries again by itself and says so here only once.`,
       mark: "the mail agent looks at Gmail by itself and only reads; /schedule shows its last look and turns it off",
     },
-    sources: { page: "Web page", email: "Email" },
+    sources: { page: "Web page", email: "Email", chat: "Chat", document: "Document", post: "Post" },
     tools: {
       page_read: "Reading the open page",
       platform_read: "Reading an application",
@@ -46,7 +46,7 @@ const TEXTS: Record<HostLocale, Texts> = {
       stopped: (at) => `El agente de correo no pudo mirar Gmail a las ${at}. Lo intenta de nuevo solo y aquí lo dice una sola vez.`,
       mark: "el agente de correo mira Gmail por su cuenta y solo lee; /schedule muestra su última mirada y lo apaga",
     },
-    sources: { page: "Página web", email: "Correo" },
+    sources: { page: "Página web", email: "Correo", chat: "Chat", document: "Documento", post: "Publicación" },
     tools: {
       page_read: "Leyendo la página abierta",
       platform_read: "Leyendo una aplicación",
@@ -65,7 +65,7 @@ const TEXTS: Record<HostLocale, Texts> = {
       stopped: (at) => `O agente de e-mail não conseguiu olhar o Gmail às ${at}. Ele tenta de novo sozinho e avisa aqui uma vez só.`,
       mark: "o agente de e-mail olha o Gmail por conta própria e só lê; /schedule mostra a última olhada e o desliga",
     },
-    sources: { page: "Página da web", email: "E-mail" },
+    sources: { page: "Página da web", email: "E-mail", chat: "Conversa", document: "Documento", post: "Publicação" },
     tools: {
       page_read: "Lendo a página aberta",
       platform_read: "Lendo um aplicativo",

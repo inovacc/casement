@@ -8,21 +8,28 @@
 //! They are kept in memory only, the last [`KEPT`] of this run. An answer reopened after a restart shows its text without the marks.
 
 use chrono::{DateTime, SecondsFormat, Utc};
+use lumi::tools::Entry;
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use tauri::{AppHandle, Url, Webview};
 
 /// How many sources are kept.
-const KEPT: usize = 200;
+const KEPT: usize = 500;
 /// Said by the description of each tool that notes what it read.
 pub(crate) const CITE: &str =
-    " The result's `cite_as` is the mark of this source: write it, exactly as given, right after each statement that rests on it.";
+    " A `cite_as` in the result, or in an entry of it, is the mark of that source: write it, exactly as given, right after each statement that rests on it.";
+
+/// A tool whose results carry marks says so to the model.
+pub(crate) fn cites(mut entry: Entry) -> Entry {
+    entry.declaration.description.push_str(CITE);
+    entry
+}
 
 /// What a tool read.
 #[derive(Clone, Debug)]
 pub(crate) struct Source {
-    /// `page` or `email`; the panel's words for it are in `src/host-texts.ts`.
+    /// `page`, `email`, `chat`, `document` or `post`; the panel's words for it are in `src/host-texts.ts`.
     pub kind: &'static str,
     pub title: String,
     /// Where it is, in words the person knows: the site, or who sent it.
@@ -46,6 +53,13 @@ static BOOK: Mutex<Option<Book>> = Mutex::new(None);
 
 fn book() -> MutexGuard<'static, Option<Book>> {
     BOOK.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Source {
+    /// What cannot be opened from its number.
+    pub(crate) fn kept(kind: &'static str, title: impl Into<String>, origin: impl Into<String>) -> Self {
+        Self { kind, title: title.into(), origin: origin.into(), page: None }
+    }
 }
 
 /// Keeps what was read and puts its mark in the tool's result.

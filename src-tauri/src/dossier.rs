@@ -447,7 +447,9 @@ pub(crate) fn read(root: &Path, name: &str, ask: &Ask<'_>) -> Result<Value, Tool
     }
     let text = std::fs::read_to_string(dir.join(file)).map_err(|_| ToolError::reason("dossier.io", "the file cannot be read"))?;
     let cut: String = text.chars().take(READ_CAP).collect();
-    Ok(json!({ "file": file, "chars": text.chars().count(), "text": cut, "more": text.chars().count() > READ_CAP }))
+    let mut read = json!({ "file": file, "chars": text.chars().count(), "text": cut, "more": text.chars().count() > READ_CAP });
+    crate::sources::note(&mut read, crate::sources::Source::kept("document", file, name));
+    Ok(read)
 }
 
 pub(crate) fn entry() -> Entry {
