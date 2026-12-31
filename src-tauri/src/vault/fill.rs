@@ -37,13 +37,20 @@ pub(crate) fn on_site(url: &Url, domain: &str) -> bool {
     host == domain || host.ends_with(&format!(".{domain}"))
 }
 
+/// What is answered for an entry whose password the person has still to write.
+fn to_be_completed(entry: &Listed) -> String {
+    let site = entry.name.trim_start_matches("site:");
+    format!("{} is still to be completed: {}. /vault add {site} opens its form.", entry.name, entry.to_complete.join(", "))
+}
+
 /// The entry whose login goes into a page: on its site, or, for an entry that names an application, in that application's tab.
 /// When several match, the most specific site wins (found 2026-11-27: the earlier browser's `site:picpay.com`, with no password, was taken on
 /// `sellerdash.picpay.com` before the person's own `site:sellerdash.picpay.com`; Casement's log: "site:picpay.com holds no
-/// password to fill"). Among equals, the first listed.
+/// password to fill"). Among equals, the first listed. One the person has still to complete wins too, and then nothing is filled: the login of
+/// a parent domain is not this site's ([`Vault::login_of`](super::Vault::login_of) refuses it).
 pub(crate) fn entry_for<'a>(rows: &'a [Listed], url: &Url, app: Option<&str>) -> Option<&'a Listed> {
     let mut best: Option<(&Listed, usize)> = None;
-    for r in rows.iter().filter(|r| matches!(r.kind, "fields" | "login" | "form") && !r.waits_for(&["password"])) {
+    for r in rows.iter().filter(|r| matches!(r.kind, "fields" | "login" | "form")) {
         let Some(t) = target_of(&r.name) else {
             continue;
         };
@@ -224,6 +231,9 @@ pub(crate) fn sign_in_active(app: &AppHandle) -> Result<String, String> {
     let rows = rows(app);
     let entry = entry_for(&rows, &url, application.as_deref())
         .ok_or("No saved sign-in matches this page. Sign in here or save this site's login in the vault.")?;
+    if entry.waits_for(&["password"]) {
+        return Err(to_be_completed(entry));
+    }
     let vault = app.state::<Vaults>().vault.clone().ok_or("The vault is unavailable.")?;
     let (username, password) = vault.login_of(entry).map_err(|_| "The saved sign-in could not be opened.")?;
     if crate::tabs::active_page(app).is_none_or(|active| active.label() != page.label()) {
@@ -360,6 +370,10 @@ pub(crate) fn loaded(app: &AppHandle, tab: u32, page_label: &str, url: &Url) {
         };
         let Ok((username, password)) = vault.login_of(&entry) else {
             eprintln!("vault: {} holds no password to fill", entry.name);
+            if entry.waits_for(&["password"]) {
+                note(&app, &host, &to_be_completed(&entry));
+                return;
+            }
             note(&app, &host, &format!("The vault's entry {} has no password, so this sign-in on {host} was not filled. /vault lists the entries; /vault replace <n> sets its password.", entry.name));
             return;
         };
@@ -533,11 +547,9 @@ mod tests {
         assert_eq!(entry_for(&rows, &auth, None).map(|r| r.name.as_str()), Some("site:sellerdash.picpay.com"));
         let loans = url("https://meus-emprestimos.picpay.com/");
         assert_eq!(entry_for(&rows, &loans, None).map(|r| r.name.as_str()), Some("site:picpay.com"));
-        // An entry whose password the person has not written yet is as if it were not there; one that waits for the user name is not.
+        // One the person has still to complete is not passed over for the parent domain's login.
         let mut waiting = rows.clone();
         waiting[1].to_complete = vec!["username".into(), "password".into()];
-        assert_eq!(entry_for(&waiting, &auth, None).map(|r| r.name.as_str()), Some("site:picpay.com"));
-        waiting[1].to_complete = vec!["username".into()];
         assert_eq!(entry_for(&waiting, &auth, None).map(|r| r.name.as_str()), Some("site:sellerdash.picpay.com"));
     }
 
