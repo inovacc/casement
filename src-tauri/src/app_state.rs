@@ -30,7 +30,7 @@ pub(crate) const FILE: &str = "apps.sqlite";
 /// application runs by itself, seeded with Instagram's collect at start (`schedule.rs`). The eighth adds `page_image` and
 /// `page_image_tag`: the images `/tab images` collected from a page and their tags (`page_images.rs`). The ninth adds `kb_item`,
 /// `kb_item_tag` and `kb_item_fts`: the knowledge items `/kb add` keeps, their tags and the full-text index over title and body
-/// (`knowledge.rs`). The tenth adds `refine_run`: one row per `/refine` run in a ChatGPT project (`refine.rs`). The eleventh adds `refine_run.sent_mark`: the mark of the text a run sent. The twelfth adds `refine_run.file_path` and `refine_run.file_bytes`: the file `/refine deliver` brought in. The thirteenth adds `refine_run.file_asked_at`: when the phrase asking for the file was sent.
+/// (`knowledge.rs`). The tenth adds `refine_run`: one row per `/refine` run in a ChatGPT project (`refine.rs`). The eleventh adds `refine_run.sent_mark`: the mark of the text a run sent. The twelfth adds `refine_run.file_path` and `refine_run.file_bytes`: the file `/refine deliver` brought in. The thirteenth adds `refine_run.file_asked_at`: when the phrase asking for the file was sent. The last adds `refine_turn`: one row per later message of a run (`/refine say`).
 pub(crate) const MIGRATIONS: &[&str] = &[
     "
     CREATE TABLE application(
@@ -247,6 +247,22 @@ pub(crate) const MIGRATIONS: &[&str] = &[
         created_by  TEXT NOT NULL,
         deleted_at  TEXT,
         deleted_by  TEXT
+    );
+    ",
+    // The messages after a refine run's first one (`refine.rs`); `turn` 2 is the first of them.
+    "
+    CREATE TABLE refine_turn(
+        id           INTEGER PRIMARY KEY,
+        tag          TEXT NOT NULL,
+        turn         INTEGER NOT NULL,
+        state        TEXT NOT NULL,
+        sent_chars   INTEGER NOT NULL,
+        sent_mark    TEXT,
+        answer_chars INTEGER NOT NULL DEFAULT 0,
+        started_at   INTEGER NOT NULL,
+        ended_at     INTEGER NOT NULL DEFAULT 0,
+        note         TEXT NOT NULL DEFAULT '',
+        UNIQUE (tag, turn)
     );
     ",
 ];
@@ -960,7 +976,7 @@ mod tests {
 
     #[test]
     fn the_third_batch_marks_the_old_collect_at_start_runs_unattended_and_leaves_the_others_asked() {
-        assert_eq!(MIGRATIONS.len(), 17);
+        assert_eq!(MIGRATIONS.len(), 18);
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(MIGRATIONS[0]).unwrap();
         conn.execute_batch(MIGRATIONS[1]).unwrap();

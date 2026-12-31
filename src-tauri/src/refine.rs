@@ -3,9 +3,10 @@
 //!
 //! The smallest form: open the project, send the saved prompt plus the seed as ONE first message (the page has no separate
 //! system turn), wait for the answer and keep it under `consults\<tag>\answer.md` in the data root (`paths.rs`). The chat stays
-//! in the ChatGPT tab for the owner to continue in; the tab is not closed. `/refine deliver [<tag>]` is the way back for the final
+//! in the ChatGPT tab for the owner to continue in; the tab is not closed. `/refine say <tag> <text>` goes on in it from here: each later
+//! message is a row of `refine_turn` and its answer is kept as `answer-NN.md`. `/refine deliver [<tag>]` is the way back for the final
 //! file: it makes ChatGPT deliver it in the run's chat and keeps it under `consults\<tag>\file\` (`page_download.rs` captures the
-//! page's own blob download; observed 2026-12-10). The turns after the first answer are still not brought back.
+//! page's own blob download; observed 2026-12-10).
 //!
 //! The saved prompt is the constant [`PROMPT`] for this slice; letting the owner set it in a row is a later slice.
 //!
@@ -55,7 +56,7 @@ const CHATGPT_URL: &str = "https://chatgpt.com/";
 const WRITTEN: &str = "refine_run.written";
 
 const USAGE: &str =
-    "Use /refine <text>, /refine file <path>, /refine story <KEY>, /refine status [<tag>] or /refine deliver [<tag>] [again]; put project=<name> first to choose the ChatGPT project (default Casement), and attach=<file or folder> (a whole path with no spaces; it may be repeated) to send files with the message.";
+    "Use /refine <text>, /refine file <path>, /refine story <KEY>, /refine status [<tag>], /refine say <tag> <text or file path> (one more message in that run's chat) or /refine deliver [<tag>] [again]; put project=<name> first to choose the ChatGPT project (default Casement), and attach=<file or folder> (a whole path with no spaces; it may be repeated) to send files with the message.";
 /// The text sent to a run's chat to make ChatGPT deliver the file (the saved prompt's own trigger).
 const DELIVER_TEXT: &str = "ok, generar archivo";
 /// The most characters of a run's tag given to `deliver`.
@@ -66,6 +67,7 @@ const CLI_USAGE: &str = "Use casement refine [--project <name>] <file or text>."
 const BUSY: &str = "A refine is running already, or the ChatGPT slots are all taken; try again when one ends. Nothing was sent.";
 const GRANTS: &str = "Turn on `/preference chatgpt.page-read on` and `/preference chatgpt.page-actions on` first; nothing was sent.";
 const NO_DATABASE: &str = "The database is not available; nothing was sent.";
+const BUSY_CHAT: &str = "ChatGPT is still writing in the run's chat; nothing was sent.";
 const SEND_UNCONFIRMED: &str =
     "ChatGPT did not confirm the send: the message box did not empty or the page did not move to a project chat. Check the ChatGPT tab.";
 
@@ -111,6 +113,8 @@ pub(crate) enum Parsed {
     Status { tag: Option<String> },
     /// `deliver [<tag>] [again]`: the file of a run's chat; no tag is the latest run; `again` asks for the file once more.
     Deliver { tag: Option<String>, again: bool },
+    /// `say <tag> <text>` or `say <tag> file <path>`: one more message in a run's chat.
+    Say { tag: String, seed: Seed, attach: Vec<PathBuf> },
     Run {
         project: String,
         seed: Seed,
@@ -195,6 +199,19 @@ fn is_again(word: &str) -> bool {
     word.eq_ignore_ascii_case("again") || word.eq_ignore_ascii_case("otra")
 }
 
+/// A text or `file <path>`, as typed.
+fn seed_words(rest: &str) -> Result<Seed, String> {
+    let (word, tail) = split_word(rest);
+    if word.eq_ignore_ascii_case("file") {
+        let path = tail.trim().trim_matches('"').trim();
+        if path.is_empty() {
+            return Err("Use /refine file <path>; nothing was sent.".into());
+        }
+        return Ok(Seed::File(PathBuf::from(path)));
+    }
+    Ok(Seed::Text(check_seed(rest)?))
+}
+
 /// `/refine`'s words: `[project=<name>] <text>`, `[project=<name>] file <path>` or `status`.
 pub(crate) fn parse_args(args: &str) -> Result<Parsed, String> {
     let mut rest = args.trim();
@@ -251,14 +268,15 @@ pub(crate) fn parse_args(args: &str) -> Result<Parsed, String> {
             Some(_) => bad_tag(),
         };
     }
-    if word.eq_ignore_ascii_case("file") {
-        let path = tail.trim().trim_matches('"').trim();
-        if path.is_empty() {
-            return Err("Use /refine file <path>; nothing was sent.".into());
+    if word.eq_ignore_ascii_case("say") {
+        let (tag, said) = split_word(tail.trim_start());
+        // A mistyped tag is refused: its text would go to a new chat as a seed.
+        if !(is_tag(tag) && tag.len() == ulid::ULID_LEN) {
+            return Err(format!("`say` takes the run's tag first, the {} letters and digits /refine gave when it started; a seed that begins with \"say\" goes in a file. Nothing was sent. {USAGE}", ulid::ULID_LEN));
         }
-        return Ok(Parsed::Run { project, seed: Seed::File(PathBuf::from(path)), attach });
+        return Ok(Parsed::Say { tag: tag.to_ascii_uppercase(), seed: seed_words(said.trim())?, attach });
     }
-    Ok(Parsed::Run { project, seed: Seed::Text(check_seed(rest)?), attach })
+    Ok(Parsed::Run { project, seed: seed_words(rest)?, attach })
 }
 
 /// What `casement refine ...` carries.
@@ -498,7 +516,7 @@ fn no_run_sentence(tag: Option<&str>) -> String {
 }
 
 fn no_chat_sentence(tag: &str) -> String {
-    format!("Refine {tag} has no chat to deliver from (it never reached the send); nothing was sent.")
+    format!("Refine {tag} has no chat (it never reached the send); nothing was sent.")
 }
 
 fn off_chat_sentence() -> &'static str {
@@ -538,7 +556,7 @@ fn not_recorded_sentence(left: bool) -> String {
 }
 
 fn other_chat_sentence() -> &'static str {
-    "The message was sent but the ChatGPT tab is on another chat; nothing was downloaded."
+    "The message was sent but the ChatGPT tab is on another chat; nothing was downloaded or kept."
 }
 
 fn left_chat_sentence() -> &'static str {
@@ -668,12 +686,12 @@ pub(crate) fn sent(conn: &Connection, tag: &str, chat_path: &str, mark: &str) ->
     moved(n, tag, "started")
 }
 
-/// The marks of what the runs sent (state `sent` or `answered`), newest first, at most 20, whatever their project: ChatGPT
+/// The marks of what the runs and their later messages sent, newest first, at most 20, whatever their project: ChatGPT
 /// keeps a sent text as the composer's draft across projects, so a text sent from one project is found in another's box
 /// (B-refine-refuses-its-own-draft-from-another-project: run `01M9TXX8FZACNHG2RWHHZFYMZ1` of Casement, then the box of Unravel).
 pub(crate) fn sent_marks(conn: &Connection) -> Result<Vec<String>, String> {
     let mut statement = conn
-        .prepare("SELECT sent_mark FROM refine_run WHERE sent_mark IS NOT NULL AND state IN ('sent', 'answered') ORDER BY id DESC LIMIT 20")
+        .prepare("SELECT sent_mark FROM (SELECT sent_mark, started_at, id FROM refine_run WHERE sent_mark IS NOT NULL AND state IN ('sent', 'answered') UNION ALL SELECT sent_mark, started_at, id FROM refine_turn WHERE sent_mark IS NOT NULL) ORDER BY started_at DESC, id DESC LIMIT 20")
         .map_err(|e| e.to_string())?;
     let rows = statement.query_map([], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?;
     rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
@@ -699,6 +717,77 @@ pub(crate) fn failed(conn: &Connection, tag: &str, note: &str, at: i64) -> Resul
         )
         .map_err(|e| e.to_string())?;
     moved(n, tag, "started or sent")
+}
+
+/// A row of `refine_turn`: a message after the run's first one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Turn {
+    turn: i64,
+    state: String,
+    sent_chars: i64,
+    answer_chars: i64,
+    started_at: i64,
+    note: String,
+}
+
+/// Records that one more message of run `tag` starts; answers its number, 2 for the first after the run's own.
+fn begin_turn(conn: &Connection, tag: &str, sent_chars: usize, at: i64) -> Result<i64, String> {
+    conn.query_row(
+        "INSERT INTO refine_turn(tag, turn, state, sent_chars, started_at) SELECT ?1, COALESCE(MAX(turn), 1) + 1, 'started', ?2, ?3 FROM refine_turn WHERE tag = ?1 RETURNING turn",
+        params![tag, to_i64(sent_chars)?, at],
+        |r| r.get(0),
+    )
+    .map_err(|e| e.to_string())
+}
+
+fn turn_sent(conn: &Connection, tag: &str, turn: i64, mark: &str) -> Result<(), String> {
+    let n = conn
+        .execute(
+            "UPDATE refine_turn SET state = 'sent', sent_mark = ?3 WHERE tag = ?1 AND turn = ?2 AND state = 'started'",
+            params![tag, turn, mark],
+        )
+        .map_err(|e| e.to_string())?;
+    moved(n, tag, "started")
+}
+
+fn turn_answered(conn: &Connection, tag: &str, turn: i64, answer_chars: usize, at: i64) -> Result<(), String> {
+    let n = conn
+        .execute(
+            "UPDATE refine_turn SET state = 'answered', answer_chars = ?3, ended_at = ?4 WHERE tag = ?1 AND turn = ?2 AND state = 'sent'",
+            params![tag, turn, to_i64(answer_chars)?, at],
+        )
+        .map_err(|e| e.to_string())?;
+    moved(n, tag, "sent")
+}
+
+fn turn_failed(conn: &Connection, tag: &str, turn: i64, note: &str, at: i64) -> Result<(), String> {
+    let n = conn
+        .execute(
+            "UPDATE refine_turn SET state = 'failed', note = ?3, ended_at = ?4 WHERE tag = ?1 AND turn = ?2 AND state IN ('started', 'sent')",
+            params![tag, turn, note, at],
+        )
+        .map_err(|e| e.to_string())?;
+    moved(n, tag, "started or sent")
+}
+
+/// The newest later message of run `tag`.
+fn last_turn(conn: &Connection, tag: &str) -> Result<Option<Turn>, String> {
+    conn.query_row(
+        "SELECT turn, state, sent_chars, answer_chars, started_at, note FROM refine_turn WHERE tag = ?1 ORDER BY turn DESC LIMIT 1",
+        params![tag],
+        |r| {
+            Ok(Turn {
+                turn: r.get(0)?,
+                state: r.get(1)?,
+                sent_chars: r.get(2)?,
+                answer_chars: r.get(3)?,
+                started_at: r.get(4)?,
+                note: r.get(5)?,
+            })
+        },
+    )
+    .optional()
+    .map_err(|e| e.to_string())
 }
 
 const ROW_SELECT: &str = "SELECT tag, project, seed_chars, prompt_chars, state, chat_path, answer_chars, started_at, ended_at, note, COALESCE(file_path, ''), COALESCE(file_bytes, 0), COALESCE(file_asked_at, '') FROM refine_run";
@@ -808,25 +897,42 @@ pub(crate) fn status_text(row: Option<&Row>) -> String {
     format!("Refine {}: {}, {}.", r.tag, r.state, parts.join(", "))
 }
 
-/// Keeps the answer whole as `<folder>\answer.md`, through a temporary file.
-pub(crate) fn keep_answer(folder: &Path, answer: &str) -> Result<(), String> {
+/// The file of the answer to message `turn` of a run.
+fn answer_file(turn: i64) -> String {
+    if turn < 2 {
+        "answer.md".into()
+    } else {
+        format!("answer-{turn:02}.md")
+    }
+}
+
+/// What `/refine status` adds for the run's newest later message.
+fn turn_text(t: &Turn, folder: &Path) -> String {
+    let end = match t.state.as_str() {
+        "answered" => format!("answered ({} characters), kept in {}", t.answer_chars, folder.join(answer_file(t.turn)).display()),
+        "failed" => format!("failed, note {}", t.note),
+        "sent" => "sent, its answer has not arrived".into(),
+        _ => "not sent yet".into(),
+    };
+    format!(" Message {} ({} characters, {}): {end}.", t.turn, t.sent_chars, when(t.started_at))
+}
+
+/// Keeps the answer to message `turn` whole in `folder`, through a temporary file.
+pub(crate) fn keep_answer(folder: &Path, turn: i64, answer: &str) -> Result<(), String> {
     std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
     let part = folder.join("answer.part");
     std::fs::write(&part, answer).map_err(|e| e.to_string())?;
-    std::fs::rename(&part, folder.join("answer.md")).map_err(|e| e.to_string())
+    std::fs::rename(&part, folder.join(answer_file(turn))).map_err(|e| e.to_string())
 }
 
 fn now_secs() -> i64 {
     chrono::Utc::now().timestamp()
 }
 
-fn write_db(app: &AppHandle, work: impl FnOnce(&Connection) -> Result<(), String>) -> Result<(), String> {
+fn write_db<T>(app: &AppHandle, work: impl FnOnce(&Connection) -> Result<T, String>) -> Result<T, String> {
     let broker = app.try_state::<Arc<Broker>>().ok_or("the database is not available")?;
     let stamp = crate::app_state::stamp_now();
-    broker.shell_write(crate::app_state::DOMAIN, &format!("refine-{stamp}"), WRITTEN, |conn| {
-        work(conn)?;
-        Ok(((), 1))
-    })
+    broker.shell_write(crate::app_state::DOMAIN, &format!("refine-{stamp}"), WRITTEN, |conn| Ok((work(conn)?, 1)))
 }
 
 // ---- the run ---------------------------------------------------------------------------------------------------------------
@@ -1189,46 +1295,52 @@ fn attach_files(page: &Webview, files: &[PathBuf]) -> Result<(), Fail> {
     Ok(())
 }
 
+/// Leaves the message box empty, or refuses: a draft is a person's and is never touched; only a text an earlier run sent (ChatGPT puts
+/// it back as the composer's draft, in any project), recognised by its count and hashes, is cleared. Answers whether one was.
+fn free_box(app: &AppHandle, page: &Webview) -> Result<bool, Fail> {
+    let first = read_box(page)?;
+    if first.n == 0 {
+        return Ok(false);
+    }
+    let marks = read_marks(app);
+    if !own_leftover(&first.mark(), &marks) {
+        // Counts and checksums only: why a text was not taken as this command's own is read from the log.
+        eprintln!("casement refine: the box holds {} and the sent marks are [{}]", first.mark(), marks.join(", "));
+        return Err(fail("box-not-empty", box_held_sentence(first.n)));
+    }
+    clear_leftover(page, &first)?;
+    Ok(true)
+}
+
+/// [`fill_and_send`]; what was typed and not sent is taken out again, and a text anyone else added is left
+/// (B-refine-leaves-a-partial-insert-after-a-failed-run).
+fn send_message(page: &Webview, message: &str) -> Result<String, Fail> {
+    let mut typed = 0usize;
+    fill_and_send(page, message, &mut typed).map_err(|mut f| {
+        let own = message.get(..typed).unwrap_or_default();
+        if !own.is_empty() && clear_own(page, own) == BoxAfter::Cleared {
+            f.sentence.push_str(TYPED_CLEARED);
+        }
+        f
+    })
+}
+
 fn run(app: &AppHandle, tag: &str, project: &str, message: &str, files: &[PathBuf]) -> Result<String, Fail> {
     let (page, _lease) = chatgpt_page(app, &format!("refine {tag}"))?;
     open_project(&page, project)?;
     // The page listed the account's projects and opened this one: the application is signed in
     // (BUGS `B-control-cannot-tell-whether-an-application-is-signed-in`).
     crate::app_state::note_signed_in(app, "chatgpt");
-    // A draft is a person's and is never touched; only a text an earlier run sent (ChatGPT puts it back as the composer's
-    // draft, in any project), recognised by its count and hashes, is cleared.
-    let first = read_box(&page)?;
-    let mut cleared = false;
-    if first.n != 0 {
-        let marks = read_marks(app);
-        if !own_leftover(&first.mark(), &marks) {
-            // Counts and checksums only: why a text was not taken as this command's own is read from the log.
-            eprintln!("casement refine: the box holds {} and the sent marks are [{}]", first.mark(), marks.join(", "));
-            return Err(fail("box-not-empty", box_held_sentence(first.n)));
-        }
-        clear_leftover(&page, &first)?;
-        cleared = true;
-    }
+    let cleared = free_box(app, &page)?;
     let before = answers(&page).map_err(|e| fail("box-read", format!("ChatGPT's page could not be read ({e}); nothing was sent.")))?;
     attach_files(&page, files)?;
-    let mut typed = 0usize;
-    let path = match fill_and_send(&page, message, &mut typed) {
-        Ok(path) => path,
-        Err(mut f) => {
-            // What this run typed and did not send is taken out again; a text anyone else added is left (B-refine-leaves-a-partial-insert-after-a-failed-run).
-            let own = message.get(..typed).unwrap_or_default();
-            if !own.is_empty() && clear_own(&page, own) == BoxAfter::Cleared {
-                f.sentence.push_str(TYPED_CLEARED);
-            }
-            return Err(f);
-        }
-    };
+    let path = send_message(&page, message)?;
     let mark = mark_of(message);
     write_db(app, |conn| sent(conn, tag, &path, &mark)).map_err(|e| fail("row", format!("The run's row could not be updated ({e}).")))?;
     let text =
         answer(&page, before).map_err(|e| fail("no-answer", format!("No answer was kept ({e}); the chat is in the ChatGPT tab.")))?;
     let chars = text.chars().count();
-    keep_answer(&root().join(tag), &text)
+    keep_answer(&root().join(tag), 1, &text)
         .map_err(|e| fail("keep", format!("The answer arrived but could not be kept ({e}); it is in the ChatGPT tab.")))?;
     write_db(app, |conn| answered(conn, tag, chars, now_secs()))
         .map_err(|e| fail("row", format!("The run's row could not be updated ({e}).")))?;
@@ -1365,6 +1477,59 @@ fn keep_file(app: &AppHandle, page: &Webview, tag: &str, chat: &str) -> Result<S
     }
 }
 
+/// How many answers the chat shows, as `answers` counts them, and whether ChatGPT is still writing.
+const SETTLED_JS: &str = r#"({n:[...document.querySelectorAll('[data-response-body]')].filter(e=>e.textContent.trim()).length,busy:[...document.querySelectorAll('button')].some(b=>b.getAttribute('aria-label')==='Stop')})"#;
+
+/// How many answers the run's chat shows once two readings agree and nothing is being written, at most a minute: a chat that is
+/// still loading shows them bit by bit, and an old answer that appears late would be taken as the new one.
+fn settled(page: &Webview) -> Result<u64, Fail> {
+    let until = Instant::now() + READY;
+    let mut seen = 0;
+    loop {
+        let v =
+            eval(page, SETTLED_JS).map_err(|e| fail("box-read", format!("ChatGPT's page could not be read ({e}); nothing was sent.")))?;
+        let busy = v["busy"] != Value::Bool(false);
+        let n = if busy { 0 } else { crate::page_download::number_of(&v["n"]).unwrap_or(0) };
+        if n > 0 && n == seen {
+            return Ok(n);
+        }
+        seen = n;
+        if Instant::now() > until {
+            return Err(if busy { fail("busy-chat", BUSY_CHAT) } else { fail("empty-chat", empty_chat_sentence()) });
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+}
+
+/// Sends message `turn` in run `tag`'s chat and keeps its answer.
+fn say_more(app: &AppHandle, tag: &str, chat: &str, turn: i64, message: &str, files: &[PathBuf]) -> Result<String, Fail> {
+    let row = |e: String| fail("row", format!("The message's row could not be updated ({e})."));
+    let (page, _lease) = chatgpt_page(app, &format!("refine {tag}"))?;
+    open_chat(&page, chat)?;
+    let before = settled(&page)?;
+    let cleared = free_box(app, &page)?;
+    attach_files(&page, files)?;
+    on_chat(&page, chat)?;
+    let path = send_message(&page, message)?;
+    let mark = mark_of(message);
+    write_db(app, |conn| turn_sent(conn, tag, turn, &mark)).map_err(row)?;
+    if path != chat {
+        return Err(fail("other-chat", other_chat_sentence()));
+    }
+    let text =
+        answer(&page, before).map_err(|e| fail("no-answer", format!("No answer was kept ({e}); the chat is in the ChatGPT tab.")))?;
+    let (chars, folder) = (text.chars().count(), root().join(tag));
+    keep_answer(&folder, turn, &text)
+        .map_err(|e| fail("keep", format!("The answer arrived but could not be kept ({e}); it is in the ChatGPT tab.")))?;
+    write_db(app, |conn| turn_answered(conn, tag, turn, chars, now_secs())).map_err(row)?;
+    let kept = folder.join(answer_file(turn));
+    Ok(format!(
+        "Refine {tag}: message {turn} sent, answered ({chars} characters), kept in {}.{}",
+        kept.display(),
+        if cleared { CLEARED } else { "" }
+    ))
+}
+
 /// Brings the file of run `tag`'s chat `chat`: when the last answer already holds exactly one file, it is downloaded; else
 /// "ok, generar archivo" is sent once (the box must be empty) and the answer is waited for.
 ///
@@ -1414,14 +1579,59 @@ fn deliver(app: &AppHandle, tag: &str, chat: &str, asked_at: &str, again: bool) 
     keep_file(app, &page, tag, chat)
 }
 
-/// Starts a delivery on a thread of its own: checks the grants, finds the run and takes the one slot.
-fn start_deliver(app: &AppHandle, tag: Option<&str>, again: bool) -> Result<String, String> {
+/// Refuses unless the person let Casement read and act in the ChatGPT page.
+fn granted(app: &AppHandle) -> Result<(), String> {
     let grants = app
         .try_state::<crate::theme::Store>()
         .and_then(|s| s.0.lock().ok().map(|p| (p.site_capability("chatgpt", "page_read"), p.site_capability("chatgpt", "page_actions"))));
-    if grants != Some((true, true)) {
-        return Err(GRANTS.into());
+    if grants == Some((true, true)) {
+        Ok(())
+    } else {
+        Err(GRANTS.into())
     }
+}
+
+/// The text of a seed, read and checked.
+fn seed_text(seed: Seed) -> Result<String, String> {
+    match seed {
+        Seed::Text(text) => check_seed(&text),
+        Seed::File(path) => read_seed(&path),
+    }
+}
+
+/// Starts one more message in run `tag`'s chat on a thread of its own. Answers the sentence for a message that started, or the refusal.
+fn start_say(app: &AppHandle, tag: &str, seed: Seed, attach: &[PathBuf]) -> Result<String, String> {
+    granted(app)?;
+    let files = attached(attach)?;
+    let message = seed_text(seed)?;
+    crate::composer_screen(&message)?;
+    let broker = app.try_state::<Arc<Broker>>().ok_or_else(|| NO_DATABASE.to_owned())?;
+    let found = broker
+        .shell_read(crate::app_state::DOMAIN, |conn| run_for_delivery(conn, Some(tag)))
+        .map_err(|_| "The refine runs could not be read; nothing was sent.".to_owned())?;
+    let Some((_, project, stored)) = found else { return Err(no_run_sentence(Some(tag))) };
+    let chat = chat_path(&stored).ok_or_else(|| no_chat_sentence(tag))?;
+    let held = Held::take().ok_or_else(|| BUSY.to_owned())?;
+    let turn = write_db(app, |conn| begin_turn(conn, tag, message.chars().count(), now_secs())).map_err(|_| NO_DATABASE.to_owned())?;
+    let sentence =
+        format!("Refine {tag}: message {turn} goes to its chat in project {project}; /refine status {tag} says when its answer is kept.");
+    let (app, tag) = (app.clone(), tag.to_owned());
+    std::thread::spawn(move || {
+        let _held = held;
+        let text = say_more(&app, &tag, &chat, turn, &message, &files).unwrap_or_else(|f| {
+            if let Err(e) = write_db(&app, |conn| turn_failed(conn, &tag, turn, f.note, now_secs())) {
+                eprintln!("refine: {e}");
+            }
+            f.sentence
+        });
+        say(&app, &text);
+    });
+    Ok(sentence)
+}
+
+/// Starts a delivery on a thread of its own: checks the grants, finds the run and takes the one slot.
+fn start_deliver(app: &AppHandle, tag: Option<&str>, again: bool) -> Result<String, String> {
+    granted(app)?;
     let broker = app.try_state::<Arc<Broker>>().ok_or_else(|| NO_DATABASE.to_owned())?;
     let found = broker
         .shell_read(crate::app_state::DOMAIN, |conn| run_for_delivery(conn, tag))
@@ -1453,17 +1663,9 @@ pub(crate) fn say(app: &AppHandle, text: &str) {
 /// Starts a run on a thread of its own: checks the grants, reads and screens the seed, takes the one slot and writes the row.
 /// Answers the sentence for a run that started, or the refusal.
 pub(crate) fn start_run(app: &AppHandle, project: &str, seed: Seed, attach: Vec<PathBuf>, reply: Option<String>) -> Result<String, String> {
-    let grants = app
-        .try_state::<crate::theme::Store>()
-        .and_then(|s| s.0.lock().ok().map(|p| (p.site_capability("chatgpt", "page_read"), p.site_capability("chatgpt", "page_actions"))));
-    if grants != Some((true, true)) {
-        return Err(GRANTS.into());
-    }
+    granted(app)?;
     let files = attached(&attach)?;
-    let seed = match seed {
-        Seed::Text(text) => check_seed(&text)?,
-        Seed::File(path) => read_seed(&path)?,
-    };
+    let seed = seed_text(seed)?;
     let message = message(&seed);
     crate::composer_screen(&message)?;
     let held = Held::take().ok_or_else(|| BUSY.to_owned())?;
@@ -1503,12 +1705,19 @@ pub(crate) fn status_answer(tag: Option<&str>, row: Option<&Row>) -> String {
 
 fn status(app: &AppHandle, tag: Option<&str>) -> String {
     let Some(broker) = app.try_state::<Arc<Broker>>() else { return NO_DATABASE.replace("; nothing was sent", "") };
-    let read = broker.shell_read(crate::app_state::DOMAIN, |conn| match tag {
-        Some(tag) => row_of(conn, tag),
-        None => last(conn),
+    let read = broker.shell_read(crate::app_state::DOMAIN, |conn| {
+        let row = match tag {
+            Some(tag) => row_of(conn, tag),
+            None => last(conn),
+        }?;
+        let turn = row.as_ref().map_or(Ok(None), |r| last_turn(conn, &r.tag))?;
+        Ok((row, turn))
     });
     match read {
-        Ok(row) => status_answer(tag, row.as_ref()),
+        Ok((row, turn)) => {
+            let later = row.as_ref().zip(turn).map(|(r, t)| turn_text(&t, &root().join(&r.tag)));
+            status_answer(tag, row.as_ref()) + &later.unwrap_or_default()
+        }
         Err(_) => "The refine runs could not be read.".into(),
     }
 }
@@ -1519,6 +1728,7 @@ pub(crate) fn start(app: &AppHandle, args: &str) -> String {
         Err(e) => e,
         Ok(Parsed::Status { tag }) => status(app, tag.as_deref()),
         Ok(Parsed::Deliver { tag, again }) => start_deliver(app, tag.as_deref(), again).unwrap_or_else(|e| e),
+        Ok(Parsed::Say { tag, seed, attach }) => start_say(app, &tag, seed, &attach).unwrap_or_else(|e| e),
         Ok(Parsed::Run { project, seed, attach }) => start_run(app, &project, seed, attach, None).unwrap_or_else(|e| e),
         Ok(Parsed::Story { project, key }) => crate::refine_story::start(app, &project, &key),
     }
@@ -1708,6 +1918,54 @@ mod tests {
         assert!(matches!(parse_args("status a-b").unwrap(), Parsed::Run { .. }));
         assert!(matches!(parse_args("status of the app").unwrap(), Parsed::Run { .. }));
         assert!(matches!(parse_args("files are many").unwrap(), Parsed::Run { seed: Seed::Text(_), .. }));
+    }
+
+    #[test]
+    fn say_takes_the_tag_of_a_run_and_a_text_or_a_file_and_never_becomes_a_new_seed() {
+        let tag = ulid::Ulid::new().to_string();
+        assert_eq!(
+            parse_args(&format!("say {tag}  ok, sigue con el punto 2 ")).unwrap(),
+            Parsed::Say { tag: tag.clone(), seed: Seed::Text("ok, sigue con el punto 2".into()), attach: vec![] }
+        );
+        assert_eq!(
+            parse_args(&format!("attach=C:\\a.md SAY {} file C:\\a b\\next.md", tag.to_lowercase())).unwrap(),
+            Parsed::Say { tag: tag.clone(), seed: Seed::File(PathBuf::from("C:\\a b\\next.md")), attach: vec![PathBuf::from("C:\\a.md")] }
+        );
+        for bad in [
+            "say".to_owned(),
+            "say hello to them".into(),
+            format!("say {} hola", &tag[1..]),
+            format!("say {tag}"),
+            format!("say {tag} file"),
+        ] {
+            assert!(parse_args(&bad).unwrap_err().to_lowercase().contains("nothing was sent"), "{bad}");
+        }
+        assert!(matches!(parse_args("saying it again").unwrap(), Parsed::Run { .. }));
+        assert!(USAGE.contains("/refine say <tag> <text or file path>"));
+    }
+
+    #[test]
+    fn each_later_message_has_its_own_number_state_mark_and_file() {
+        let conn = migrated();
+        begin(&conn, "T1", "Casement", 1, 1, 1).unwrap();
+        sent(&conn, "T1", "/g/g-p-a/c/one", "1:1").unwrap();
+        assert_eq!(last_turn(&conn, "T1").unwrap(), None);
+        assert_eq!(begin_turn(&conn, "T1", 24, 1_765_400_000).unwrap(), 2);
+        assert!(turn_answered(&conn, "T1", 2, 9, 3).is_err(), "nothing was sent yet");
+        turn_sent(&conn, "T1", 2, "2:2").unwrap();
+        turn_answered(&conn, "T1", 2, 900, 3).unwrap();
+        let folder = Path::new("C:\\consults\\T1");
+        assert_eq!(
+            turn_text(&last_turn(&conn, "T1").unwrap().unwrap(), folder),
+            " Message 2 (24 characters, 2025-12-10 20:53 UTC): answered (900 characters), kept in C:\\consults\\T1\\answer-02.md."
+        );
+        assert_eq!(begin_turn(&conn, "T1", 5, 1_765_400_001).unwrap(), 3);
+        assert_eq!(begin_turn(&conn, "T2", 5, 4).unwrap(), 2, "another run counts its own");
+        turn_failed(&conn, "T1", 3, "busy-chat", 5).unwrap();
+        assert!(turn_failed(&conn, "T1", 2, "late", 6).is_err(), "an answered message stays answered");
+        assert!(turn_text(&last_turn(&conn, "T1").unwrap().unwrap(), folder).ends_with("failed, note busy-chat."));
+        assert_eq!(sent_marks(&conn).unwrap(), ["2:2", "1:1"], "ChatGPT may give any sent text back as a draft");
+        assert_eq!(row_of(&conn, "T1").unwrap().unwrap().state, "sent", "the run's own row is not touched");
     }
 
     #[test]
@@ -1966,7 +2224,7 @@ mod tests {
     #[test]
     fn the_answer_is_kept_whole_in_its_runs_folder() {
         let dir = std::env::temp_dir().join(format!("casement-refine-keep-{}", ulid::Ulid::new())).join("TAG");
-        keep_answer(&dir, "la respuesta").unwrap();
+        keep_answer(&dir, 1, "la respuesta").unwrap();
         assert_eq!(std::fs::read_to_string(dir.join("answer.md")).unwrap(), "la respuesta");
         assert!(!dir.join("answer.part").exists());
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());

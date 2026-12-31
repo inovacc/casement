@@ -241,6 +241,9 @@ pub(crate) fn refusal(line: &str, reply: Option<&str>) -> Option<String> {
     if let Some(broken) = broken_refusal(line) {
         return Some(broken);
     }
+    if let Some(path) = path_refusal(line, std::env::var_os("MSYSTEM").is_some()) {
+        return Some(path);
+    }
     reply.filter(|name| !takes_answers(name)).map(|name| format!("the reply name {name:?} takes a-z, 0-9, - and _, 40 at most"))
 }
 
@@ -283,6 +286,17 @@ pub(crate) fn broken_refusal(line: &str) -> Option<String> {
     let lost = intake::check(line, intake::Language::Unknown).replacement_chars;
     (lost > 0).then(|| {
         format!("the line holds {lost} broken characters (U+FFFD): it was not written in UTF-8 by its sender, and it was not delivered")
+    })
+}
+
+/// The refusal of a line that begins with a path when Git Bash (`git_bash`: it sets MSYSTEM) started this process: it writes a command
+/// such as `/refine status` as `C:/Program Files/Git/refine status`, and Lumi took that for a question and answered something else
+/// (BUGS B-git-bash-turns-a-command-into-a-path).
+fn path_refusal(line: &str, git_bash: bool) -> Option<String> {
+    let line = line.trim_start().as_bytes();
+    let path = line.len() > 2 && line[0].is_ascii_alphabetic() && &line[1..3] == b":/";
+    (git_bash && path).then(|| {
+        "the line begins with a path: Git Bash turns a leading / into the folder it is installed in; send it again with MSYS_NO_PATHCONV=1 before the command, or put a word before the path if a path is meant".to_owned()
     })
 }
 
@@ -553,6 +567,17 @@ mod tests {
         assert!(broken_refusal("mensajer\u{FFFD}a de p\u{FFFD}gina").unwrap().contains("2 broken characters"));
         assert_eq!(broken_refusal("/kb about día"), None);
         assert_eq!(broken_refusal("/tab run https://a.test/?a=b"), None);
+    }
+
+    #[test]
+    fn a_command_that_git_bash_turned_into_a_path_is_refused() {
+        for line in ["C:/Program Files/Git/refine status", " d:/scoop/git/tab url", "C:/x"] {
+            assert!(path_refusal(line, true).unwrap().contains("MSYS_NO_PATHCONV=1"), "{line}");
+            assert_eq!(path_refusal(line, false), None, "another shell writes what was typed: {line}");
+        }
+        for line in ["/refine status", "lee C:/notas/a.md", "C:", "http://a.test/", "a:b", ""] {
+            assert_eq!(path_refusal(line, true), None, "{line}");
+        }
     }
 
     #[test]
