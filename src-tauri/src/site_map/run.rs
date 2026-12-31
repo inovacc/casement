@@ -111,6 +111,12 @@ struct TabVisit {
 pub(crate) const NO_ANSWER: &str = "the page did not answer";
 
 pub(crate) fn eval(page: &Webview, script: &str) -> Result<Value, String> {
+    crate::rest::touch(page.label());
+    read(page, script)
+}
+
+/// [`eval`] for the look at an unused tab, which is no use of it (`rest.rs`).
+pub(crate) fn read(page: &Webview, script: &str) -> Result<Value, String> {
     let (tx, rx) = mpsc::channel::<String>();
     page.eval_with_callback(script, move |json| {
         let _ = tx.send(json);

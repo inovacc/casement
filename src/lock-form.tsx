@@ -6,7 +6,10 @@
 import { useEffect, useRef, useState, type ReactElement } from "react";
 import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
+import { CARDS } from "./card-texts";
 import { inWords } from "./errors";
+import { hostLocale } from "./host-texts";
+import { cardOpens, useOneCard } from "./one-card";
 
 const OPEN = "casement-lock-form";
 
@@ -21,14 +24,9 @@ export function openLockForm(ask: LockAsk): void {
   window.dispatchEvent(new CustomEvent<LockAsk>(OPEN, { detail: ask }));
 }
 
-const TITLES: Record<LockAsk["mode"], string> = {
-  pin: "Lock: set or change the PIN",
-  clear: "Lock: remove the PIN",
-  off: "Lock: take the lock off",
-  unlock: "Lock: unlock for this run",
-};
-
 export function LockForm() {
+  const c = CARDS[hostLocale()];
+  const t = c.lock;
   const [asked, setAsked] = useState<LockAsk | null>(null);
   const [info, setInfo] = useState("");
   const [busy, setBusy] = useState(false);
@@ -39,10 +37,14 @@ export function LockForm() {
   const pin = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    const on = (e: Event) => { setAsked((e as CustomEvent<LockAsk>).detail); setInfo(""); };
+    const on = (e: Event) => { cardOpens("lock"); setAsked((e as CustomEvent<LockAsk>).detail); setInfo(""); };
     window.addEventListener(OPEN, on);
     return () => window.removeEventListener(OPEN, on);
   }, []);
+  useOneCard("lock", () => {
+    for (const box of [current, fresh, again, pin]) if (box.current) box.current.value = "";
+    setAsked(null);
+  });
   // Whether a PIN exists decides whether the card asks for the current one.
   useEffect(() => {
     if (asked?.mode !== "pin") return;
@@ -65,7 +67,7 @@ export function LockForm() {
 
   const list = document.querySelector(".lumi-messages");
   const place = (node: ReactElement) => (list ? createPortal(node, list) : node);
-  const note = (text: string) => place(<div className="lumi-msg lumi-msg--lumi vault-login"><span className="lumi-local__mark">From the app, not from the AI</span><p className="lumi-local__text">{text}</p></div>);
+  const note = (text: string) => place(<div className="lumi-msg lumi-msg--lumi vault-login"><span className="lumi-local__mark">{c.mark}</span><p className="lumi-local__text">{text}</p></div>);
   if (asked === null) return info ? note(info) : null;
 
   const boxes = [current, fresh, again, pin];
@@ -88,12 +90,12 @@ export function LockForm() {
   const submit = async () => {
     if (asked.mode === "pin") {
       const next = fresh.current?.value ?? "";
-      if (next !== (again.current?.value ?? "")) { empty(); setInfo("The two new PINs are not the same."); return; }
+      if (next !== (again.current?.value ?? "")) { empty(); setInfo(t.differ); return; }
       await send("lock_set_pin", { current: hasPin ? (current.current?.value ?? "") : null, newPin: next });
       return;
     }
     const typed = pin.current?.value ?? "";
-    if (!typed) { setInfo("Type the PIN."); return; }
+    if (!typed) { setInfo(t.needsPin); return; }
     if (asked.mode === "clear") await send("lock_clear_pin", { pin: typed });
     else await send(asked.mode === "off" ? "lock_off" : "lock_unlock", { application: asked.application, account: asked.account, pin: typed });
   };
@@ -101,20 +103,20 @@ export function LockForm() {
   const what = asked.mode === "off" || asked.mode === "unlock" ? `${asked.label}${asked.account ? ` · ${asked.account}` : ""}` : null;
   return (
     place(<form className="lumi-msg lumi-msg--lumi vault-login" autoComplete="off" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
-      <span className="lumi-local__mark">From the app, not from the AI</span>
-      <div className="vault-login__title">{TITLES[asked.mode]}{what ? `: ${what}` : ""}</div>
-      <div className="vault-login__note">Typed here, checked by Casement: never sent to Lumi, the model, the chat or a log. A new PIN is 6 to 12 digits. It opens what you locked and approves the changes Lumi proposes; one set earlier only opens, until you set it again.</div>
+      <span className="lumi-local__mark">{c.mark}</span>
+      <div className="vault-login__title">{t.titles[asked.mode]}{what ? `: ${what}` : ""}</div>
+      <div className="vault-login__note">{t.kept}</div>
       {asked.mode === "pin" ? (<>
-        {hasPin && <label>Current PIN <input ref={current} className="vault-login__field" type="password" inputMode="numeric" autoComplete="off" /></label>}
-        <label>New PIN <input ref={fresh} className="vault-login__field" type="password" inputMode="numeric" autoComplete="new-password" /></label>
-        <label>New PIN again <input ref={again} className="vault-login__field" type="password" inputMode="numeric" autoComplete="new-password" /></label>
+        {hasPin && <label>{t.current} <input ref={current} className="vault-login__field" type="password" inputMode="numeric" autoComplete="off" /></label>}
+        <label>{t.fresh} <input ref={fresh} className="vault-login__field" type="password" inputMode="numeric" autoComplete="new-password" /></label>
+        <label>{t.again} <input ref={again} className="vault-login__field" type="password" inputMode="numeric" autoComplete="new-password" /></label>
       </>) : (
         <label>PIN <input ref={pin} className="vault-login__field" type="password" inputMode="numeric" autoComplete="off" /></label>
       )}
       {info && <div className="vault-login__info">{info}</div>}
       <div className="vault-login__buttons">
-        <button type="button" className="lumi-btn" onClick={close} disabled={busy}>Cancel</button>
-        <button type="submit" className="lumi-btn lumi-btn--accent" disabled={busy}>{asked.mode === "unlock" ? "Unlock" : "Done"}</button>
+        <button type="button" className="lumi-btn" onClick={close} disabled={busy}>{c.cancel}</button>
+        <button type="submit" className="lumi-btn lumi-btn--accent" disabled={busy}>{asked.mode === "unlock" ? t.unlock : t.done}</button>
       </div>
     </form>)
   );

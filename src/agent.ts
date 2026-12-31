@@ -35,6 +35,11 @@ export async function answerLine(host: PanelHost, text: string): Promise<string>
   if (name === "help" && !host.commands?.some((c) => c.name === "help" || c.aliases.includes("help"))) {
     return args ? usageOf(host, args) : helpText(host);
   }
+  // `/setup` is the panel's own command, not one of the list: its card is opened for the person, who pastes the key in it.
+  if (name === "setup" && host.openSetup) {
+    host.openSetup();
+    return "The card for the platform key is open in Lumi's panel. Only the person writes the key, in that card.";
+  }
   const command = host.commands?.find((c) => c.name === name || c.aliases.includes(name));
   if (!command) return `Unknown command /${name}. ${helpText(host)}`;
   // A command that would open a person's file dialog waits with no one to answer it (B-google-cliente-waits-silently-on-a-file-dialog):
@@ -57,6 +62,7 @@ export function dialogRefusal(command: string, args: string): string | undefined
 export function usageOf(host: PanelHost, asked: string): string {
   const name = asked.trim().split(/\s+/)[0].replace(/^\//, "").toLocaleLowerCase();
   if (name === "agent") return "/agent status | /agent cancel <n> | /agent clean [confirm]";
+  if (name === "setup" && host.openSetup) return "/setup";
   if (name === "debug" && host.debugMode) return "/debug on | /debug off | /debug status";
   const command = host.commands?.find((c) => c.name === name || c.aliases.includes(name));
   if (!command) return `Unknown command /${name}. ${helpText(host)}`;
@@ -67,7 +73,7 @@ export function usageOf(host: PanelHost, asked: string): string {
 /** The commands a line through `casement --lumi` can run, by name. */
 export function helpText(host: PanelHost): string {
   const names = (host.commands ?? []).map((c) => `/${c.name}`).sort();
-  const own = ["/agent status", "/agent cancel <n>", "/agent clean [confirm]", ...(host.debugMode ? ["/debug on|off|status"] : [])];
+  const own = [...(host.openSetup ? ["/setup"] : []), "/agent status", "/agent cancel <n>", "/agent clean [confirm]", ...(host.debugMode ? ["/debug on|off|status"] : [])];
   return `Through casement --lumi: ${[...names, ...own].join(", ")}, or a plain question. /help <command> says how one is used.`;
 }
 

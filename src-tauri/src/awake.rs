@@ -35,6 +35,11 @@ fn count(held: &mut HashMap<String, u32>, label: &str, more: bool) -> bool {
     last
 }
 
+/// Whether work holds the page `label` now.
+pub(crate) fn held(label: &str) -> bool {
+    HELD.lock().unwrap_or_else(PoisonError::into_inner).contains_key(label)
+}
+
 fn turn(page: &Webview, on: bool) {
     // The lock is kept while the engine is asked, so that a release and a hold of the same moment reach it in this order.
     let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);

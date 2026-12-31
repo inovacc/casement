@@ -30,6 +30,7 @@ import { voice } from "./voice";
 import { appMentions, type NamedApp } from "./mentions";
 import { jobNotes } from "./jobs";
 import { dropNotes } from "./drop";
+import { putQuote, type Quote } from "./quote";
 import { DIAGNOSE_ACT_USAGE, parseAct, splitCommand } from "./diagnose";
 import { parseSchedule, SCHEDULE_USAGE } from "./schedule";
 import { appNames, completeApp, pickTarget, type AppRow } from "./sites";
@@ -149,6 +150,12 @@ const host: PanelHost = {
     const offJobs = jobNotes(listener);
     // A file dropped on the panel (`src/drop.ts`): a recording starts `/kb video`, minutes or a transcript `/kb add file`.
     const offDrop = dropNotes(listener);
+    // The right click of a page (`src-tauri/src/page_menu.rs`): what was marked goes to the question box; a tool that could not do its part says so.
+    const pageMenu = (text: string) => listener({ kind: "show", note: { id: "page-menu", text, mark: hostTexts().pageMenu.mark } });
+    const offQuote = subscribe<Quote>("page-quote", (quote) => {
+      void putQuote(quote).then((why) => why && pageMenu(hostTexts().pageMenu[why]));
+    });
+    const offCopy = subscribe<string>("page-menu-failed", (why) => pageMenu(hostTexts().pageMenu.failed(why)));
     // The vault at a sign-in page (`src-tauri/src/vault/fill.rs`): it filled the form, or the page has no login saved and one can be. A host and an entry name, never a value.
     // A bank's page loaded and the vault holds nothing for that bank: the form is offered by itself.
     const offBank = subscribe<Bank>("vault-bank-offer", (bank) => openVaultBank(bank));
@@ -159,6 +166,8 @@ const host: PanelHost = {
       offAgent();
       offJobs();
       offDrop();
+      offQuote();
+      offCopy();
       offBank();
       offVault();
       offRuntimes();
@@ -447,7 +456,7 @@ Use /app <name> [words], or /app close <name>.`;
       name: "tab",
       aliases: [],
       line: "Says the address the active tab's page is on now, read from the page itself.",
-      usage: "/tab new [address] | list | url | text [<number>|@<app>] [from <character>] | look | dom [@<app>] | images [@<app>] [#tag ...] | find <text> | run [@<app>] <javascript> | file [@<app>] <path> | downloads [[@<app>] to <folder>|default] | reload [@<app>] | allow camera|microphone",
+      usage: "/tab new [address] | list | rest [on|off|<minutes> [<minutes>]] | url | text [<number>|@<app>] [from <character>] | look | dom [@<app>] | images [@<app>] [#tag ...] | find <text> | run [@<app>] <javascript> | file [@<app>] <path> | downloads [[@<app>] to <folder>|default] | reload [@<app>] | allow camera|microphone",
       kind: "action",
       run: async (args) => {
         const [first, ...rest] = args.trim().split(/\s+/);
@@ -480,6 +489,11 @@ Use /app <name> [words], or /app close <name>.`;
           try { return await (verb === "list" ? invoke<string>("tab_list") : invoke<string>("tab_text", { args: line })); }
           catch (error) { return inWords(error); }
         }
+        // `/tab rest [on|off|<minutes> [<minutes>]]`: when unused tabs sleep and when their page is closed (`src-tauri/src/rest.rs`).
+        if (verb === "rest") {
+          try { return await invoke<string>("tab_rest", { args: line }); }
+          catch (error) { return inWords(error); }
+        }
         // `/tab reload [@<app>]`: the engine loads the page again, a hung one too (`tab_reload` in `src-tauri/src/tabs.rs`).
         if (verb === "reload") {
           try { return await invoke<string>("tab_reload", { target: text }); }
@@ -489,7 +503,7 @@ Use /app <name> [words], or /app close <name>.`;
           try { return await invoke<string>("tab_file", { args: line }); }
           catch (error) { return inWords(error); }
         }
-        if (!(verb === "url" || verb === "look" || verb === "dom" || verb === "images" || ((verb === "find" || verb === "run") && text))) return "Use /tab list (the open tabs and their numbers), /tab text [<number>|@<app>] [from <character>] (the text a page shows, in pieces), /tab url, /tab look (what the page measures over three seconds, with two screenshots), /tab find <text> (where the page keeps a control with that text), /tab dom [@<app>] (keeps the whole DOM of the page, without script text, field values, typed text in editable areas or values of attributes with secret-looking names, as a compressed file and says where it is), /tab images [@<app>] [#tag ...] (walks the live page and keeps each image of 256 px or more on a side as its own file at its original size, with a row and tags in the database; see /images), or /tab run [@<app>] <javascript> (runs the line in the active tab's page and says its value, or with @<app>, as in /tab run @instagram document.title, in that application's tab without selecting it; print counts and booleans, never a field's value or a token). Also /tab file [@<app>] <path> (gives a file of this computer to the page's file input; nothing is sent), /tab downloads (what the pages downloaded), /tab downloads [@<app>] to <folder> (the files of that tab go there, several in a row too; to default ends it), /tab reload [@<app>] (the engine loads the page again, a hung one too), /tab new (a new tab at Home) and /tab allow camera|microphone (the Browser lets the site of its tab use that device).";
+        if (!(verb === "url" || verb === "look" || verb === "dom" || verb === "images" || ((verb === "find" || verb === "run") && text))) return "Use /tab list (the open tabs, their numbers and whether each is awake, asleep or its page closed), /tab rest (when unused tabs sleep and close their page), /tab text [<number>|@<app>] [from <character>] (the text a page shows, in pieces), /tab url, /tab look (what the page measures over three seconds, with two screenshots), /tab find <text> (where the page keeps a control with that text), /tab dom [@<app>] (keeps the whole DOM of the page, without script text, field values, typed text in editable areas or values of attributes with secret-looking names, as a compressed file and says where it is), /tab images [@<app>] [#tag ...] (walks the live page and keeps each image of 256 px or more on a side as its own file at its original size, with a row and tags in the database; see /images), or /tab run [@<app>] <javascript> (runs the line in the active tab's page and says its value, or with @<app>, as in /tab run @instagram document.title, in that application's tab without selecting it; print counts and booleans, never a field's value or a token). Also /tab file [@<app>] <path> (gives a file of this computer to the page's file input; nothing is sent), /tab downloads (what the pages downloaded), /tab downloads [@<app>] to <folder> (the files of that tab go there, several in a row too; to default ends it), /tab reload [@<app>] (the engine loads the page again, a hung one too), /tab new (a new tab at Home) and /tab allow camera|microphone (the Browser lets the site of its tab use that device).";
         try {
           if (verb === "run") return await invoke<string>("tab_run", { expression: line });
           if (verb === "dom") return await invoke<string>("tab_dom", { target: line });
