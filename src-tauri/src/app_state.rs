@@ -235,6 +235,20 @@ pub(crate) const MIGRATIONS: &[&str] = &[
         reason     TEXT NOT NULL
     );
     ",
+    // The agents the person made (`team.rs`). A deleted one keeps its row, so its name is never taken again; `words` and
+    // `works_with` are lists separated by commas.
+    "
+    CREATE TABLE made_agent(
+        name        TEXT PRIMARY KEY,
+        words       TEXT NOT NULL,
+        works_with  TEXT NOT NULL,
+        instruction TEXT NOT NULL,
+        created_at  TEXT NOT NULL,
+        created_by  TEXT NOT NULL,
+        deleted_at  TEXT,
+        deleted_by  TEXT
+    );
+    ",
 ];
 
 const OPENED: &str = "application.opened";
@@ -946,7 +960,7 @@ mod tests {
 
     #[test]
     fn the_third_batch_marks_the_old_collect_at_start_runs_unattended_and_leaves_the_others_asked() {
-        assert_eq!(MIGRATIONS.len(), 16);
+        assert_eq!(MIGRATIONS.len(), 17);
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(MIGRATIONS[0]).unwrap();
         conn.execute_batch(MIGRATIONS[1]).unwrap();

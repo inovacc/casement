@@ -406,11 +406,11 @@ pub fn run(app: AppHandle, jobs: Receiver<Job>) {
         }
         let mut infer = infer;
         point_route(&mut engine, &cfg, infer.as_deref());
-        // An archived agent is not in the turn: neither its instruction nor its tools.
-        let archived = crate::team::archived(&app);
-        let awake = crate::team::awake(&everyone, &archived);
+        // An archived agent is not in the turn: neither its instruction nor its tools. The person's own agents join it, read
+        // at each turn, so one just made takes the next question.
+        let (awake, withheld) = crate::team::in_turn(&app, &everyone);
         engine.config_mut().specialists.clone_from(&awake);
-        selector.point(awake, crate::team::withheld(&archived));
+        selector.point(awake, withheld);
         // One episode per turn, stored before anything is sent; its steps are recorded under it. Not stored, the turn does not start.
         let Ok(episode) = store.open_episode("turn", "person", "turn", chrono::Utc::now()) else {
             let _ = job.reply.send(failure(history::STEP_UNRECORDED));

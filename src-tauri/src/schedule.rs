@@ -460,18 +460,26 @@ fn run_job(app: &AppHandle, application: &str, command: &str) -> bool {
     if !allowed(application, command) {
         return false;
     }
+    let rests = || crate::team::application_rests(app, application);
+    run_claimed(application, command, rests, || {
+        match (application, command) {
+            ("instagram", "collect-at-start") => crate::instagram::collect_job(app),
+            ("gmail", crate::mail::NEW_MAIL) => crate::mail::new_mail_job(app),
+            _ => return false,
+        }
+        true
+    })
+}
+
+/// Claims the job and does `work`, unless its previous run is still going or its agent `rests`.
+fn run_claimed(application: &str, command: &str, rests: impl FnOnce() -> bool, work: impl FnOnce() -> bool) -> bool {
     let Some(_claim) = Busy::begin(application, command) else { return false };
     // Asked again, and after the claim: the agent may have been archived while an earlier job of the same round ran, and one
     // archived from here on finds this job already begun, which `/team` says.
-    if crate::team::application_rests(app, application) {
+    if rests() {
         return false;
     }
-    match (application, command) {
-        ("instagram", "collect-at-start") => crate::instagram::collect_job(app),
-        ("gmail", crate::mail::NEW_MAIL) => crate::mail::new_mail_job(app),
-        _ => return false,
-    }
-    true
+    work()
 }
 
 fn jobs_of(app: &AppHandle) -> Option<Vec<Job>> {
@@ -814,6 +822,24 @@ mod tests {
         change("archived", "enabled", t(13, 0, 0));
         assert!(due_at(t(13, 14, 59)).is_empty(), "what came due while it was archived is not made up for");
         assert_eq!(due_at(t(13, 15, 0)), ["gmail"], "a whole interval after it came back");
+    }
+
+    #[test]
+    fn a_job_whose_agent_rests_once_claimed_is_not_run() {
+        let ran = std::cell::Cell::new(false);
+        let work = || {
+            ran.set(true);
+            true
+        };
+        let claimed_first = || {
+            assert!(is_running("test-app", "job-d"), "asked after the claim");
+            true
+        };
+        assert!(!run_claimed("test-app", "job-d", claimed_first, work));
+        assert!(!ran.get());
+        assert!(!is_running("test-app", "job-d"), "the claim is given back");
+        assert!(run_claimed("test-app", "job-d", || false, work));
+        assert!(ran.get());
     }
 
     #[test]
