@@ -66,6 +66,17 @@ describe("the fields for a password or a code", () => {
     expect(told.at(-1)).toBe("0");
   });
 
+  it("goes on while any of them holds something", () => {
+    type("#pass", "in");
+    type("#code", "123");
+    type("#pass", "");
+    vi.advanceTimersByTime(1000);
+    expect(told).toEqual(["1", "1"]);
+    type("#code", "");
+    vi.advanceTimersByTime(1000);
+    expect(told.at(-1)).toBe("0");
+  });
+
   it("tells of a code, and ends when the page goes", () => {
     type("#code", "123");
     window.dispatchEvent(new Event("pagehide"));
