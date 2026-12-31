@@ -21,9 +21,10 @@ pub(crate) const USUAL: (u64, u64) = (20, 240);
 const MOST: u64 = 7 * 24 * 60;
 
 /// Applications with no unread count that still tell the person of something new by themselves.
-const TELLS: [&str; 2] = ["google-calendar", "outlook-calendar"]; 5] = ["gmail", "google-chat", "google-calendar", "outlook", "outlook-calendar"];
+const TELLS: [&str; 2] = ["google-calendar", "outlook-calendar"];
 
-pub(crate) const USAGE: &str = "Use /tab rest, /tab rest on|off, or /tab rest <minutes until a tab sleeps> [<minutes until its page is closed>].";
+pub(crate) const USAGE: &str =
+    "Use /tab rest, /tab rest on|off, or /tab rest <minutes until a tab sleeps> [<minutes until its page is closed>].";
 
 /// When a script last ran in each page, by its label: work that holds a page and never asks for it again still counts as use.
 static TOUCHED: LazyLock<Mutex<HashMap<String, Instant>>> = LazyLock::new(Mutex::default);
@@ -133,8 +134,13 @@ pub(crate) fn told(limits: Option<(u64, u64)>) -> String {
     }
 }
 
-/// Whether anything is typed in the page's own fields. A field that came filled counts too: its page is then kept.
-pub(crate) const TYPED: &str = r#"[...document.querySelectorAll("textarea, input, [contenteditable]")].some((e) => e.isContentEditable ? e.textContent.trim() !== "" : e.matches("textarea, input:not([type]), input[type=text], input[type=search], input[type=email], input[type=tel], input[type=url], input[type=number], input[type=password]") && e.value !== "")"#;
+/// Whether anything is typed or chosen in the page's own fields. A field that came filled counts too: its page is then kept.
+pub(crate) const TYPED: &str = r#"[...document.querySelectorAll("textarea, input, select, [contenteditable]")].some((e) => {
+    if (e.isContentEditable) return e.textContent.trim() !== "";
+    if (e.matches("select")) return [...e.options].some((o) => o.selected !== o.defaultSelected && o.index > 0);
+    if (e.matches("input[type=checkbox], input[type=radio]")) return e.checked !== e.defaultChecked;
+    return !e.matches("input[type=hidden], input[type=button], input[type=submit], input[type=reset], input[type=image], input[type=range], input[type=color]") && e.value !== "";
+})"#;
 
 /// Whether the page plays a sound now. A page that does not say is taken as playing: it is left as it is.
 #[cfg(windows)]
@@ -166,22 +172,32 @@ pub(crate) fn plays(page: &Webview) -> bool {
 pub(crate) fn sleep(page: &Webview) {
     use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
     use webview2_com::TrySuspendCompletedHandler;
-    use windows::core::Interface;
+    use windows::core::{Interface, BOOL};
 
     let _ = page.hide();
     let label = page.label().to_owned();
     let _ = page.with_webview(move |platform| {
-        let done = label.clone();
+        let controller = platform.controller();
+        // SAFETY: as in `plays`.
+        let core = match unsafe { controller.CoreWebView2() }.and_then(|core| core.cast::<ICoreWebView2_3>()) {
+            Ok(core) => core,
+            Err(e) => return eprintln!("rest: {label} could not be put to sleep: {e}"),
+        };
+        let (done, page) = (label.clone(), core.clone());
         let handler = TrySuspendCompletedHandler::create(Box::new(move |result, asleep| {
             if result.is_err() || !asleep {
                 eprintln!("rest: {done} did not go to sleep: {result:?}");
             }
+            let mut visible = BOOL(0);
+            // Used again before the engine had put it to sleep: it goes on.
+            // SAFETY: the engine calls this on the interface thread, which owns both; it writes the one value before it returns.
+            if unsafe { controller.IsVisible(&mut visible) }.is_ok() && visible.as_bool() {
+                let _ = unsafe { page.Resume() };
+            }
             Ok(())
         }));
         // SAFETY: as in `plays`; the handler is the engine's to keep until it calls it once.
-        let asked = unsafe {
-            platform.controller().CoreWebView2().and_then(|core| core.cast::<ICoreWebView2_3>()).and_then(|core| core.TrySuspend(&handler))
-        };
+        let asked = unsafe { core.TrySuspend(&handler) };
         if let Err(e) = asked {
             eprintln!("rest: {label} could not be put to sleep: {e}");
         }
@@ -226,9 +242,7 @@ mod tests {
 
     #[test]
     fn a_tab_in_use_is_left_alone_however_long() {
-        for kept in
-            [Facts { active: true, ..unused(9999) }, Facts { held: true, ..unused(9999) }, Facts { tells: true, ..unused(9999) }]
-        {
+        for kept in [Facts { active: true, ..unused(9999) }, Facts { held: true, ..unused(9999) }, Facts { tells: true, ..unused(9999) }] {
             assert_eq!(decide(kept, (20, 240)), Act::Keep);
             assert_eq!(decide(Facts { asleep: true, comes_back: true, ..kept }, (20, 240)), Act::Keep);
         }

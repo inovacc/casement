@@ -131,8 +131,11 @@ impl Tab {
                 self.app.as_deref().and_then(apps::find).map_or_else(String::new, |a| site_title(a.name, self.account_name.as_deref()))
             }
             TabKind::Browser => {
-                let host =
-                    if self.view.is_some() || self.away { Url::parse(&self.url).ok().and_then(|u| u.host_str().map(str::to_owned)) } else { None };
+                let host = if self.view.is_some() || self.away {
+                    Url::parse(&self.url).ok().and_then(|u| u.host_str().map(str::to_owned))
+                } else {
+                    None
+                };
                 host.unwrap_or_else(|| "Browser".to_owned())
             }
         };
@@ -485,7 +488,9 @@ pub(crate) fn take_page(app: &AppHandle, application: &str, job: &str, start: Op
         let candidates: Vec<(u32, bool, bool, u64)> = i
             .tabs
             .iter()
-            .filter(|t| holds(t.app.as_deref(), t.account.as_deref(), &[application], None) && (t.peek().is_some() || (t.away && !t.closed)))
+            .filter(|t| {
+                holds(t.app.as_deref(), t.account.as_deref(), &[application], None) && (t.peek().is_some() || (t.away && !t.closed))
+            })
             .map(|t| (t.id, t.busy.is_some(), t.id == active, t.seen))
             .collect();
         let id = free_tab(&candidates)?;
@@ -1218,7 +1223,8 @@ fn rest_now(app: &AppHandle) -> Result<(), String> {
                 }
                 // Read while it is awake: a sleeping page answers nothing.
                 let typed = crate::site_map::run::read(&view, crate::rest::TYPED);
-                let whole = typed.is_ok_and(|typed| typed == serde_json::Value::Bool(false)) && view.url().is_ok_and(|url| crate::rest::loads_again(&url));
+                let whole = typed.is_ok_and(|typed| typed == serde_json::Value::Bool(false))
+                    && view.url().is_ok_and(|url| crate::rest::loads_again(&url));
                 any |= with(app, |i| {
                     let active = i.active;
                     let Some(tab) = i.tabs.iter_mut().find(|t| t.id == id && t.id != active && t.busy.is_none()) else { return false };
@@ -1864,13 +1870,32 @@ fn list_line(id: u32, active: bool, title: &str, told: &str) -> String {
 /// locked tab is named as locked and nothing of its page is said. It selects nothing and raises no window (BACKLOG B-153).
 #[tauri::command]
 pub(crate) async fn tab_list(app: AppHandle) -> Result<String, String> {
-    let rows = with(&app, |i| i.tabs.iter().map(|t| (t.id, t.id == i.active, t.title.clone(), t.closed, t.peek(), t.away.then(|| t.url.clone()), t.rest(), t.used.get().elapsed().as_secs() / 60)).collect::<Vec<_>>())?;
+    let rows = with(&app, |i| {
+        i.tabs
+            .iter()
+            .map(|t| {
+                (
+                    t.id,
+                    t.id == i.active,
+                    t.title.clone(),
+                    t.closed,
+                    t.peek(),
+                    t.away.then(|| t.url.clone()),
+                    t.rest(),
+                    t.used.get().elapsed().as_secs() / 60,
+                )
+            })
+            .collect::<Vec<_>>()
+    })?;
     let lines: Vec<String> = rows
         .into_iter()
         .map(|(id, active, title, closed, page, away, rest, unused)| {
             let told = match page {
                 _ if closed => "locked".to_owned(),
-                None if away.is_some() => away.as_deref().and_then(|url| Url::parse(url).ok()).map_or_else(|| "address not known".to_owned(), |url| told_address(&url)),
+                None if away.is_some() => away
+                    .as_deref()
+                    .and_then(|url| Url::parse(url).ok())
+                    .map_or_else(|| "address not known".to_owned(), |url| told_address(&url)),
                 None => "no page".to_owned(),
                 Some(page) => {
                     let told = page.url().map_or_else(|_| "address not known".to_owned(), |url| told_address(&url));
