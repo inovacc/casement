@@ -28,6 +28,7 @@ mod chatgpt_export;
 mod chatgpt_lumi;
 mod chatgpt_open;
 mod chatgpt_save;
+mod cli;
 mod companion;
 mod consent;
 mod control;
@@ -222,14 +223,11 @@ fn platform_run(app: AppHandle, args: String) -> String {
     platform_command::platform_run(app, args)
 }
 
-/// Set at the end of setup, once the panes and the start page's store are managed: the bar's webview loads before that
-/// and waits for it (`host_ready`, the event `host-ready`).
-#[derive(Default)]
-struct Ready(AtomicBool);
-
+/// Over at the end of setup (`cli::Ready`), once the panes and the start page's store are managed: the bar's webview loads before
+/// that and waits for it (`host_ready`, the event `host-ready`).
 #[tauri::command]
-fn host_ready(ready: State<'_, Ready>) -> bool {
-    ready.0.load(Ordering::SeqCst)
+fn host_ready(ready: State<'_, cli::Ready>) -> bool {
+    ready.over()
 }
 
 fn window_size(p: &Panes) -> tauri::Result<(f64, f64)> {
@@ -504,7 +502,37 @@ fn announce_url(app: &AppHandle, url: &Url) {
     let _ = app.emit_to("main", "browser-url", url.as_str());
 }
 
+/// What a second start asks, done once the first one's start is over (`cli::Ready`). `raise` is false for one kept while Casement
+/// started with its window: that start shows the window itself, when its splash is done.
+fn second_start(app: &AppHandle, start: &cli::SecondStart, raise: bool) {
+    let args = &start.args;
+    // `casement refine <file or text>` (`refine.rs`): the second start's working folder resolves a relative file; the window is not raised.
+    if refine::command_line(app, args.iter().skip(1), std::path::Path::new(&start.folder)) {
+        return;
+    }
+    if raise {
+        shell::open_window(app);
+    }
+    // A `casement://` link given to a second start (`deep_links.rs`).
+    if let Some(link) = deep_links::in_args(args.iter().skip(1)) {
+        deep_links::handle(app, &link);
+    }
+    if let Some(file) = shell::mail_imports(args.iter().skip(1)) {
+        mail::import_from_args(app, file);
+    }
+    if let Some(id) = shell::opens(args.iter().skip(1)) {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let _ = tabs::app_open(id, None, None, app).await;
+        });
+    }
+}
+
 pub fn run() {
+    // `--help`, `--version` and a word Casement does not know are answered here, before anything else (`cli.rs`).
+    if let Some(code) = cli::command_line(std::env::args().skip(1)) {
+        std::process::exit(code);
+    }
     // `--platform-key-export` and `--platform-key-import` move the platform key through a pipe and end here, before any window (`credential.rs`).
     if let Some(code) = credential::command_line(std::env::args().skip(1)) {
         std::process::exit(code);
@@ -533,7 +561,7 @@ pub fn run() {
     tauri::Builder::default()
         // One instance (registered first, as the plugin asks): a second start hands its arguments to the first and ends
         // without making a window. The first shows its main window, hidden to the tray or not, takes it out of the taskbar
-        // and gives it the focus; while it is still starting, its own start shows the window and nothing is done here. A
+        // and gives it the focus; while it is still starting, the second start is kept and done when the start is over. A
         // second start that itself asks for no window (the start with Windows, while one already runs) shows nothing.
         .plugin(tauri_plugin_single_instance::init(|app, args, folder| {
             // A line for Lumi from a program of this user (`agent_lumi.rs`): handed to the panel; the window is not raised.
@@ -545,34 +573,14 @@ pub fn run() {
                 }
                 return;
             }
-            if !app.state::<Ready>().0.load(Ordering::SeqCst) {
-                // Said, not silent (BUGS `B-second-start-during-startup-drops-its-request`): the count only, an argument may hold a path or a link.
-                eprintln!(
-                    "second start: Casement is still starting; {} argument(s) of the second start were not acted on",
-                    args.len().saturating_sub(1)
-                );
-                return;
-            }
             if shell::starts_hidden(args.iter().skip(1)) {
                 return;
             }
-            // `casement refine <file or text>` (`refine.rs`): the second start's working folder resolves a relative file; the window is not raised.
-            if refine::command_line(app, args.iter().skip(1), std::path::Path::new(&folder)) {
-                return;
-            }
-            shell::open_window(app);
-            // A `casement://` link given to a second start (`deep_links.rs`).
-            if let Some(link) = deep_links::in_args(args.iter().skip(1)) {
-                deep_links::handle(app, &link);
-            }
-            if let Some(file) = shell::mail_imports(args.iter().skip(1)) {
-                mail::import_from_args(app, file);
-            }
-            if let Some(id) = shell::opens(args.iter().skip(1)) {
-                let app = app.clone();
-                tauri::async_runtime::spawn(async move {
-                    let _ = tabs::app_open(id, None, None, app).await;
-                });
+            match app.state::<cli::Ready>().arrive(cli::SecondStart { args, folder }) {
+                cli::Arrival::Now(start) => second_start(app, &start, true),
+                cli::Arrival::Kept => {}
+                // No argument is printed: one may hold a path or a link.
+                cli::Arrival::Full => eprintln!("second start: Casement is still starting and keeps no more requests; send it again"),
             }
         }))
         // The start with Windows (`shell.rs`): registered only when the person asks with `/startup on`, and then with the
@@ -580,7 +588,7 @@ pub fn run() {
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec![shell::HIDDEN_ARG])))
         // The permission watchers' reports from the page webview (spec/26 section 27.4): see `watchers.rs`.
         .register_uri_scheme_protocol(watchers::SCHEME, watchers::handle)
-        .manage(Ready::default())
+        .manage(cli::Ready::default())
         .manage(agent_lumi::Pending::default())
         .manage(held::HeldMessages::default())
         .manage(images::Images::default())
@@ -791,6 +799,9 @@ pub fn run() {
             if let Some(code) = agent_lumi::no_instance(std::env::args().skip(1)) {
                 std::process::exit(code);
             }
+            // This is the first instance: its clients are told from here that it is starting, and "serve ok" only once the
+            // start is over (`serve.rs`).
+            serve::listen();
             // The desktop hand is lazy: its process-wide input hooks exist only during Lumi session debug.
             #[cfg(windows)]
             app.manage(hand_lumi::DebugState::default());
@@ -960,10 +971,6 @@ pub fn run() {
             if let Ok(settings) = app.state::<theme::Store>().0.lock() {
                 theme::frame(app.handle(), settings.theme());
             }
-            app.state::<Ready>().0.store(true, Ordering::SeqCst);
-            // This Casement serves from here: it answers the health pipe its clients ask before they send a command, and not
-            // before the start is over, so "healthy" is never said by a Casement that is still starting (`serve.rs`).
-            serve::listen();
             if let Some(file) = shell::mail_imports(std::env::args().skip(1)) {
                 mail::import_from_args(app.handle(), file);
             }
@@ -995,6 +1002,12 @@ pub fn run() {
             }
             // Ideas another program leaves in B:\casement\consults\inbox are worked over by Lumi and ChatGPT (`chatgpt_consult.rs`).
             chatgpt_consult::watch_inbox(app.handle().clone());
+            // The second starts that arrived meanwhile, in order; when none is left the start is over, and only then does the
+            // health pipe say so.
+            while let Some(start) = app.state::<cli::Ready>().next_kept() {
+                second_start(app.handle(), &start, hidden);
+            }
+            serve::started();
             let _ = app.emit_to("main", "host-ready", ());
             Ok(())
         })
