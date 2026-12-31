@@ -181,30 +181,35 @@ fn read(broker: &Broker, root: &Path, (since, until): (i64, i64), progress: impl
     }
     let mut after = String::new();
     let mut met = HashSet::new();
+    let mut not_read: Vec<Option<String>> = Vec::new();
     loop {
         let page = broker.shell_read(MAIL, |conn| mail_store::left_out_after(conn, &after, PAGE).map_err(|e| e.to_string()))?;
-        let Some(last) = page.last() else { return Ok(found) };
+        let Some(last) = page.last() else { break };
         after.clone_from(&last.hash);
         for s in page {
             let inside = |at: i64| at >= since && at < until;
             if s.label.as_deref() == Some(CHAT) || s.separator_at.is_some_and(|at| !inside(at)) {
                 continue;
             }
-            // Two exports hold the same message, each with its own source.
-            if s.message_id.is_some_and(|id| !met.insert(id)) {
+            // Two exports hold the same message, each with its own source: one that was read is enough.
+            if s.message_id.as_ref().is_some_and(|id| met.contains(id)) {
                 continue;
             }
             let Some((read, at)) = source_of(root, &s.hash, s.bytes).and_then(|read| s.separator_at.or(read.at).map(|at| (read, at)))
             else {
-                found.left_out_not_read += 1;
+                not_read.push(s.message_id);
                 continue;
             };
             if inside(at) {
                 found.add(&read.from_address, at, s.label.as_deref().as_slice(), &read.links);
                 found.left_out += 1;
+                met.extend(s.message_id);
             }
         }
     }
+    let lost = not_read.iter().filter(|id| id.as_ref().is_none_or(|id| !met.contains(id))).count();
+    found.left_out_not_read = lost as u64;
+    Ok(found)
 }
 
 /// What the file holds.
@@ -359,6 +364,7 @@ Message-ID: <{id}@x>\r\nDate: Fri, 20 Nov 2026 {hour}:00:00 +0000\r\nContent-Typ
                 "see <a href=\"https://www.shop.com\">it</a>, write to <a href=\"mailto:x@y.com\">me</a>",
             ),
             entry("Spam", "win@prize.net", "three", 12, "<a href=\"http://prize.net/go\">go</a>"),
+            entry("Spam", "win@prize.net", "three", 12, "<a href=\"http://prize.net/again\">go</a>"),
             entry("Chat", "friend@gmail.com", "four", 13, "<a href=\"https://chat.example.org\">x</a>"),
         ]
         .concat();
@@ -384,10 +390,18 @@ Message-ID: <{id}@x>\r\nDate: Fri, 20 Nov 2026 {hour}:00:00 +0000\r\nContent-Typ
         );
         assert_eq!((&list["messages"]["kept"], &list["messages"]["kept_with_no_source"]), (&json!(2), &json!(0)));
 
+        // The spam came twice. With its first copy gone, the second one is read.
+        let copies = broker.shell_read(MAIL, |conn| mail_store::left_out_after(conn, "", 9).map_err(|e| e.to_string())).unwrap();
+        let spam: Vec<_> = copies.iter().filter(|s| s.label.as_deref() == Some("Spam")).collect();
+        assert_eq!(spam.len(), 2);
+        std::fs::remove_file(source_path(&root, &spam[0].hash)).unwrap();
+        let found = read(&broker, &root, range(&Asked::default()), |_| {}).unwrap();
+        assert_eq!((found.left_out, found.left_out_not_read), (1, 0));
+
         // A source that is gone: the message is still counted, and the list says so.
         std::fs::remove_dir_all(&root).unwrap();
         let found = read(&broker, &root, range(&Asked::default()), |_| {}).unwrap();
-        assert_eq!((found.kept, found.source_not_read, found.left_out, found.left_out_not_read), (2, 2, 0, 1));
+        assert_eq!((found.kept, found.source_not_read, found.left_out, found.left_out_not_read), (2, 2, 0, 2));
         assert_eq!(found.senders.0.len(), 2);
         let empty = read(&broker, &root, (0, 1), |_| {}).unwrap();
         assert_eq!((empty.kept, empty.left_out, empty.left_out_not_read), (0, 0, 0));
