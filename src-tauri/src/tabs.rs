@@ -934,6 +934,8 @@ fn create_view(app: &AppHandle, id: u32, profile: &str, url: Url, top: f64) -> R
     crate::calls::attach(app, &view, id);
     // No advertisements in any page (`page_clean.rs`).
     crate::page_clean::apply(&view);
+    // Casement's own tools in its right click (`page_menu.rs`).
+    crate::page_menu::attach(app, &view);
     save_passwords(&view);
     // The page's own notifications: Notifications saved as allowed in the profile for the application's origin (so the page reads
     // `Notification.permission` as `granted`) and shown as Casement's toast (`page_notify.rs`). The tab's application is the one the

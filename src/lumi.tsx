@@ -30,6 +30,7 @@ import { voice } from "./voice";
 import { appMentions, type NamedApp } from "./mentions";
 import { jobNotes } from "./jobs";
 import { dropNotes } from "./drop";
+import { putQuote, type Quote } from "./quote";
 import { DIAGNOSE_ACT_USAGE, parseAct, splitCommand } from "./diagnose";
 import { parseSchedule, SCHEDULE_USAGE } from "./schedule";
 import { appNames, completeApp, pickTarget, type AppRow } from "./sites";
@@ -149,6 +150,12 @@ const host: PanelHost = {
     const offJobs = jobNotes(listener);
     // A file dropped on the panel (`src/drop.ts`): a recording starts `/kb video`, minutes or a transcript `/kb add file`.
     const offDrop = dropNotes(listener);
+    // The right click of a page (`src-tauri/src/page_menu.rs`): what was marked goes to the question box; a tool that could not do its part says so.
+    const pageMenu = (text: string) => listener({ kind: "show", note: { id: "page-menu", text, mark: hostTexts().pageMenu.mark } });
+    const offQuote = subscribe<Quote>("page-quote", (quote) => {
+      void putQuote(quote).then((why) => why && pageMenu(hostTexts().pageMenu[why]));
+    });
+    const offCopy = subscribe<string>("page-menu-failed", (why) => pageMenu(hostTexts().pageMenu.failed(why)));
     // The vault at a sign-in page (`src-tauri/src/vault/fill.rs`): it filled the form, or the page has no login saved and one can be. A host and an entry name, never a value.
     // A bank's page loaded and the vault holds nothing for that bank: the form is offered by itself.
     const offBank = subscribe<Bank>("vault-bank-offer", (bank) => openVaultBank(bank));
@@ -159,6 +166,8 @@ const host: PanelHost = {
       offAgent();
       offJobs();
       offDrop();
+      offQuote();
+      offCopy();
       offBank();
       offVault();
       offRuntimes();

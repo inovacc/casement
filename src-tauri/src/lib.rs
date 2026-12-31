@@ -88,6 +88,7 @@ mod page_file;
 mod page_host;
 mod page_images;
 mod page_look;
+mod page_menu;
 mod page_notify;
 mod paths;
 mod peers_host;
