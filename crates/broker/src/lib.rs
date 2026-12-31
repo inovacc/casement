@@ -281,6 +281,23 @@ impl Broker {
         })
     }
 
+    /// Moves what the write-ahead log of a domain's store holds into its file and empties the log: bytes overwritten in the file are then
+    /// in neither.
+    ///
+    /// # Errors
+    /// The domain has no store, the file could not be opened, or a reader kept the log in use.
+    pub fn empty_log(&self, domain: &str) -> Result<(), String> {
+        let store = self.store(domain).ok_or_else(|| format!("the domain `{domain}` has no store"))?;
+        self.with(store, |conn| {
+            let busy: i64 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0)).map_err(|e| e.to_string())?;
+            if busy == 0 {
+                Ok(())
+            } else {
+                Err(format!("the log of `{domain}` is in use"))
+            }
+        })
+    }
+
     /// A read of the shell itself against a domain's store. It writes no audit row: nothing left the shell.
     ///
     /// # Errors

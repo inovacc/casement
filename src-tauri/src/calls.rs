@@ -10,8 +10,8 @@
 //! Nothing else may send `Network.disable` to a page: it would end this capture (`observer.rs` and `diagnose.rs` no longer do).
 //!
 //! What is not kept, each with its reason in the row's `note`: the bodies of a sign-in address, the body of an answer that is not
-//! text, what is past the size bounds. Of a form sent by going to another page the names of its fields are kept and nothing that was
-//! typed. Values of cookies, tokens, passwords and the like are replaced by [`GONE`] before the write.
+//! text, what is past the size bounds. Of a form sent by going to another page the names of its fields are kept, nothing that was typed
+//! and not the page that answered, which may repeat it. Values of cookies, tokens, passwords and the like are replaced by [`GONE`] before the write.
 //! A locked account's page is not recorded at all (`lock.rs`: Casement does nothing with it).
 //!
 //! Not seen by this mechanism: WebSocket frames, an answer that never ends (a stream), what a service worker or a frame of another
@@ -66,7 +66,7 @@ pub(crate) const MIGRATIONS: &[&str] = &["
 /// What stands where a secret was.
 const GONE: &str = "[redacted]";
 /// The note of a form's call.
-const FORM: &str = "a form: what was typed is not kept";
+const FORM: &str = "a form: what was typed and the answer are not kept";
 /// Bytes of an answer kept, after the secrets are out.
 const ANSWER_MAX: usize = 8 * 1024 * 1024;
 /// Characters of base64 that hold [`ANSWER_MAX`] bytes. A body longer than this is never decoded whole: a page that sends or
@@ -609,8 +609,10 @@ impl Row {
             (sent, answer) = (None, None);
             note("sign-in address: no body kept");
         }
-        // What a person typed in a form of the page. The names are each site's own, so no list of names finds every secret in it.
-        if call.kind == "Document" && sent.is_some() {
+        // What a person typed in a form of the page: only a form goes to another page with a body. The names are each site's own, so no
+        // list of names finds every secret in it, and the page that answers may repeat what was typed.
+        if call.kind == "Document" && (sent.is_some() || call.method == "POST") {
+            answer = None;
             sent = sent.filter(|_| is_form(&call.sent_headers)).map(|s| names_of(&s));
             note(FORM);
         }
@@ -755,15 +757,20 @@ fn store(broker: &Broker, rows: &[Row]) -> Result<(), String> {
 /// Takes out of the forms kept before 2026-12-31 what was typed in them (BUGS `B-typed-access-code-kept-with-the-calls`). It is not a
 /// migration: that would first copy the file, with the values in it. To be removed once no such call is left ([`KEEP_DAYS`]).
 fn forget_typed(broker: &Broker) -> Result<(), String> {
-    broker.shell_write(DOMAIN, &format!("calls-{}", crate::history::stamp(Utc::now())), "calls.typed_removed", |conn| {
-        let typed = "kind = 'Document' AND request_body IS NOT NULL AND instr(note, ?1) = 0";
+    let gone = broker.shell_write(DOMAIN, &format!("calls-{}", crate::history::stamp(Utc::now())), "calls.typed_removed", |conn| {
+        let typed = "kind = 'Document' AND (request_body IS NOT NULL OR method = 'POST') AND instr(note, ?1) = 0";
+        let gone = "request_body = NULL, response_body = NULL, note = ?1 || CASE note WHEN '' THEN '' ELSE '; ' || note END";
         // The bytes are overwritten with zeros, not only given back to the file.
         conn.pragma_update(None, "secure_delete", "ON").map_err(|e| e.to_string())?;
-        let done =
-            conn.execute(&format!("UPDATE page_call SET request_body = NULL, note = ?1 || '; ' || note WHERE {typed}"), params![FORM]);
+        let done = conn.execute(&format!("UPDATE page_call SET {gone} WHERE {typed}"), params![FORM]);
         conn.pragma_update(None, "secure_delete", "OFF").map_err(|e| e.to_string())?;
-        done.map(|n| ((), n as u64)).map_err(|e| e.to_string())
-    })
+        done.map(|n| (n, n as u64)).map_err(|e| e.to_string())
+    })?;
+    // The log written before the file may still hold the page as it was.
+    if gone > 0 {
+        broker.empty_log(DOMAIN)?;
+    }
+    Ok(())
 }
 
 /// Removes the calls older than [`KEEP_DAYS`], and the oldest ones past [`KEEP_BYTES`].
@@ -1396,6 +1403,7 @@ mod tests {
             let mut call = Call::new(kind, "https://www8.site.test/Servicos/Grupo.aspx?grp=4");
             call.sent_headers = json!({ "content-type": content });
             call.sent = Some(body.into());
+            call.answer = Some(json!({ "body": "you wrote marca-1", "base64Encoded": false }).to_string());
             Row::of(Told { tab: 1, at: crate::history::stamp(Utc::now()), call }, "x".into())
         };
         let body = "__VIEWSTATE=%2FwEP&ctl00%24authForm%24txtCNPJ=123&ctl00%24authForm%24txtCodigoAcesso=456&campo7=a=b&vacio=&suelto";
@@ -1404,20 +1412,28 @@ mod tests {
             row.sent.as_deref(),
             Some(format!("__VIEWSTATE={GONE}&ctl00%24authForm%24txtCNPJ={GONE}&ctl00%24authForm%24txtCodigoAcesso={GONE}&campo7={GONE}&vacio=&{GONE}").as_str())
         );
-        assert_eq!(row.note, FORM);
+        assert_eq!((row.answer.as_deref(), row.note.as_str()), (None, FORM));
         assert!(form("Document", "multipart/form-data; boundary=b", "--b\r\n\r\nabc").sent.is_none());
-        assert_eq!(form("XHR", "application/x-www-form-urlencoded", "q=rust&n=1").sent.as_deref(), Some("q=rust&n=1"));
+        let own = form("XHR", "application/x-www-form-urlencoded", "q=rust&n=1");
+        assert_eq!((own.sent.as_deref(), own.answer.as_deref()), (Some("q=rust&n=1"), Some("you wrote marca-1")));
 
         // One kept before the rule loses it at the next start, and the others stay as they are.
         let folder = crate::stores::TestFolder::new("calls-typed");
         let broker = crate::stores::broker_in(folder.0.clone());
         let mut old = form("Document", "application/x-www-form-urlencoded", body);
-        (old.sent, old.note) = (Some("campo7=abc".into()), "redirected".into());
-        store(&broker, &[old, row, form("XHR", "application/x-www-form-urlencoded", "q=rust")]).unwrap();
+        (old.sent, old.note) = (Some("campo7=marca-1".into()), "redirected".into());
+        store(&broker, &[old, row]).unwrap();
+        let on_disk = || {
+            let holds = |f: &str| std::fs::read(folder.0.join(f)).is_ok_and(|b| b.windows(7).any(|w| w == b"marca-1"));
+            holds("calls.sqlite") || holds("calls.sqlite-wal")
+        };
+        assert!(on_disk());
         forget_typed(&broker).unwrap();
+        assert!(!on_disk());
+        store(&broker, &[form("XHR", "application/x-www-form-urlencoded", "q=rust")]).unwrap();
         forget_typed(&broker).unwrap();
         let first = answer(&broker, "show 1", 0).unwrap();
-        assert!(!first.contains("abc") && first.contains(&format!("{FORM}; redirected")), "{first}");
+        assert!(!first.contains("marca-1") && first.contains(&format!("{FORM}; redirected")), "{first}");
         assert!(answer(&broker, "show 2", 0).unwrap().contains("txtCodigoAcesso"));
         assert!(answer(&broker, "show 3", 0).unwrap().contains("q=rust"));
     }
