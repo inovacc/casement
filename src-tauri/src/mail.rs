@@ -1155,7 +1155,7 @@ pub(crate) const NEW_MAIL: &str = "new-mail";
 /// How many new messages one note names; the rest are counted.
 const NAMED: usize = 10;
 /// The first words of the result of an unattended read that stopped, then the second its search began from.
-const STOPPED_SINCE: &str = "stopped, since ";
+pub(crate) const STOPPED_SINCE: &str = "stopped, since ";
 
 /// One message the unattended read found: when it arrived, from whom, and its subject.
 #[derive(Debug, Clone, PartialEq, Eq)]

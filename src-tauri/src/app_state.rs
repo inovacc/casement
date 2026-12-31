@@ -265,6 +265,18 @@ pub(crate) const MIGRATIONS: &[&str] = &[
         UNIQUE (tag, turn)
     );
     ",
+    // What each agent ended (`team_live.rs`): a tool, or the answer of a question routed to it. `error` is the code of a failure.
+    "
+    CREATE TABLE agent_call(
+        seq        INTEGER PRIMARY KEY,
+        agent      TEXT NOT NULL,
+        tool       TEXT NOT NULL,
+        started_at TEXT NOT NULL,
+        ended_at   TEXT NOT NULL,
+        error      TEXT
+    );
+    CREATE INDEX agent_call_last ON agent_call(agent, ended_at);
+    ",
 ];
 
 const OPENED: &str = "application.opened";
@@ -976,7 +988,7 @@ mod tests {
 
     #[test]
     fn the_third_batch_marks_the_old_collect_at_start_runs_unattended_and_leaves_the_others_asked() {
-        assert_eq!(MIGRATIONS.len(), 18);
+        assert_eq!(MIGRATIONS.len(), 19);
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(MIGRATIONS[0]).unwrap();
         conn.execute_batch(MIGRATIONS[1]).unwrap();

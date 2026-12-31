@@ -3,7 +3,9 @@
 // are read by path from the library's folder.
 import "../shared/specs/lumi/core/web/tokens/src/tokens.scss";
 import "../shared/specs/lumi/core/web/tokens/src/tokens-3.scss";
+import "../shared/specs/lumi/core/web/tokens/src/agents.scss";
 import "../shared/specs/lumi/core/web/panel/src/panel.scss";
+import "../shared/specs/lumi/core/web/panel/src/team.scss";
 import "../shared/specs/lumi/core/web/panel/src/panel-3.scss";
 import "./styles.css";
 import { createRoot } from "react-dom/client";
@@ -24,6 +26,7 @@ import { withWorking, workingNotes } from "./working";
 import { openVaultBank, openVaultLogin, VaultLogin, type Bank } from "./vault-login";
 import { ActionPicker, pickSources, type Offer } from "./action-picker";
 import { agentLines } from "./agent";
+import { agentHost } from "./agent-states";
 import { hostApprovals } from "./approvals";
 import { attachments } from "./images";
 import { voice } from "./voice";
@@ -97,6 +100,8 @@ const host: PanelHost = {
   voice,
   // What Lumi proposes to change, approved with the PIN or declined (`src-tauri/src/approvals.rs`).
   approvals: hostApprovals(subscribe),
+  // What each of Lumi's agents does now and what it did, in a section of the panel that stays open (`src-tauri/src/team_live.rs`).
+  ...agentHost(subscribe),
   // Whether the platform credential and the inference route are in place, from the Rust side (`lumi_platform_status`: no value, only states). With one
   // missing the panel shows its "the platform credential is missing" / "the route is missing" notice, and a turn answers the library's failure code.
   status: async () => {
