@@ -26,6 +26,7 @@ import { ActionPicker, pickSources, type Offer } from "./action-picker";
 import { agentLines } from "./agent";
 import { hostApprovals } from "./approvals";
 import { attachments } from "./images";
+import { voice } from "./voice";
 import { appMentions, type NamedApp } from "./mentions";
 import { jobNotes } from "./jobs";
 import { dropNotes } from "./drop";
@@ -80,6 +81,8 @@ const host: PanelHost = {
   mentions: async () => appMentions(await invoke<NamedApp[]>("app_list")),
   // The image that goes with one message, kept in memory until it is sent (`src-tauri/src/images.rs`).
   attachments,
+  // Speaking a message: its words go to the message box, and nothing is sent as a message (`src-tauri/src/voice.rs`).
+  voice,
   // What Lumi proposes to change, approved with the PIN or declined (`src-tauri/src/approvals.rs`).
   approvals: hostApprovals(subscribe),
   // Whether the platform credential and the inference route are in place, from the Rust side (`lumi_platform_status`: no value, only states). With one
@@ -174,6 +177,7 @@ const host: PanelHost = {
       note = undefined;
     };
   },
+  // `voice` here is the look before 3.0, whose microphone has no action; the 3.0 look reads `voice` above.
   capabilities: { stop: false, capture: false, voice: false },
   // What the person types is read by the application's secret filter before the panel draws, remembers or sends it (R-10.61).
   // The value stays in the application: the panel gets the kinds, and the text with the mark in each value's place.
@@ -1108,14 +1112,19 @@ function Panel() {
     };
   }, []);
   if (look3 === null) return null;
-  return <LumiPanel key={round} host={host} flags={{ "q-26-26": true, "q-32-21": look3 }} locale={locale} context={hostTexts().context} toolLabel={toolWords} codeLabel={codeWords} />;
+  return (
+    <>
+      <LumiPanel key={round} host={host} flags={{ "q-26-26": true, "q-32-21": look3 }} locale={locale} context={hostTexts().context} toolLabel={toolWords} codeLabel={codeWords} />
+      {/* Here and not beside the panel: it is drawn again when the language arrives. */}
+      <PlatformSetup />
+    </>
+  );
 }
 
 keepKeyboardInField();
 createRoot(document.getElementById("root")!).render(
   <>
     <Panel />
-    <PlatformSetup />
     <VaultLogin />
     <LockForm />
     <ActionPicker />

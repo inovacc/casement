@@ -86,6 +86,7 @@ let current: HostLocale = "en";
 /** Sets the language the host's own words are said in; the panel calls it when it reads the person's preference. */
 export function setHostLocale(locale: HostLocale): void {
   current = locale;
+  document.documentElement.lang = locale;
 }
 
 /** The language in use. */

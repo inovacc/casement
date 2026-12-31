@@ -1818,6 +1818,7 @@ pub(crate) fn select(app: &AppHandle, id: u32) -> Result<(), String> {
 /// Closes a tab and its webview. The last tab is replaced by a fresh one at Home; closing the active tab selects its neighbour.
 #[tauri::command]
 pub(crate) async fn tab_close(id: u32, app: AppHandle) -> Result<(), String> {
+    let began = std::time::Instant::now();
     let gone = with(&app, |i| {
         let at = i.tabs.iter().position(|t| t.id == id)?;
         let tab = i.tabs.remove(at);
@@ -1843,7 +1844,13 @@ pub(crate) async fn tab_close(id: u32, app: AppHandle) -> Result<(), String> {
         crate::diagnose::tab_closed(view.label());
         let _ = view.close();
     }
-    changed(&app)
+    // A close that takes long says which part did (docs/BUGS.md B-app-close-qwen-no-answer): the page, or the window after it.
+    let page = began.elapsed();
+    let shown = changed(&app);
+    if began.elapsed() > std::time::Duration::from_secs(2) {
+        eprintln!("tabs: page {id} took {} ms to close, the page {} ms of them", began.elapsed().as_millis(), page.as_millis());
+    }
+    shown
 }
 
 /// Closes the active instance of an application, or its most recently active tab when another app is selected, whatever
