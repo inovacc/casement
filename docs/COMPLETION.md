@@ -44,6 +44,7 @@ Las líneas de *Lumi 3.0* y de *Instalación y prueba* tachadas, `task check` co
 - [ ] **C-20 · BACKLOG B-142** (operator) iniciar sesión en Claude, Kimi y Qwen dentro de Casement — done-signal: las tres con sesión
 - [ ] **C-21 · BACKLOG B-151** (operator) revisar el refinamiento antes de que salga de él un plan — done-signal: su respuesta
 - [ ] **C-22 · new** (operator) poner o renovar el PIN con `/lock pin`, de 6 a 12 dígitos — done-signal: el PIN puesto — cuando C-04 esté instalado
+- [ ] **C-24 · BACKLOG B-158** (agent) el clic derecho de cualquier página trae las herramientas de Casement: enviar a Lumi, copiar referencia, copiar para una IA, copiar para Teams — done-signal: en la máquina limpia el grupo sale sobre un texto marcado, un enlace y la página, cada copia pegada lleva el texto y su origen, y la caja de Lumi lo tiene sin enviar — PR 151, escrito y sin compilar
 
 ## Out of complete
 

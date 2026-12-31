@@ -120,6 +120,8 @@ flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 axum = { version = "0.8", default-features = false, features = ["tokio", "http1", "json", "query", "form"] }
 
 [target.'cfg(windows)'.dependencies]
+# The copies of the right click's tools (`page_menu.rs`): text and formatted text on the clipboard; its pictures (`image-data`) are not used.
+arboard = { version = "3.7", default-features = false }
 # The site map observer (`observer.rs`, PROPOSED, spec/26 section 29.6 item 12) calls the engine's developer protocol through WebView2's COM interfaces: the two crates Tauri's own webview layer uses, at the versions already in the lock file.
 webview2-com = "0.39"
 # The supervisor (`supervisor/os.rs`) adds `Win32_System_IO` (the port a job object tells its memory limit on), `Win32_System_JobObjects` (the job object of a runtime), `Win32_System_Threading` (process times, the no-window flag), `Win32_System_ProcessStatus` (private memory) and `Win32_Security` (the attributes parameter of `CreateJobObjectW`).
