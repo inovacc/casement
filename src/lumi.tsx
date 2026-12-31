@@ -60,6 +60,7 @@ function subscribe<T>(name: string, listener: (payload: T) => void): () => void 
 
 let debugOn = false;
 let note: ((event: NoteEvent) => void) | undefined;
+let handed: ((given: Quote | File) => void) | undefined;
 
 /** Shows what `/debug` has to say, the technical text of the last error among it, while `/debug` is on; takes it away when it is off (`errors.ts`). */
 function showLast() {
@@ -78,7 +79,15 @@ const host: PanelHost = {
     return withSourceWords(answer);
   },
   // What the person marked in a page and sent with its right click (`src-tauri/src/page_menu.rs`, `quote.rs`): a card over the question box.
-  onHanded: (listener) => subscribe<Quote>("page-quote", listener),
+  // An image dropped on the panel comes the same way (`drop.ts`).
+  onHanded: (listener) => {
+    handed = listener;
+    const off = subscribe<Quote>("page-quote", listener);
+    return () => {
+      if (handed === listener) handed = undefined;
+      off();
+    };
+  },
   openSource: (id) => invoke("source_open", { id }),
   // What an `@` offers: the applications (`mentions.ts`).
   mentions: async () => appMentions(await invoke<NamedApp[]>("app_list")),
@@ -150,8 +159,8 @@ const host: PanelHost = {
     const offAgent = agentLines(host, listener);
     // What the application ran by itself (`src/jobs.ts`, `src-tauri/src/app_state.rs`): each job that ends, and the ones that ended while the panel was away.
     const offJobs = jobNotes(listener);
-    // A file dropped on the panel (`src/drop.ts`): a recording starts `/kb video`, minutes or a transcript `/kb add file`.
-    const offDrop = dropNotes(listener);
+    // A file dropped on the panel (`src/drop.ts`): a recording starts `/kb video`, minutes or a transcript `/kb add file`, an image goes beside the question.
+    const offDrop = dropNotes(listener, (image) => handed?.(image));
     // The right click of a page (`src-tauri/src/page_menu.rs`): a tool that could not do its part says so.
     const pageMenu = (text: string) => listener({ kind: "show", note: { id: "page-menu", text, mark: hostTexts().pageMenu.mark } });
     const offQuote = subscribe<string>("page-quote-failed", (why) => pageMenu(hostTexts().pageMenu.notHanded(why)));

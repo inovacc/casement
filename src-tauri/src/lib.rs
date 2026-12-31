@@ -664,6 +664,7 @@ pub fn run() {
             conversations::sessions_open,
             sources::source_open,
             images::image_read,
+            images::image_dropped,
             images::image_forget,
             voice::voice_words,
             voice::voice_cancel,

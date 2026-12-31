@@ -5,10 +5,12 @@
 //! leaves keeps the request's size and digest. The model sees the image with that question only.
 
 use std::collections::VecDeque;
+use std::io::Read as _;
+use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use lumi::turn::Attachment;
-use tauri::ipc::{InvokeBody, Request};
+use tauri::ipc::{InvokeBody, Request, Response};
 use tauri::{State, Webview};
 
 /// The largest file taken. `src/images.ts` holds the same number, for the panel to say it before it reads the file.
@@ -93,6 +95,24 @@ pub(crate) fn image_read(webview: Webview, images: State<'_, Images>, request: R
     }
 }
 
+/// The bytes of an image file the person dropped on the panel: the window hands over its path, and the page cannot read a path. Only a
+/// PNG or a JPEG within the size is read out; the panel then takes it as one picked with its button.
+#[tauri::command]
+pub(crate) async fn image_dropped(webview: Webview, path: String) -> Result<Response, String> {
+    if webview.label() != PANEL {
+        return Err("An image is attached only in Lumi's panel.".to_owned());
+    }
+    dropped(Path::new(&path)).map(Response::new)
+}
+
+fn dropped(path: &Path) -> Result<Vec<u8>, String> {
+    let file = std::fs::File::open(path).map_err(|e| format!("The file could not be read: {e}"))?;
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(|e| format!("The file could not be read: {e}"))?;
+    kind(&bytes)?;
+    Ok(bytes)
+}
+
 /// The person took the image out before it was sent.
 #[tauri::command]
 pub(crate) fn image_forget(webview: Webview, images: State<'_, Images>, id: String) {
@@ -123,6 +143,22 @@ mod tests {
         assert!(kind(&bytes).is_ok());
         bytes.push(0);
         assert!(kind(&bytes).unwrap_err().contains("5 MB"));
+    }
+
+    #[test]
+    fn a_dropped_file_is_read_only_when_it_is_an_image_within_the_size() {
+        let folder = crate::stores::TestFolder::new("dropped-image");
+        let file = |name: &str, bytes: &[u8]| {
+            let path = folder.0.join(name);
+            std::fs::write(&path, bytes).unwrap();
+            path
+        };
+        assert_eq!(dropped(&file("a.png", PNG)).unwrap(), PNG);
+        assert!(dropped(&file("notes.png", b"words")).is_err(), "its name does not make it an image");
+        let mut large = PNG.to_vec();
+        large.resize(MAX_BYTES + 1, 0);
+        assert!(dropped(&file("large.png", &large)).unwrap_err().contains("5 MB"));
+        assert!(dropped(&folder.0.join("none.png")).is_err() && dropped(&folder.0).is_err());
     }
 
     #[test]
