@@ -62,7 +62,9 @@ export const voice: HostVoice = {
 
     const id = crypto.randomUUID();
     let audio: Uint8Array | undefined;
-    let awaiting = false;
+    let awaiting: Promise<string> | undefined;
+    // The recording is with the Rust side: a cancel must reach it there.
+    let sending = false;
     const end = () => {
       if (recorder.state !== "inactive") recorder.stop();
       close();
@@ -73,33 +75,36 @@ export const voice: HostVoice = {
       chunks.length = 0;
     };
 
+    const words = async () => {
+      end();
+      if (!over && !audio) {
+        await stopped;
+        const bytes = new Uint8Array(await new Blob(chunks).arrayBuffer());
+        // A cancel may have come meanwhile.
+        if (!over) audio = bytes;
+        chunks.length = 0;
+      }
+      if (!audio || (measured && loudest <= QUIET)) {
+        drop();
+        return "";
+      }
+      sending = true;
+      try {
+        const said = await invoke<string>("voice_words", audio, { headers: { "x-voice-id": id, "x-voice-locale": hostLocale() } });
+        drop();
+        return said;
+      } finally {
+        sending = false;
+      }
+    };
+
     return {
-      async stop() {
-        end();
-        if (!over && !audio) {
-          await stopped;
-          const bytes = new Uint8Array(await new Blob(chunks).arrayBuffer());
-          // A cancel may have come meanwhile.
-          if (!over) audio = bytes;
-          chunks.length = 0;
-        }
-        if (!audio || (measured && loudest <= QUIET)) {
-          drop();
-          return "";
-        }
-        awaiting = true;
-        try {
-          const words = await invoke<string>("voice_words", audio, { headers: { "x-voice-id": id, "x-voice-locale": hostLocale() } });
-          drop();
-          return words;
-        } finally {
-          awaiting = false;
-        }
-      },
+      // Asked again while its words are awaited: the same words, not a second request.
+      stop: () => (awaiting ??= words().finally(() => (awaiting = undefined))),
       async cancel() {
         end();
         drop();
-        if (awaiting) await invoke("voice_cancel", { id });
+        if (sending) await invoke("voice_cancel", { id });
       },
     };
   },

@@ -92,6 +92,13 @@ describe("speaking a message", () => {
     expect(sent()[1][1]).toBe(sent()[0][1]);
   });
 
+  it("asks once when stopped twice", async () => {
+    vi.mocked(invoke).mockResolvedValue("once");
+    const { rec } = await recording();
+    expect(await Promise.all([rec.stop(), rec.stop()])).toEqual(["once", "once"]);
+    expect(sent()).toHaveLength(1);
+  });
+
   it("closes the microphone on a cancel and sends nothing", async () => {
     const { rec } = await recording();
     await rec.cancel();

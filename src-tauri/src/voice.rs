@@ -43,16 +43,15 @@ impl Voices {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The signal of a recording that begins: already given when its cancel came first.
     fn begin(&self, id: &str) -> Cancel {
-        let cancel = Cancel::new();
-        self.lock().insert(id.to_owned(), cancel.clone());
-        cancel
+        self.lock().entry(id.to_owned()).or_default().clone()
     }
 
+    /// The page sends a cancel only while words are awaited, and the two commands may arrive in either order: one that comes first waits
+    /// for its recording.
     fn cancel(&self, id: &str) {
-        if let Some(cancel) = self.lock().get(id) {
-            cancel.cancel();
-        }
+        self.lock().entry(id.to_owned()).or_default().cancel();
     }
 
     fn end(&self, id: &str) {
@@ -133,7 +132,7 @@ pub(crate) async fn voice_words(
 }
 
 /// The person dropped a recording whose words are awaited (R-03.22): waiting for the engine it is never sent, out it ends
-/// cancelled. Another id does nothing.
+/// cancelled.
 #[tauri::command]
 pub(crate) fn voice_cancel(webview: Webview, voices: State<'_, Voices>, id: String) {
     if webview.label() == PANEL {
@@ -173,7 +172,9 @@ mod tests {
         assert!(!first.is_cancelled());
         voices.cancel("a");
         assert!(first.is_cancelled());
+        assert!(voices.begin("b").is_cancelled(), "a cancel that came first holds");
         voices.end("a");
+        voices.end("b");
         assert!(voices.lock().is_empty());
     }
 
