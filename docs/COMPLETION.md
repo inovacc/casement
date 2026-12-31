@@ -1,6 +1,6 @@
 # Casement: lo hecho y lo que falta
 
-<!-- rev:018 (RFC 3339) 2026-12-31T03:08:07Z -->
+<!-- rev:019 (RFC 3339) 2026-12-31T03:42:10Z -->
 
 **Dónde está el trabajo:** Lumi 3.0 dentro de Casement. En `main`: las imágenes adjuntas (C-05), las aplicaciones con `@` (C-07), los agentes, también crearlos y borrarlos (C-08), el arranque desde la línea de comandos, leer pestañas por su número y la respuesta que no deja archivo. La voz también está en `main` (C-06, PR 149), sin una grabación real. Escrito y sin compilar: las pestañas que nadie usa se duermen (C-23) y una sola tarjeta a la vez (PR 150). En marcha en una máquina limpia: la corrida de C-10; ninguna de estas piezas se ha visto aún en una ventana.
 
@@ -45,6 +45,8 @@ Las líneas de *Lumi 3.0* y de *Instalación y prueba* tachadas, `task check` co
 - [ ] **C-21 · BACKLOG B-151** (operator) revisar el refinamiento antes de que salga de él un plan — done-signal: su respuesta
 - [ ] **C-22 · new** (operator) poner o renovar el PIN con `/lock pin`, de 6 a 12 dígitos — done-signal: el PIN puesto — cuando C-04 esté instalado
 - [ ] **C-24 · BACKLOG B-158** (agent) el clic derecho de cualquier página trae las herramientas de Casement: enviar a Lumi, copiar referencia, copiar para una IA, copiar para Teams — done-signal: en la máquina limpia el grupo sale sobre un texto marcado, un enlace y la página, cada copia pegada lleva el texto y su origen, y la caja de Lumi lo tiene sin enviar — PR 151, escrito y sin compilar
+- [ ] **C-25 · BUGS B-typed-access-code-kept-with-the-calls** (agent) lo que una persona escribe en el formulario de una página no queda guardado con las llamadas — done-signal: un formulario enviado se ve en `/calls show` con los nombres de sus campos y sin ningún valor
+- [ ] **C-26 · BACKLOG B-159** (agent) la persona escribe un dato sensible o un código de un solo uso en Casement o en el teléfono, llega al campo de la página y no queda en ningún archivo — done-signal: el de B-159
 
 ## Out of complete
 
