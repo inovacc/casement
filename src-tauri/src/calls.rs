@@ -10,7 +10,8 @@
 //! Nothing else may send `Network.disable` to a page: it would end this capture (`observer.rs` and `diagnose.rs` no longer do).
 //!
 //! What is not kept, each with its reason in the row's `note`: the bodies of a sign-in address, the body of an answer that is not
-//! text, what is past the size bounds. Values of cookies, tokens, passwords and the like are replaced by [`GONE`] before the write.
+//! text, what is past the size bounds. Of a form sent by going to another page the names of its fields are kept and nothing that was
+//! typed. Values of cookies, tokens, passwords and the like are replaced by [`GONE`] before the write.
 //! A locked account's page is not recorded at all (`lock.rs`: Casement does nothing with it).
 //!
 //! Not seen by this mechanism: WebSocket frames, an answer that never ends (a stream), what a service worker or a frame of another
@@ -64,6 +65,8 @@ pub(crate) const MIGRATIONS: &[&str] = &["
 
 /// What stands where a secret was.
 const GONE: &str = "[redacted]";
+/// The note of a form's call.
+const FORM: &str = "a form: what was typed is not kept";
 /// Bytes of an answer kept, after the secrets are out.
 const ANSWER_MAX: usize = 8 * 1024 * 1024;
 /// Characters of base64 that hold [`ANSWER_MAX`] bytes. A body longer than this is never decoded whole: a page that sends or
@@ -373,17 +376,20 @@ impl Book {
 }
 
 /// The words that make a name a secret's.
-const NAMES: &str = "passw|senha|secret|token|api[-_]?key|authorization|cookie|csrf|xsrf|credential|session[-_]?id|sessid|card[-_]?number|private[-_]?key|signature|jwt|code_verifier";
+const NAMES: &str = "passw|senha|secret|token|api[-_]?key|authorization|cookie|csrf|xsrf|credential|session[-_]?id|sessid|card[-_]?number|private[-_]?key|signature|jwt|code_verifier|pwd|psw|contrase|ACCESS";
+/// The code a person signs in with where there is no password, as the fields of real pages name it (`txtCodigoAcesso`, a tax portal,
+/// 2026-12-31). The code that proves an invoice (`codigoVerificacao`) is not one: anyone who holds the invoice reads it.
+const ACCESS: &str = r"c(?:[oó]|%c3%(?:b3|93))d(?:igo)?(?:[-_.+ ]|%20)?(?:de(?:[-_.+ ]|%20)?)?(?:acc?ess?o|seguran|segurid)|(?:access|acesso|security|pass)[-_.]?cod(?:e|igo)";
 
 fn made(pattern: &str) -> Regex {
     // The patterns are constants of this file; the first text `clean` reads makes them all, in the tests too.
-    Regex::new(&pattern.replace("NAMES", NAMES)).expect("a pattern of calls.rs")
+    Regex::new(&pattern.replace("NAMES", NAMES).replace("ACCESS", ACCESS)).expect("a pattern of calls.rs")
 }
 
 /// Each place a secret is written, as the pattern and what replaces the match. A text that was JSON is still JSON afterwards: a
 /// backslash that escapes the closing quote is never taken (web2api, 2026-12-23: what learns from the answers parses them).
 static PLACES: LazyLock<Vec<(Regex, String)>> = LazyLock::new(|| {
-    let name = r#"(?:[^"\\\s]{0,60}(?:NAMES)[^"\\\s]{0,40}|pin|sid|otp|cvv|cvc)"#;
+    let name = r#"(?:[^"\\\s]{0,60}(?:NAMES)[^"\\\s]{0,40}|[^"\\\s]{0,60}pass|clave|pin|sid|otp|cvv|cvc)"#;
     let mut places = vec![
         // "name":"value" of JSON, in a JSON body or inside a page's script. A long answer may end before the closing quote.
         (made(&format!(r#"(?i)("{name}"\s*:\s*")(?:[^"\\]|\\.)*"?"#)), format!("${{1}}{GONE}\"")),
@@ -393,7 +399,7 @@ static PLACES: LazyLock<Vec<(Regex, String)>> = LazyLock::new(|| {
         // A code that is a number, whole: its fraction and its exponent too.
         (
             made(
-                r#"(?i)("(?:[^"\\\s]{0,40}(?:passw|senha|card[-_]?number)[^"\\\s]{0,40}|pin|otp|cvv|cvc)"\s*:\s*)-?\d+(?:\.\d+)?(?:e[+-]?\d+)?"#,
+                r#"(?i)("(?:[^"\\\s]{0,40}(?:passw|senha|card[-_]?number|ACCESS)[^"\\\s]{0,40}|pin|otp|cvv|cvc)"\s*:\s*)-?\d+(?:\.\d+)?(?:e[+-]?\d+)?"#,
             ),
             format!("${{1}}\"{GONE}\""),
         ),
@@ -405,12 +411,12 @@ static PLACES: LazyLock<Vec<(Regex, String)>> = LazyLock::new(|| {
         // name=value of an address or of a form, also where a script writes `&` and `=` as \u0026 and \u003d.
         (
             made(
-                r#"(?i)((?:^|[?&;#]|\\+u0026)(?:[^=&?#\s]{0,60}(?:NAMES)[^=&\s]{0,40}|pin|sid|otp|cvv|cvc|code)(?:=|\\+u003d))(?:[^&#\s"'<\\]|\\+[^"'\\\s])+"#,
+                r#"(?i)((?:^|[?&;#$]|%24|%3A|\\+u0026)(?:[^=&?#\s]{0,60}(?:NAMES)[^=&\s]{0,40}|[^=&?#\s]{0,60}pass(?:\]|%5D)?|clave|pin|sid|otp|cvv|cvc|code)(?:=|\\+u003d))(?:[^&#\s"'<\\]|\\+[^"'\\\s])+"#,
             ),
             format!("${{1}}{GONE}"),
         ),
         // A field of a multipart form.
-        (made(r#"(?i)(name="[^"]{0,60}(?:NAMES)[^"]{0,40}"\r?\n(?:[^\r\n]+\r?\n)*\r?\n)[^\r\n]+"#), format!("${{1}}{GONE}")),
+        (made(r#"(?i)(name="(?:[^"]*(?:NAMES)[^"]*|[^"]*pass\]?|clave)"\r?\n(?:[^\r\n]+\r?\n)*\r?\n)[^\r\n]+"#), format!("${{1}}{GONE}")),
         // By shape, wherever they are.
         (made(r"(?i)(bearer\s+)[a-z0-9._~+/=-]{12,}"), format!("${{1}}{GONE}")),
         (made(r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*)*"), GONE.to_owned()),
@@ -437,7 +443,7 @@ static SECRET_HEADER: LazyLock<Regex> = LazyLock::new(|| made(r"(?i)NAMES|auth|s
 
 static SIGN_IN: LazyLock<Regex> = LazyLock::new(|| {
     made(
-        r"(?i)^https?://(?:accounts\.|[^?#]*[/._-](?:log-?[io]n|sign-?in|auth|oauth2?|openid[a-z-]*|sso|passwords?|senha|challenge|session|token|login-actions)(?:[/._-]|$|\?|#)|(?:login|auth|sso|id)\.)",
+        r"(?i)^https?://(?:accounts\.|[^?#]*[/._-](?:log-?[io]n|sign-?in|auth|oauth2?|openid[a-z-]*|sso|passwords?|senha|challenge|session|token|login-actions|autentica[a-z]*|controle-?acesso|entrar|ingresar|inicia[a-z]*-?ses[a-z]*)(?:[/._-]|$|\?|#)|(?:login|auth|sso|id)\.)",
     )
 });
 
@@ -493,6 +499,23 @@ pub(crate) fn clean(body: &str) -> String {
         }
     }
     out
+}
+
+/// Whether the sent body is a form's `name=value&name=value`.
+fn is_form(headers: &Value) -> bool {
+    let kind = headers.as_object().and_then(|all| all.iter().find(|(k, _)| k.eq_ignore_ascii_case("content-type")));
+    kind.and_then(|(_, v)| v.as_str()).is_some_and(|v| v.trim_start().to_ascii_lowercase().starts_with("application/x-www-form-urlencoded"))
+}
+
+/// A sent form with the name of each field and none of the values; an empty field stays empty.
+fn names_of(form: &str) -> String {
+    let field = |part: &str| match part.split_once('=') {
+        Some((name, "")) => format!("{name}="),
+        Some((name, _)) => format!("{name}={GONE}"),
+        None if part.is_empty() => String::new(),
+        None => GONE.to_owned(),
+    };
+    form.split('&').map(field).collect::<Vec<_>>().join("&")
 }
 
 /// The headers as JSON: every name kept, the value of a secret one replaced.
@@ -586,6 +609,11 @@ impl Row {
             (sent, answer) = (None, None);
             note("sign-in address: no body kept");
         }
+        // What a person typed in a form of the page. The names are each site's own, so no list of names finds every secret in it.
+        if call.kind == "Document" && sent.is_some() {
+            sent = sent.filter(|_| is_form(&call.sent_headers)).map(|s| names_of(&s));
+            note(FORM);
+        }
         let sent = sent.map(|s| {
             let (s, was_cut) = cut(clean(&s), SENT_MAX);
             if was_cut {
@@ -653,6 +681,9 @@ fn write_all(app: &AppHandle, from: &Receiver<Told>) {
     if let Err(e) = prune(&broker) {
         eprintln!("calls: the old calls were not pruned: {e}");
     }
+    if let Err(e) = forget_typed(&broker) {
+        eprintln!("calls: what was typed in earlier forms was not removed: {e}");
+    }
     let mut since = 0_usize;
     // The application of each tab, for a call that ends after its tab closed.
     let mut apps: HashMap<u32, String> = HashMap::new();
@@ -718,6 +749,20 @@ fn store(broker: &Broker, rows: &[Row]) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
         }
         Ok(((), rows.len() as u64))
+    })
+}
+
+/// Takes out of the forms kept before 2026-12-31 what was typed in them (BUGS `B-typed-access-code-kept-with-the-calls`). It is not a
+/// migration: that would first copy the file, with the values in it. To be removed once no such call is left ([`KEEP_DAYS`]).
+fn forget_typed(broker: &Broker) -> Result<(), String> {
+    broker.shell_write(DOMAIN, &format!("calls-{}", crate::history::stamp(Utc::now())), "calls.typed_removed", |conn| {
+        let typed = "kind = 'Document' AND request_body IS NOT NULL AND instr(note, ?1) = 0";
+        // The bytes are overwritten with zeros, not only given back to the file.
+        conn.pragma_update(None, "secure_delete", "ON").map_err(|e| e.to_string())?;
+        let done =
+            conn.execute(&format!("UPDATE page_call SET request_body = NULL, note = ?1 || '; ' || note WHERE {typed}"), params![FORM]);
+        conn.pragma_update(None, "secure_delete", "OFF").map_err(|e| e.to_string())?;
+        done.map(|n| ((), n as u64)).map_err(|e| e.to_string())
     })
 }
 
@@ -1321,11 +1366,20 @@ mod tests {
             "https://s.example/api/auth/session",
             "https://s.example/login",
             "https://s.example/oauth2?x=1",
+            "https://s.example/SimplesNacional/controleAcesso/Autentica.aspx?id=6",
+            "https://s.example/autenticacao/x",
+            "https://s.example/iniciar-sesion",
+            "https://s.example/entrar",
             "https://s.example/users/sign_in".replace("sign_in", "sign-in").as_str(),
         ] {
             assert!(signs_in(url), "{url}");
         }
-        for url in ["https://s.example/authors", "https://s.example/api/jobs?q=login", "https://s.example/blogin/x"] {
+        for url in [
+            "https://s.example/authors",
+            "https://s.example/acesso-a-informacao",
+            "https://s.example/api/jobs?q=login",
+            "https://s.example/blogin/x",
+        ] {
             assert!(!signs_in(url), "{url}");
         }
         let mut call = Call::new("Fetch", "https://s.example/login");
@@ -1333,6 +1387,72 @@ mod tests {
         call.answer = Some(json!({ "body": "b", "base64Encoded": false }).to_string());
         let row = Row::of(Told { tab: 1, at: "t".into(), call }, "x".into());
         assert!(row.sent.is_none() && row.answer.is_none() && row.note.contains("sign-in"));
+    }
+
+    /// BUGS `B-typed-access-code-kept-with-the-calls`: a tax portal's form, its field names as read in the live page on 2026-12-31.
+    #[test]
+    fn a_form_sent_by_going_to_another_page_keeps_its_names_and_nothing_typed() {
+        let form = |kind: &str, content: &str, body: &str| {
+            let mut call = Call::new(kind, "https://www8.site.test/Servicos/Grupo.aspx?grp=4");
+            call.sent_headers = json!({ "content-type": content });
+            call.sent = Some(body.into());
+            Row::of(Told { tab: 1, at: crate::history::stamp(Utc::now()), call }, "x".into())
+        };
+        let body = "__VIEWSTATE=%2FwEP&ctl00%24authForm%24txtCNPJ=123&ctl00%24authForm%24txtCodigoAcesso=456&campo7=a=b&vacio=&suelto";
+        let row = form("Document", "application/x-www-form-urlencoded; charset=UTF-8", body);
+        assert_eq!(
+            row.sent.as_deref(),
+            Some(format!("__VIEWSTATE={GONE}&ctl00%24authForm%24txtCNPJ={GONE}&ctl00%24authForm%24txtCodigoAcesso={GONE}&campo7={GONE}&vacio=&{GONE}").as_str())
+        );
+        assert_eq!(row.note, FORM);
+        assert!(form("Document", "multipart/form-data; boundary=b", "--b\r\n\r\nabc").sent.is_none());
+        assert_eq!(form("XHR", "application/x-www-form-urlencoded", "q=rust&n=1").sent.as_deref(), Some("q=rust&n=1"));
+
+        // One kept before the rule loses it at the next start, and the others stay as they are.
+        let folder = crate::stores::TestFolder::new("calls-typed");
+        let broker = crate::stores::broker_in(folder.0.clone());
+        let mut old = form("Document", "application/x-www-form-urlencoded", body);
+        (old.sent, old.note) = (Some("campo7=abc".into()), "redirected".into());
+        store(&broker, &[old, row, form("XHR", "application/x-www-form-urlencoded", "q=rust")]).unwrap();
+        forget_typed(&broker).unwrap();
+        forget_typed(&broker).unwrap();
+        let first = answer(&broker, "show 1", 0).unwrap();
+        assert!(!first.contains("abc") && first.contains(&format!("{FORM}; redirected")), "{first}");
+        assert!(answer(&broker, "show 2", 0).unwrap().contains("txtCodigoAcesso"));
+        assert!(answer(&broker, "show 3", 0).unwrap().contains("q=rust"));
+    }
+
+    #[test]
+    fn a_code_of_access_and_a_short_name_for_a_password_lose_their_value_in_a_page_s_own_call() {
+        for name in [
+            "txtCodigoAcesso",
+            "codigo_de_acesso",
+            "c%C3%B3digoAcesso",
+            "codAcceso",
+            "codigoSeguranca",
+            "access_code",
+            "accessCode",
+            "passcode",
+            "pwd",
+            "txtPass",
+            "user%5Bpass%5D",
+            "clave",
+            "contrasena",
+        ] {
+            assert_eq!(clean(&format!("a=1&{name}=456789&b=2")), format!("a=1&{name}={GONE}&b=2"));
+        }
+        // A control inside many others: its whole name is longer than what is looked at before the word.
+        let deep = format!("a=1&{}txtSenha=456789", "ctl00%24Conteudo%24".repeat(6));
+        assert_eq!(clean(&deep), deep.replace("456789", GONE));
+        assert_eq!(
+            clean(r#"{"código de acesso":"456","codigoAcesso":456,"n":1}"#),
+            format!(r#"{{"código de acesso":"{GONE}","codigoAcesso":"{GONE}","n":1}}"#)
+        );
+        let part = format!("--b\r\nContent-Disposition: form-data; name=\"user[pass]\"\r\n\r\n{}\r\n--b", 456);
+        assert!(!clean(&part).contains("456"));
+        for kept in [r#"{"codigoVerificacao":"AB12","pass":5,"passenger":"Ana","palabrasClave":"rust"}"#, "codigo=55&passo=2&compasso=3"] {
+            assert_eq!(clean(kept), kept);
+        }
     }
 
     #[test]
