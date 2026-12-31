@@ -529,6 +529,32 @@ fn second_start(app: &AppHandle, start: &cli::SecondStart, raise: bool) {
     }
 }
 
+/// A second start as the single-instance plugin hands it over. It runs on a thread of its own (`run`), never on the interface
+/// thread: the plugin's message is also delivered while that thread waits for a page to close (the splash, at the end of the
+/// start), when Tauri's list of windows is held for writing, and any window call made there ends Casement with "RefCell already
+/// mutably borrowed" (tauri issue 16811; docs/BUGS.md B-line-during-the-splash-close-ends-casement). From another thread
+/// the same calls are queued to the interface thread and run after it.
+fn second_instance(app: &AppHandle, args: Vec<String>, folder: String) {
+    // A line for Lumi from a program of this user (`agent_lumi.rs`): handed to the panel; the window is not raised.
+    // Taken before the start is over too: the line waits in `Pending` and the panel reads it when it listens, so a line
+    // sent while Casement starts is answered, not dropped (B-start-aborts-before-the-tabs-exist b, wave 2 item 2.1).
+    if let Some((line, reply)) = agent_lumi::asked(args.iter().skip(1)) {
+        if let Err(e) = agent_lumi::deliver(app, &line, reply.as_deref()) {
+            eprintln!("casement --lumi: {e}");
+        }
+        return;
+    }
+    if shell::starts_hidden(args.iter().skip(1)) {
+        return;
+    }
+    match app.state::<cli::Ready>().arrive(cli::SecondStart { args, folder }) {
+        cli::Arrival::Now(start) => second_start(app, &start, true),
+        cli::Arrival::Kept => {}
+        // No argument is printed: one may hold a path or a link.
+        cli::Arrival::Full => eprintln!("second start: Casement is still starting and keeps no more requests; send it again"),
+    }
+}
+
 pub fn run() {
     // `--help`, `--version` and a word Casement does not know are answered here, before anything else (`cli.rs`).
     if let Some(code) = cli::command_line(std::env::args().skip(1)) {
@@ -559,29 +585,17 @@ pub fn run() {
     // This run's clock starts here, and whether it was started to show no window (`shell.rs`).
     let started = std::time::Instant::now();
     let hidden = shell::starts_hidden(std::env::args().skip(1));
+    // One thread takes the second starts, in the order they arrive (`second_instance`).
+    let (arrived, arrivals) = std::sync::mpsc::channel::<(AppHandle, Vec<String>, String)>();
+    std::thread::spawn(move || arrivals.into_iter().for_each(|(app, args, folder)| second_instance(&app, args, folder)));
     tauri::Builder::default()
         // One instance (registered first, as the plugin asks): a second start hands its arguments to the first and ends
         // without making a window. The first shows its main window, hidden to the tray or not, takes it out of the taskbar
         // and gives it the focus; while it is still starting, the second start is kept and done when the start is over. A
         // second start that itself asks for no window (the start with Windows, while one already runs) shows nothing.
-        .plugin(tauri_plugin_single_instance::init(|app, args, folder| {
-            // A line for Lumi from a program of this user (`agent_lumi.rs`): handed to the panel; the window is not raised.
-            // Taken before the start is over too: the line waits in `Pending` and the panel reads it when it listens, so a line
-            // sent while Casement starts is answered, not dropped (B-start-aborts-before-the-tabs-exist b, wave 2 item 2.1).
-            if let Some((line, reply)) = agent_lumi::asked(args.iter().skip(1)) {
-                if let Err(e) = agent_lumi::deliver(app, &line, reply.as_deref()) {
-                    eprintln!("casement --lumi: {e}");
-                }
-                return;
-            }
-            if shell::starts_hidden(args.iter().skip(1)) {
-                return;
-            }
-            match app.state::<cli::Ready>().arrive(cli::SecondStart { args, folder }) {
-                cli::Arrival::Now(start) => second_start(app, &start, true),
-                cli::Arrival::Kept => {}
-                // No argument is printed: one may hold a path or a link.
-                cli::Arrival::Full => eprintln!("second start: Casement is still starting and keeps no more requests; send it again"),
+        .plugin(tauri_plugin_single_instance::init(move |app, args, folder| {
+            if arrived.send((app.clone(), args, folder)).is_err() {
+                eprintln!("second start: the thread that takes it has ended");
             }
         }))
         // The start with Windows (`shell.rs`): registered only when the person asks with `/startup on`, and then with the
