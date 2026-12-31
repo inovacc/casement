@@ -597,8 +597,8 @@ Use /app <name> [words], or /app close <name>.`;
     {
       name: "refine",
       aliases: ["refinar"],
-      line: "Refining a design: your seed (text or a file) goes with the saved prompt as one first message to a new chat of a ChatGPT project, and the answer is kept; `deliver [<tag>]` asks that chat for the final file and keeps it.",
-      usage: "/refine [project=<name>] [attach=<file or folder>] <text> | /refine [project=<name>] [attach=<file or folder>] file <path> | /refine [project=<name>] story <KEY> | /refine status [<tag>] | /refine deliver [<tag>] [again]",
+      line: "Refining a design: your seed (text or a file) goes with the saved prompt as one first message to a new chat of a ChatGPT project, and the answer is kept; `say <tag>` sends one more message in that chat and keeps its answer; `deliver [<tag>]` asks that chat for the final file and keeps it.",
+      usage: "/refine [project=<name>] [attach=<file or folder>] <text> | /refine [project=<name>] [attach=<file or folder>] file <path> | /refine [project=<name>] story <KEY> | /refine status [<tag>] | /refine [attach=<file or folder>] say <tag> <text> | /refine [attach=<file or folder>] say <tag> file <path> | /refine deliver [<tag>] [again]",
       kind: "action",
       run: async (args) => {
         try { return await invoke<string>("refine_run", { args }); }
