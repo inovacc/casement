@@ -200,10 +200,10 @@ fn read(broker: &Broker, root: &Path, (since, until): (i64, i64), progress: impl
                 not_read.push(s.message_id);
                 continue;
             };
+            met.extend(s.message_id);
             if inside(at) {
                 found.add(&read.from_address, at, s.label.as_deref().as_slice(), &read.links);
                 found.left_out += 1;
-                met.extend(s.message_id);
             }
         }
     }
