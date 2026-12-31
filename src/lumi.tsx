@@ -1112,14 +1112,19 @@ function Panel() {
     };
   }, []);
   if (look3 === null) return null;
-  return <LumiPanel key={round} host={host} flags={{ "q-26-26": true, "q-32-21": look3 }} locale={locale} context={hostTexts().context} toolLabel={toolWords} codeLabel={codeWords} />;
+  return (
+    <>
+      <LumiPanel key={round} host={host} flags={{ "q-26-26": true, "q-32-21": look3 }} locale={locale} context={hostTexts().context} toolLabel={toolWords} codeLabel={codeWords} />
+      {/* Here and not beside the panel: it is drawn again when the language arrives. */}
+      <PlatformSetup />
+    </>
+  );
 }
 
 keepKeyboardInField();
 createRoot(document.getElementById("root")!).render(
   <>
     <Panel />
-    <PlatformSetup />
     <VaultLogin />
     <LockForm />
     <ActionPicker />
