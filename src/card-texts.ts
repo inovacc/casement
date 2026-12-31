@@ -1,6 +1,6 @@
 import { type HostLocale } from "./host-texts";
 
-/** The words of the PIN card (`lock-form.tsx`) and of the source picker (`action-picker.tsx`), in the languages of the panel. */
+/** The words of the PIN card (`lock-form.tsx`), of the card of one value for a page (`page-value.tsx`) and of the source picker (`action-picker.tsx`), in the languages of the panel. */
 type CardTexts = {
   mark: string;
   cancel: string;
@@ -16,6 +16,7 @@ type CardTexts = {
     done: string;
   };
   action: { pick: string; start: string };
+  value: { asks: { password: string; one_time_code: string }; kept: string; write: string; put: string; ended: Record<string, string> };
 };
 
 export const CARDS: Record<HostLocale, CardTexts> = {
@@ -34,6 +35,17 @@ export const CARDS: Record<HostLocale, CardTexts> = {
       done: "Done",
     },
     action: { pick: "Mark what you want read; it is only read, nothing is changed.", start: "Start" },
+    value: {
+      asks: { password: "This page is waiting for your password", one_time_code: "This page is waiting for a one-time code" },
+      kept: "Typed here, it goes only into the field of that page: never to Lumi, the model, the chat, a session or a file. Nothing is pressed in the page.",
+      write: "Write it here",
+      put: "Put it in the page",
+      ended: {
+        "value.not_waited": "The page no longer waits for it. Nothing was written.",
+        "value.page_changed": "The page changed. Nothing was written.",
+        "value.not_taken": "The page's field did not keep it. Look at the page.",
+      },
+    },
   },
   es: {
     mark: "De la aplicación, no de la IA",
@@ -50,6 +62,17 @@ export const CARDS: Record<HostLocale, CardTexts> = {
       done: "Listo",
     },
     action: { pick: "Marca lo que quieres recorrer; solo se lee, nada se cambia.", start: "Empezar" },
+    value: {
+      asks: { password: "Esta página espera tu contraseña", one_time_code: "Esta página espera un código de un solo uso" },
+      kept: "Lo que escribas aquí va solo al campo de esa página: nunca a Lumi, al modelo, al chat, a una sesión ni a un archivo. No se pulsa nada en la página.",
+      write: "Escribirlo aquí",
+      put: "Ponerlo en la página",
+      ended: {
+        "value.not_waited": "La página ya no lo espera. No se escribió nada.",
+        "value.page_changed": "La página cambió. No se escribió nada.",
+        "value.not_taken": "El campo de la página no lo conservó. Mira la página.",
+      },
+    },
   },
   "pt-BR": {
     mark: "Do aplicativo, não da IA",
@@ -66,5 +89,16 @@ export const CARDS: Record<HostLocale, CardTexts> = {
       done: "Pronto",
     },
     action: { pick: "Marque o que quer percorrer; só é lido, nada é alterado.", start: "Começar" },
+    value: {
+      asks: { password: "Esta página espera a sua senha", one_time_code: "Esta página espera um código de uso único" },
+      kept: "O que você digitar aqui vai só para o campo dessa página: nunca para a Lumi, o modelo, o chat, uma sessão ou um arquivo. Nada é clicado na página.",
+      write: "Digitar aqui",
+      put: "Colocar na página",
+      ended: {
+        "value.not_waited": "A página não espera mais por isso. Nada foi escrito.",
+        "value.page_changed": "A página mudou. Nada foi escrito.",
+        "value.not_taken": "O campo da página não guardou o valor. Olhe a página.",
+      },
+    },
   },
 };
