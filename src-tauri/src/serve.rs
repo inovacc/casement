@@ -69,7 +69,7 @@ enum Health {
 /// seconds, which ends the wait for it.
 #[cfg(any(windows, test))]
 fn read_hello(pipe: impl std::io::Read) -> (Health, bool) {
-    use std::io::{BufRead as _, Read as _};
+    use std::io::BufRead as _;
     let mut heard = std::io::BufReader::new(pipe.take(128));
     let mut line = || {
         let mut line = Vec::new();
