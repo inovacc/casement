@@ -77,10 +77,12 @@ pub(crate) struct States {
 }
 
 /// How a job's run ended, by what it answered: a run writes its failure in its result, not beside it.
-fn ending(result: &str) -> &'static str {
-    if result.contains(crate::team::HALTED) {
+fn ending(command: &str, result: &str) -> &'static str {
+    if command != crate::mail::NEW_MAIL {
+        crate::instagram::collect_ending(result)
+    } else if result.contains(crate::team::HALTED) {
         "stopped"
-    } else if result.starts_with(crate::mail::STOPPED_SINCE) || result.contains(" could not be ") {
+    } else if result.starts_with(crate::mail::STOPPED_SINCE) {
         "failed"
     } else {
         "done"
@@ -113,7 +115,7 @@ fn past_in(conn: &Connection, agent: &str, application: Option<&str>, limit: u32
             let (step, code, result): (String, Option<String>, Option<String>) = (r.get(1)?, r.get(2)?, r.get(3)?);
             let outcome = match (&code, &result) {
                 (Some(_), _) => "failed",
-                (None, Some(result)) => ending(result),
+                (None, Some(result)) => ending(&step, result),
                 (None, None) => "done",
             };
             Ok(Past { at: r.get(0)?, outcome, code, detail: result.map(|result| told_of(&step, &result)), step })
@@ -339,9 +341,23 @@ mod tests {
 
     #[test]
     fn a_run_that_says_it_could_not_or_was_halted_is_not_told_as_done() {
-        assert_eq!(ending("1. 3 posts read\n2. 3 kept"), "done");
-        assert_eq!(ending("1. Instagram could not be read: no tab."), "failed");
-        assert_eq!(ending(&format!("1. 3 posts read\n2. not begun: {}", crate::team::HALTED)), "stopped");
+        let collect = |read: &str, media: &str, release: &str| {
+            ending("collect-at-start", &format!("1. saved posts: 3 read ({read})\n2. {media}\n3. of 3 asked for ({release})"))
+        };
+        let (whole, tried) = ("the whole saved feed was read", "every post asked for was tried");
+        assert_eq!(collect(whole, "3 of 3 posts now hold their files", tried), "done");
+        assert_eq!(collect(whole, "1 files could not be downloaded", tried), "done", "a missing file is counted, the run ended");
+        assert_eq!(collect("the Instagram tab did not answer", "3 of 3", tried), "failed");
+        assert_eq!(collect("Instagram asked to wait; /instagram saved continues later where it stopped", "3 of 3", tried), "failed");
+        assert_eq!(collect(whole, "3 of 3", "4 posts failed in a row"), "failed");
+        assert_eq!(collect("stopped at 600 pages; /instagram saved continues", "3 of 3", tried), "stopped");
+        assert_eq!(collect(whole, &format!("not begun: {}", crate::team::HALTED), tried), "stopped");
+        assert_eq!(
+            ending("new-mail", "3 new\n- A shop - It could not be delivered (31/12 10:00)"),
+            "done",
+            "a subject says nothing of the run"
+        );
+        assert_eq!(ending("new-mail", "stopped, since 1767170000: no network"), "failed");
         assert_eq!(told_of("collect-at-start", "1. a\n2. b"), "1. a · 2. b");
         assert_eq!(told_of("collect-at-start", &"é".repeat(DETAIL)).chars().count(), DETAIL);
         assert_eq!(told_of("collect-at-start", &"é".repeat(DETAIL + 1)).chars().count(), DETAIL + 3);

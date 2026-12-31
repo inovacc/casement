@@ -33,6 +33,11 @@ const START_URL: &str = "https://www.instagram.com/";
 const PAGE_PACE: Duration = Duration::from_millis(1600);
 /// Pages one run reads at most (the earlier application's history had about 150).
 const MAX_PAGES: usize = 600;
+/// How the reading of the saved feed ends when it reached its end, how it begins to say that it met [`MAX_PAGES`], and how the unsave
+/// step ends when it left no post untried.
+const WHOLE_FEED: &str = "the whole saved feed was read";
+const PAGE_LIMIT: &str = "stopped at ";
+const EVERY_POST: &str = "every post asked for was tried";
 const SLOT: &str = "__casementSaved";
 
 /// The posts, one folder each, with their media: the earlier application's store, now Casement's. `instagram\posts` under the media root
@@ -233,7 +238,7 @@ pub(crate) fn saved_run(app: &AppHandle, again: bool) -> String {
     let mut failures = Vec::new();
     let ending = loop {
         if pages >= MAX_PAGES {
-            break format!("stopped at {MAX_PAGES} pages; /instagram saved continues");
+            break format!("{PAGE_LIMIT}{MAX_PAGES} pages; /instagram saved continues");
         }
         if pages > 0 {
             std::thread::sleep(PAGE_PACE);
@@ -272,7 +277,7 @@ pub(crate) fn saved_run(app: &AppHandle, again: bool) -> String {
         crate::progress::step(app, "instagram", format!("Reading the saved posts: page {pages}, {read} read, {new} new"));
         match next {
             Some(n) => cursor = Some(n),
-            None => break "the whole saved feed was read".to_owned(),
+            None => break WHOLE_FEED.to_owned(),
         }
     };
     // What the feed met is Instagram's saved list: the whole of it after a reading from the first page to the end, added to
@@ -502,7 +507,7 @@ fn release_inner(app: &AppHandle, confirm: bool, limit: usize) -> String {
     };
     let total = todo.len().min(limit).min(RUN_CAP);
     let (mut released, mut already, mut failed, mut in_a_row) = (0usize, 0usize, Vec::new(), 0usize);
-    let mut ending = "every post asked for was tried".to_owned();
+    let mut ending = EVERY_POST.to_owned();
     let mut off: Vec<String> = Vec::new();
     for (k, (dir, code)) in todo.into_iter().take(total).enumerate() {
         if job_halted(app) {
@@ -889,6 +894,18 @@ pub(crate) fn collect_job(app: &AppHandle) {
         crate::schedule::log(app, &format!("instagram collect: {}", result.replace('\n', " | ")));
     }
     COLLECTING.store(false, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// How a run of [`collect_job`] ended, by its result. It is `done` only when the feed was read to its end and every post was tried: any
+/// other ending is a failure, a file that did not come down is not (the result counts it and the next run asks for it again).
+pub(crate) fn collect_ending(result: &str) -> &'static str {
+    if result.contains(crate::team::HALTED) || result.contains(PAGE_LIMIT) {
+        "stopped"
+    } else if result.contains(WHOLE_FEED) && result.contains(EVERY_POST) {
+        "done"
+    } else {
+        "failed"
+    }
 }
 
 /// Whether the scheduled collect is running and its agent was archived since (`team.rs`): each loop ends before its next step.
