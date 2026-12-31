@@ -818,6 +818,8 @@ fn page_builder(app: &AppHandle, id: u32, profile: &str, url: Url) -> Result<Web
         .data_directory(dir)
         // The permission watchers run in every frame of the page, before the page's own scripts (spec/26 section 27.4).
         .initialization_script_for_all_frames(if without("watchers") { empty() } else { crate::watchers::script() })
+        // It is part of what keeps a typed password out of the kept calls, so no diagnostic run leaves it out.
+        .initialization_script_for_all_frames(crate::adjust::secret_fields())
         // A cookie banner is accepted at once, in every frame (a consent manager may draw it in a frame of its own).
         .initialization_script_for_all_frames(if without("cookies") { empty() } else { crate::adjust::cookies() })
         // The site's page adjustments (LinkedIn's payment banner hidden), top frame only (`adjust.rs`).
@@ -1242,7 +1244,8 @@ fn rest_now(app: &AppHandle) -> Result<(), String> {
         match decide(facts, limits) {
             Act::Keep => {}
             Act::Sleep => {
-                if crate::rest::plays(&view) {
+                let aloud = || crate::site_map::run::read(&view, crate::rest::ALOUD).is_ok_and(|on| on == serde_json::Value::Bool(true));
+                if crate::rest::plays(&view) || aloud() {
                     continue;
                 }
                 // Read while it is awake: a sleeping page answers nothing.

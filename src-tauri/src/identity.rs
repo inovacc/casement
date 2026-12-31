@@ -8,9 +8,7 @@
 /// The identifier of the released application (R-1, PROPOSED: Q1's default).
 pub(crate) const PERMANENT: &str = "casement";
 
-/// The identifier of every other build: the value of today (R-2, PROPOSED). Outside the tests its first reader is the
-/// seeding of P3b-2, which is not built yet.
-#[cfg_attr(not(test), allow(dead_code))]
+/// The identifier of every other build: the value of today (R-2, PROPOSED).
 pub(crate) const DEVELOPMENT: &str = "dev.inovacc.casement";
 
 /// Message M-1: what Home says in every Development build.

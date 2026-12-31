@@ -143,6 +143,28 @@ fn mark(name: &str) -> Option<(Mark, bool)> {
     }
 }
 
+/// Whether a Casement runs, by the name the single-instance plugin holds (its `platform_impl/windows.rs`): the identifier and `-sim`. The name
+/// is opened and never made: a `casement serve` that starts now would take this client for the first instance and end. Anything but
+/// "there is no such name" counts as one that runs.
+#[cfg(windows)]
+fn open_without_pipe() -> bool {
+    [crate::identity::PERMANENT, crate::identity::DEVELOPMENT].iter().any(|identifier| held(&format!("{identifier}-sim")))
+}
+
+/// Whether some program holds the mutex `name`.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn held(name: &str) -> bool {
+    use std::os::windows::io::FromRawHandle as _;
+    use windows::core::HSTRING;
+    use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
+    use windows::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
+    let name = HSTRING::from(name);
+    // SAFETY: the name is alive for the call; the handle that comes back is this program's own, and dropping it here closes it.
+    let opened = unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, &name).map(|handle| drop(Mark::from_raw_handle(handle.0))) };
+    opened.map_or_else(|e| e.code() != ERROR_FILE_NOT_FOUND.to_hresult(), |()| true)
+}
+
 /// Marks this start, unless it is a client's. [`listen`] lets the mark go once its pipe is there.
 #[cfg(windows)]
 pub(crate) fn starting(args: impl Iterator<Item = String>) -> Option<Mark> {
@@ -367,8 +389,10 @@ pub(crate) fn ensure(args: impl Iterator<Item = String>) -> Option<i32> {
             Err(Health::Silent) if server.is_some() => {}
             // The one that was starting is gone and this client started none: the hand-over in `lib.rs` says what is there.
             Err(Health::Silent) if seen => return None,
-            // Nothing is started to be closed: the hand-over in `lib.rs` finds a Casement with no pipe, or says that none is open.
-            Err(Health::Silent) if crate::agent_lumi::asks_quit(&line) => return None,
+            // Nothing is started to be closed. One that is open and has no pipe takes the line through the hand-over in `lib.rs`.
+            Err(Health::Silent) if crate::agent_lumi::asks_quit(&line) => {
+                return if open_without_pipe() { None } else { crate::agent_lumi::no_instance(args.into_iter()) };
+            }
             Err(Health::Silent) if ours.is_none() => match mark(&mark_name()) {
                 // Another program is starting one, and its pipe is not there yet.
                 Some((_, true)) => {
@@ -497,6 +521,7 @@ mod tests {
         let name = format!(r"Local\casement-test-start-{}", std::process::id());
         let (first, before) = mark(&name).unwrap();
         assert!(!before);
+        assert!(held(&name) && !held(&format!("{name}-other")));
         assert!(mark(&name).unwrap().1, "a second start does not see the first");
         let pipe = pipe_of("mark");
         tauri::async_runtime::spawn(answer_clients(pipe.clone(), Some(first), std::sync::Arc::new(|_: Vec<String>| true)));

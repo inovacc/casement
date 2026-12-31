@@ -143,6 +143,11 @@ pub(crate) const TYPED: &str = r#"[...document.querySelectorAll("textarea, input
     return !e.matches("input[type=hidden], input[type=button], input[type=submit], input[type=reset], input[type=image], input[type=range], input[type=color]") && e.value !== "";
 })"#;
 
+/// Whether a video or a sound of the page plays and is not muted. The engine's own word ([`plays`]) is about the sound that comes out: it is "no" in a
+/// silent stretch, and always on a computer with no sound device (a clean machine, 2026-12-31: a video was put to sleep while it played).
+pub(crate) const ALOUD: &str =
+    r#"[...document.querySelectorAll("video, audio")].some((m) => !m.paused && !m.ended && !m.muted && m.volume > 0)"#;
+
 /// Whether the page plays a sound now. A page that does not say is taken as playing: it is left as it is.
 #[cfg(windows)]
 #[allow(unsafe_code)]

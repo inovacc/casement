@@ -12,6 +12,8 @@
 //! What is not kept, each with its reason in the row's `note`: the bodies of a sign-in address, the body of an answer that is not
 //! text, what is past the size bounds. Of a form sent by going to another page the names of its fields are kept, nothing that was typed
 //! and not the page that answered, which may repeat it. Values of cookies, tokens, passwords and the like are replaced by [`GONE`] before the write.
+//! While a field of the page for a password or a code holds something, nothing of what the page sends or is answered is kept, whatever name
+//! it goes under: the page says that one does, and not what ([`TOLD`], `adjust/inject/secret-fields.js`).
 //! A locked account's page is not recorded at all (`lock.rs`: Casement does nothing with it).
 //!
 //! Not seen by this mechanism: WebSocket frames, an answer that never ends (a stream), what a service worker or a frame of another
@@ -69,6 +71,12 @@ const GONE: &str = "[redacted]";
 const FORM: &str = "a form: what was typed and the answer are not kept";
 /// Written beside a call of a page in which the person typed a value through Casement.
 const TYPED: &str = "a value was typed in this page: what was sent and answered is not kept";
+/// The event by which a page's script tells Casement something, and the name it calls. `Runtime.enable` is not sent: a site can notice it.
+const TOLD: &str = "Runtime.bindingCalled";
+const TELLS: &str = "__casementTold";
+/// How long a page is believed that a field of it holds something. It says so once a second, and once a minute in a page out of sight; one
+/// that went without a word is forgotten.
+const BELIEVED: Duration = Duration::from_secs(90);
 /// Bytes of an answer kept, after the secrets are out.
 const ANSWER_MAX: usize = 8 * 1024 * 1024;
 /// Characters of base64 that hold [`ANSWER_MAX`] bytes. A body longer than this is never decoded whole: a page that sends or
@@ -114,6 +122,8 @@ pub(crate) struct Call {
     ms: i64,
     wire: u64,
     note: String,
+    /// A field of the page for a password or a code held something when the call began.
+    secret: bool,
 }
 
 impl Call {
@@ -134,6 +144,7 @@ impl Call {
             ms: 0,
             wire: 0,
             note: String::new(),
+            secret: false,
         }
     }
 
@@ -187,6 +198,8 @@ pub(crate) struct Book {
     first: Option<First>,
     /// The requests that carry a cookie, told before the request itself.
     cookies: HashSet<String>,
+    /// The frames whose page says that a field for a password or a code holds something, and when each last said it.
+    secrets: HashMap<i64, Instant>,
 }
 
 /// The first document of a page, when its request began before the page was attached.
@@ -268,8 +281,27 @@ impl Book {
     fn take_first(&mut self) -> Option<(String, Call)> {
         self.first.take().map(|f| (f.frame, f.call.ended()))
     }
+    /// What a page's script told: "1" or "0" (`adjust/inject/secret-fields.js`). A page can say it falsely; it then loses its own calls
+    /// from what is kept, and nothing else.
+    fn hear(&mut self, p: &Value) {
+        let (Some(frame), word) = (p.get("executionContextId").and_then(Value::as_i64), text(p, "payload")) else { return };
+        if text(p, "name") != TELLS {
+            return;
+        }
+        if word == "1" {
+            self.secrets.retain(|_, said| said.elapsed() < BELIEVED);
+            self.secrets.insert(frame, Instant::now());
+        } else {
+            self.secrets.remove(&frame);
+        }
+    }
+
     /// Folds one protocol event.
     pub(crate) fn accept(&mut self, event: &str, p: &Value) -> Step {
+        if event == TOLD {
+            self.hear(p);
+            return Step::Nothing;
+        }
         let id = text(p, "requestId");
         if id.is_empty() {
             return Step::Nothing;
@@ -307,6 +339,7 @@ impl Book {
                     let mut call = Call::new(&text(p, "type"), &url);
                     call.page = text(p, "documentURL");
                     call.method = text(request, "method");
+                    call.secret = self.secrets.values().any(|said| said.elapsed() < BELIEVED);
                     call.sent_headers = request.get("headers").cloned().unwrap_or(Value::Null);
                     call.sent = request.get("postData").and_then(Value::as_str).map(str::to_owned);
                     if packed(&call.sent_headers) {
@@ -665,13 +698,30 @@ fn withhold(mut call: Call, typed: crate::page_value::Typed) -> Call {
     if let Some(headers) = call.sent_headers.as_object_mut() {
         headers.retain(|name, _| !name.eq_ignore_ascii_case("referer"));
     }
-    if !typed.covers(call.began) {
-        return call;
+    if typed.covers(call.began) {
+        call = emptied(call);
     }
+    call
+}
+
+/// A call without what it carried: its method, its address up to the path and how it ended stay.
+fn emptied(mut call: Call) -> Call {
     call.url = crate::page_value::without_query(&call.url).to_owned();
     (call.sent, call.packed, call.answer) = (None, None, None);
     (call.sent_headers, call.headers) = (Value::Null, Value::Null);
+    if call.note.contains(TYPED) {
+        return call;
+    }
     call.noted(TYPED)
+}
+
+/// What a call that began while a field of its page for a password or a code held something is kept as. A form that goes to another page
+/// keeps the names of its fields, which [`Row::of`] leaves of any form.
+fn unsaid(call: Call) -> Call {
+    if !call.secret || (call.kind == "Document" && call.method == "POST") {
+        return call;
+    }
+    emptied(call)
 }
 
 /// The way to the writer thread, held by the application.
@@ -724,6 +774,7 @@ fn write_all(app: &AppHandle, from: &Receiver<Told>) {
             if let Some(typed) = crate::page_value::last_in(told.tab) {
                 told.call = withhold(told.call, typed);
             }
+            told.call = unsaid(told.call);
             let id = apps.get(&told.tab).cloned().unwrap_or_default();
             rows.push(Row::of(told, id));
         }
@@ -1049,7 +1100,8 @@ pub(crate) fn attach(app: &AppHandle, page: &Webview, tab: u32) {
     use webview2_com::{take_pwstr, CallDevToolsProtocolMethodCompletedHandler, DevToolsProtocolEventReceivedEventHandler};
     use windows::core::{HSTRING, PWSTR};
 
-    const EVENTS: [&str; 5] = [
+    const EVENTS: [&str; 6] = [
+        TOLD,
         "Network.requestWillBeSentExtraInfo",
         "Network.requestWillBeSent",
         "Network.responseReceived",
@@ -1151,6 +1203,11 @@ pub(crate) fn attach(app: &AppHandle, page: &Webview, tab: u32) {
                 eprintln!("calls: tab {tab}: {name} is not heard: {e}");
             }
         }
+        ask(&core, "Runtime.addBinding", &serde_json::json!({ "name": TELLS }), move |answer| {
+            if let Err(e) = answer {
+                eprintln!("calls: tab {tab}: the page cannot tell that a password is being typed: {e}");
+            }
+        });
         ask(&core, "Network.enable", &serde_json::json!({}), move |answer| {
             if let Err(e) = answer {
                 eprintln!("calls: tab {tab}: Network.enable was refused: {e}");
@@ -1446,6 +1503,40 @@ mod tests {
         before.began = typed.at.checked_sub(Duration::from_millis(1)).unwrap_or(typed.at);
         if before.began < typed.at {
             assert!(withhold(before, typed).page.contains("otp"));
+        }
+    }
+
+    #[test]
+    fn while_a_field_for_a_password_holds_something_the_page_s_calls_keep_nothing_they_carried() {
+        let told = |frame: i64, word: &str| json!({ "name": TELLS, "payload": word, "executionContextId": frame });
+        let mut n = 0;
+        let mut kept = |b: &mut Book, kind: &str, method: &str| {
+            n += 1;
+            let mut p = sent(&n.to_string(), kind, "https://s.example/in?q=marca-1");
+            p["request"]["method"] = method.into();
+            p["request"]["postData"] = "campo7=marca-1".into();
+            p["request"]["headers"] = json!({ "content-type": "application/x-www-form-urlencoded" });
+            b.accept("Network.requestWillBeSent", &p);
+            let call = unsaid(b.open[&n.to_string()].clone());
+            Row::of(Told { tab: 1, at: crate::history::stamp(Utc::now()), call }, "x".into())
+        };
+        let mut b = Book::default();
+        assert_eq!(kept(&mut b, "Fetch", "POST").sent.as_deref(), Some("campo7=marca-1"));
+        b.accept(TOLD, &json!({ "name": "other", "payload": "1", "executionContextId": 1 }));
+        assert!(kept(&mut b, "Fetch", "POST").sent.is_some(), "another script's word was taken");
+        b.accept(TOLD, &told(1, "1"));
+        b.accept(TOLD, &told(2, "1"));
+        b.accept(TOLD, &told(2, "0"));
+        let row = kept(&mut b, "Fetch", "POST");
+        assert_eq!((row.sent.as_deref(), row.url.as_str(), row.note.as_str()), (None, "https://s.example/in", TYPED));
+        assert_eq!(kept(&mut b, "Document", "POST").sent, Some(format!("campo7={GONE}")), "a form keeps its names");
+        b.accept(TOLD, &told(1, "0"));
+        assert!(kept(&mut b, "Fetch", "POST").sent.is_some(), "the field was emptied and nothing is kept");
+        // A frame that went without a word.
+        b.accept(TOLD, &told(1, "1"));
+        if let Some(long_ago) = Instant::now().checked_sub(BELIEVED) {
+            b.secrets.insert(1, long_ago);
+            assert!(kept(&mut b, "Fetch", "POST").sent.is_some());
         }
     }
 
