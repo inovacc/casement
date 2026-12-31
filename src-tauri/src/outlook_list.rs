@@ -38,7 +38,7 @@ struct Asked<'a> {
 }
 
 /// `2026-12-01`, or `01/12/2026` as Outlook writes it.
-fn date(text: &str) -> Option<NaiveDate> {
+pub(crate) fn date(text: &str) -> Option<NaiveDate> {
     ["%Y-%m-%d", "%d/%m/%Y"].iter().find_map(|f| NaiveDate::parse_from_str(text, f).ok())
 }
 

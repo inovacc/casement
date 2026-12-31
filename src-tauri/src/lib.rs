@@ -70,6 +70,7 @@ mod linkedin_inbox;
 mod linkedin_people;
 mod lock;
 mod mail;
+mod mail_inventory;
 mod mail_lumi;
 mod map_command;
 mod meaning;

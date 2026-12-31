@@ -773,6 +773,79 @@ pub fn search(conn: &Connection, text: &str, limit: u32) -> Result<Vec<Hit>, rus
     rows.collect()
 }
 
+/// A kept message as an inventory of the mail reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Held {
+    pub row: i64,
+    pub received_at: i64,
+    pub from_address: String,
+    /// Its labels, a comma between them.
+    pub labels: String,
+    pub body: String,
+    /// The hash and the size of its source; the first of them when it has several.
+    pub source: Option<(String, u64)>,
+}
+
+/// The kept messages received from `since` to just before `until` (UNIX seconds), `limit` of them after row `after`, by row.
+///
+/// # Errors
+/// The database refused.
+pub fn held_between(conn: &Connection, since: i64, until: i64, after: i64, limit: u32) -> Result<Vec<Held>, rusqlite::Error> {
+    let mut statement = conn.prepare_cached(
+        "SELECT m.row, m.received_at, m.from_address, COALESCE(m.labels, ''), COALESCE(m.body, ''), s.hash, s.bytes
+         FROM message m LEFT JOIN message_source s
+           ON s.hash = (SELECT MIN(l.hash) FROM message_source_link l WHERE l.message_row = m.row)
+         WHERE m.row > ?1 AND m.received_at >= ?2 AND m.received_at < ?3
+         ORDER BY m.row LIMIT ?4",
+    )?;
+    let rows = statement.query_map(params![after, since, until, i64::from(limit)], |r| {
+        let bytes = r.get::<_, Option<i64>>(6)?.map(|b| b.max(0) as u64);
+        Ok(Held {
+            row: r.get(0)?,
+            received_at: r.get(1)?,
+            from_address: r.get(2)?,
+            labels: r.get(3)?,
+            body: r.get(4)?,
+            source: r.get::<_, Option<String>>(5)?.zip(bytes),
+        })
+    })?;
+    rows.collect()
+}
+
+/// A source whose message is not kept (an import left it out for its label or its date, or could not read it).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeftOut {
+    pub hash: String,
+    pub bytes: u64,
+    pub separator_at: Option<i64>,
+    pub label: Option<String>,
+    pub message_id: Option<String>,
+}
+
+/// The sources of messages that are not kept, `limit` of them after the hash `after`, by hash.
+///
+/// # Errors
+/// The database refused.
+pub fn left_out_after(conn: &Connection, after: &str, limit: u32) -> Result<Vec<LeftOut>, rusqlite::Error> {
+    let mut statement = conn.prepare_cached(
+        "SELECT s.hash, s.bytes, s.separator_at, s.label, s.message_id FROM message_source s
+         WHERE s.hash > ?1
+           AND NOT EXISTS (SELECT 1 FROM message_source_link l WHERE l.hash = s.hash)
+           AND NOT EXISTS (SELECT 1 FROM message m WHERE m.message_id = s.message_id)
+         ORDER BY s.hash LIMIT ?2",
+    )?;
+    let rows = statement.query_map(params![after, i64::from(limit)], |r| {
+        Ok(LeftOut {
+            hash: r.get(0)?,
+            bytes: r.get::<_, i64>(1)?.max(0) as u64,
+            separator_at: r.get(2)?,
+            label: r.get(3)?,
+            message_id: r.get(4)?,
+        })
+    })?;
+    rows.collect()
+}
+
 /// How many messages are kept, and the oldest and newest reception (UNIX seconds).
 ///
 /// # Errors
@@ -1344,6 +1417,37 @@ mod tests {
         assert_eq!(put(&conn, &[Message { class: "interview_invitation".into(), ..m }]).unwrap(), 1);
         assert_eq!(counts(&conn).unwrap(), (1, Some((10, 10))));
         assert_eq!(search(&conn, "interview", 5).unwrap()[0].class, "interview_invitation");
+    }
+
+    #[test]
+    fn an_inventory_reads_the_kept_mail_of_its_range_and_the_sources_of_what_is_not_kept() {
+        let conn = store();
+        put(
+            &conn,
+            &[message("a@x", 10, "a@x", "one", "body"), message("b@x", 20, "b@x", "two", ""), message("c@x", 30, "c@x", "three", "")],
+        )
+        .unwrap();
+        let sources = [
+            source("h2", "kept", None, Some("a@x"), 8),
+            source("h1", "kept", None, Some("a@x"), 6),
+            source("h3", "skipped", Some("Spam"), Some("s@x"), 4),
+            // Another export's copy of a kept message: not linked, and still not a message that is missing.
+            source("h4", "kept", None, Some("b@x"), 4),
+            source("h5", "unreadable", None, None, 2),
+        ];
+        put_sources(&conn, &sources).unwrap();
+        link_sources(&conn, &[("a@x".into(), "h2".into()), ("a@x".into(), "h1".into())]).unwrap();
+
+        let rows = |list: Vec<Held>| list.into_iter().map(|h| (h.from_address, h.source)).collect::<Vec<_>>();
+        let first = held_between(&conn, 10, 30, 0, 1).unwrap();
+        let after = first[0].row;
+        assert_eq!((first[0].labels.as_str(), first[0].body.as_str()), ("Inbox", "body"));
+        assert_eq!(rows(first), [("a@x".to_owned(), Some(("h1".to_owned(), 6)))], "one source of its two, and the first day is in");
+        assert_eq!(rows(held_between(&conn, 10, 30, after, 9).unwrap()), [("b@x".to_owned(), None)], "the end of the range is out");
+
+        let left = left_out_after(&conn, "", 9).unwrap();
+        assert_eq!(left.iter().map(|l| (l.hash.as_str(), l.label.as_deref())).collect::<Vec<_>>(), [("h3", Some("Spam")), ("h5", None)]);
+        assert!(left_out_after(&conn, "h5", 9).unwrap().is_empty());
     }
 
     #[test]
