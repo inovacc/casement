@@ -1891,6 +1891,9 @@ pub(crate) async fn mail_run(args: String, app: AppHandle) -> String {
         return start_sync(&app, rest);
     }
     if verb.eq_ignore_ascii_case("save") || verb.eq_ignore_ascii_case("guardar") {
+        if crate::outlook_range::asks(rest) {
+            return crate::outlook_range::start(&app, rest);
+        }
         return crate::outlook_save::run(&app, rest).await;
     }
     if verb.eq_ignore_ascii_case("list") || verb.eq_ignore_ascii_case("listar") {

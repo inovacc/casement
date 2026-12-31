@@ -330,6 +330,21 @@ fn labels_of(message: &Message<'_>) -> Vec<String> {
     header_text(message, "X-Gmail-Labels").map(|text| labels(&text)).unwrap_or_default()
 }
 
+/// Who a message is addressed to, its `To` and then its `Cc`, each as `name <address>` or the address alone.
+pub fn recipients(source: &[u8]) -> Vec<String> {
+    let parser = MessageParser::new();
+    let Some(head) = parser.parse_headers(source) else { return Vec::new() };
+    [head.to(), head.cc()]
+        .into_iter()
+        .flatten()
+        .flat_map(|list| list.mailboxes())
+        .filter_map(|m| match (m.name(), m.address()) {
+            (Some(name), Some(address)) if !name.trim().is_empty() => Some(format!("{} <{address}>", name.trim())),
+            (_, address) => address.map(str::to_owned),
+        })
+        .collect()
+}
+
 /// One message by itself, its RFC 822 source (as Gmail's API gives it with `format=raw`): what [`read`] gives for a kept
 /// message. `at` is when it was received (Gmail's own date, UNIX seconds), else, when it is not above 0, its `Date`; the
 /// labels are the caller's. `None` when the source cannot be parsed or no date can be read.
@@ -505,6 +520,13 @@ pub fn auth_of(text: &str) -> Auth {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn who_a_mail_is_addressed_to_is_read_from_to_and_cc() {
+        let source = b"From: ana@acme.com\r\nTo: Rui Prado <rui@acme.com>, bo@acme.com\r\nCc: \"Leal, Eva\" <eva@acme.com>\r\nSubject: x\r\n\r\nbody";
+        assert_eq!(recipients(source), ["Rui Prado <rui@acme.com>", "bo@acme.com", "Leal, Eva <eva@acme.com>"]);
+        assert!(recipients(b"Subject: x\r\n\r\nbody").is_empty());
+    }
 
     /// 2026-11-20 10:00:00 UTC.
     const NOV_20: i64 = 1_795_168_800;

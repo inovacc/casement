@@ -29,12 +29,14 @@ const TABS: &str = r"return{tabs:[...document.querySelectorAll('[role=tab]')].fi
 const CHOOSE: &str = "return one([...document.querySelectorAll('[role=tab]')].filter(t=>n(t.innerText)===name))";
 
 #[derive(Debug, PartialEq, Eq)]
-struct Asked<'a> {
-    target: &'a str,
-    query: Option<String>,
-    since: Option<NaiveDate>,
-    until: Option<NaiveDate>,
-    folder: Option<PathBuf>,
+pub(crate) struct Asked<'a> {
+    pub(crate) target: &'a str,
+    pub(crate) query: Option<String>,
+    pub(crate) since: Option<NaiveDate>,
+    pub(crate) until: Option<NaiveDate>,
+    /// Mails not read yet too (`outlook_range.rs`); a list opens none and has no such word.
+    pub(crate) unread: bool,
+    pub(crate) folder: Option<PathBuf>,
 }
 
 /// `2026-12-01`, or `01/12/2026` as Outlook writes it.
@@ -43,12 +45,22 @@ pub(crate) fn date(text: &str) -> Option<NaiveDate> {
 }
 
 fn parse(args: &str) -> Result<Asked<'_>, String> {
-    let usage = || USAGE.to_owned();
+    parse_as(args, USAGE).and_then(|asked| if asked.unread { Err(USAGE.to_owned()) } else { Ok(asked) })
+}
+
+/// The search, the days and the folder of a line; `usage` is what a line that is not one gets.
+pub(crate) fn parse_as<'a>(args: &'a str, usage: &str) -> Result<Asked<'a>, String> {
+    let usage = || usage.to_owned();
     let (target, rest) = split_target(args);
     let target = target.filter(|t| t.split(':').next().is_some_and(|app| app.eq_ignore_ascii_case("outlook"))).ok_or_else(usage)?;
-    let mut asked = Asked { target, query: None, since: None, until: None, folder: None };
+    let mut asked = Asked { target, query: None, since: None, until: None, unread: false, folder: None };
     let mut rest = rest.trim();
     while !rest.is_empty() {
+        if let Some(left) = rest.strip_prefix("--unread").filter(|left| left.is_empty() || left.starts_with(char::is_whitespace)) {
+            asked.unread = true;
+            rest = left.trim();
+            continue;
+        }
         let (word, after) = rest.split_once(char::is_whitespace).ok_or_else(usage)?;
         let after = after.trim_start();
         if word == "to" {
@@ -78,7 +90,7 @@ fn parse(args: &str) -> Result<Asked<'_>, String> {
 }
 
 /// The time of a row as `2026-12-22T16:52`; empty when it is not read.
-fn iso(when: &str) -> String {
+pub(crate) fn iso(when: &str) -> String {
     let stamp = outlook::stamp(when);
     match (stamp.get(..10), stamp.get(11..13), stamp.get(13..15)) {
         (Some(day), Some(hour), Some(minute)) => format!("{day}T{hour}:{minute}"),
@@ -86,9 +98,9 @@ fn iso(when: &str) -> String {
     }
 }
 
-/// Whether a row is of the days asked. One whose time was not read is kept: it is shown with no date and not dropped unsaid.
-fn within(row: &Row, asked: &Asked<'_>) -> bool {
-    let day = iso(&row.when).get(..10).and_then(date);
+/// Whether a time, as Outlook shows it, is of the days asked. One that was not read is: it is told with no date and not dropped unsaid.
+pub(crate) fn within(when: &str, asked: &Asked<'_>) -> bool {
+    let day = iso(when).get(..10).and_then(date);
     day.is_none_or(|d| asked.since.is_none_or(|s| d >= s) && asked.until.is_none_or(|u| d <= u))
 }
 
@@ -109,7 +121,7 @@ fn told(asked: &Asked<'_>, parts: &[Part], read_at: &str) -> Value {
         };
         let oldest = rows.iter().map(|r| iso(&r.when)).filter(|t| !t.is_empty()).min();
         lists.push(json!({"tab": part.tab, "complete": whole, "why": why, "rows_seen": rows.len(), "oldest_seen": oldest}));
-        mails.extend(rows.iter().filter(|r| within(r, asked)).map(|r| {
+        mails.extend(rows.iter().filter(|r| within(&r.when, asked)).map(|r| {
             json!({"id": r.id, "tab": part.tab, "when": iso(&r.when), "from": r.who, "subject": r.subject,
                 "unread": r.unread, "conversation": r.thread})
         }));
@@ -128,12 +140,15 @@ fn told(asked: &Asked<'_>, parts: &[Part], read_at: &str) -> Value {
     })
 }
 
-/// Reads every tab of the inbox and leaves the one that was chosen.
-fn inbox(page: &Webview, since: Option<&str>) -> Result<Vec<Part>, String> {
+/// Does `work` in every tab of the inbox, told its name, and leaves the one that was chosen; once, with no name, where there are no tabs.
+pub(crate) fn each_tab<T>(
+    page: &Webview,
+    mut work: impl FnMut(Option<&str>) -> Result<T, String>,
+) -> Result<Vec<(Option<String>, Result<T, String>)>, String> {
     let read = eval(page, &outlook::script(TABS))?;
     let tabs: Vec<(String, bool)> = outlook::list(&read["tabs"]).iter().map(|t| (outlook::text(&t["name"]), t["on"] == true)).collect();
     if tabs.is_empty() {
-        return Ok(vec![Part { tab: None, read: outlook::rows(page, since) }]);
+        return Ok(vec![(None, work(None))]);
     }
     let choose = |name: &str| -> Result<(), String> {
         outlook::press(page, &outlook::script(&format!("const name={};{CHOOSE}", Value::from(name))), name)?;
@@ -143,15 +158,18 @@ fn inbox(page: &Webview, since: Option<&str>) -> Result<Vec<Part>, String> {
         std::thread::sleep(outlook::GAP);
         Ok(())
     };
-    let parts = tabs
-        .iter()
-        .map(|(name, _)| Part { tab: Some(name.clone()), read: choose(name).and_then(|()| outlook::rows(page, since)) })
-        .collect();
+    let done = tabs.iter().map(|(name, _)| (Some(name.clone()), choose(name).and_then(|()| work(Some(name))))).collect();
     if let Some((name, _)) = tabs.iter().find(|(_, on)| *on) {
         // Where the person was; the reading stands when it cannot be put back.
         let _ = choose(name);
     }
-    Ok(parts)
+    Ok(done)
+}
+
+/// Reads every tab of the inbox.
+fn inbox(page: &Webview, since: Option<&str>) -> Result<Vec<Part>, String> {
+    let read = each_tab(page, |_| outlook::rows(page, since))?;
+    Ok(read.into_iter().map(|(tab, read)| Part { tab, read }).collect())
 }
 
 fn list(page: &Webview, asked: &Asked<'_>, folder: &Path) -> Result<(String, usize), String> {
@@ -233,6 +251,7 @@ mod tests {
             "@outlook --since 2026-12-01 to here",
             "@outlook --until 2026-12-01",
             "@outlook --since 2026-02-30",
+            "@outlook --since 2026-12-01 --unread",
         ] {
             assert_eq!(parse(bad), Err(USAGE.to_owned()), "{bad}");
         }
@@ -241,7 +260,7 @@ mod tests {
     #[test]
     fn only_the_days_asked_are_kept_their_edges_too() {
         let asked = parse("@outlook --since 2026-12-01 --until 2026-12-22").unwrap();
-        let kept = |when: &str| within(&row("a", when), &asked);
+        let kept = |when: &str| within(when, &asked);
         assert!(kept("Ter, 01/12/2026 00:00") && kept("Ter, 22/12/2026 23:59") && kept(""));
         assert!(!kept("Seg, 30/11/2026 23:59") && !kept("Qua, 23/12/2026 00:00"));
         assert_eq!(iso("Ter, 22/12/2026 16:52"), "2026-12-22T16:52");
