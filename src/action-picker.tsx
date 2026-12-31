@@ -13,6 +13,8 @@
 // keeps the card at the bottom of what is seen while they arrive; for that the holder has no box of its own.
 import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
+import { CARDS } from "./card-texts";
+import { hostLocale } from "./host-texts";
 import { cardOpens, useOneCard } from "./one-card";
 
 const OPEN = "casement-action-pick";
@@ -28,6 +30,7 @@ export function pickSources(offer: Offer): Promise<string[] | null> {
 }
 
 export function ActionPicker() {
+  const c = CARDS[hostLocale()];
   const [asked, setAsked] = useState<Asked | null>(null);
   const [ticked, setTicked] = useState<string[]>([]);
   const holder = useMemo(() => {
@@ -73,9 +76,9 @@ export function ActionPicker() {
   const flip = (source: string) => setTicked((t) => (t.includes(source) ? t.filter((s) => s !== source) : [...t, source]));
   return createPortal(
     <form className="lumi-msg lumi-msg--lumi vault-login" onSubmit={(e) => { e.preventDefault(); end(ticked); }}>
-      <span className="lumi-local__mark">From the app, not from the AI</span>
+      <span className="lumi-local__mark">{c.mark}</span>
       <div className="vault-login__title">/action {asked.label}</div>
-      <div className="vault-login__note">{asked.from} → {asked.to}. Marca lo que quieres recorrer; solo se lee, nada se cambia.</div>
+      <div className="vault-login__note">{asked.from} → {asked.to}. {c.action.pick}</div>
       {asked.sources.map((s) => (
         <label key={s.source} className="action-pick__row">
           <span>
@@ -86,8 +89,8 @@ export function ActionPicker() {
         </label>
       ))}
       <div className="vault-login__buttons">
-        <button type="button" className="lumi-btn" onClick={() => end(null)}>Cancel</button>
-        <button type="submit" className="lumi-btn lumi-btn--accent" disabled={ticked.length === 0}>Start</button>
+        <button type="button" className="lumi-btn" onClick={() => end(null)}>{c.cancel}</button>
+        <button type="submit" className="lumi-btn lumi-btn--accent" disabled={ticked.length === 0}>{c.action.start}</button>
       </div>
     </form>,
     holder,
