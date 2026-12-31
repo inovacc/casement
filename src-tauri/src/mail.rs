@@ -67,10 +67,10 @@ const CLASSES: &[&str] = &[
     "uncertain",
 ];
 
-static RUNNING: AtomicBool = AtomicBool::new(false);
+pub(crate) static RUNNING: AtomicBool = AtomicBool::new(false);
 static LAST: Mutex<Option<String>> = Mutex::new(None);
 
-fn say(text: String) {
+pub(crate) fn say(text: String) {
     *LAST.lock().unwrap_or_else(PoisonError::into_inner) = Some(text);
 }
 
@@ -851,7 +851,7 @@ fn sync_query(newest: Option<i64>) -> String {
     }
 }
 /// Clears [`RUNNING`] when the import's thread ends, a panic included.
-struct Running;
+pub(crate) struct Running;
 
 impl Drop for Running {
     fn drop(&mut self) {
@@ -923,7 +923,7 @@ fn account_line(d: &Imported) -> String {
     )
 }
 
-fn day(at: i64) -> String {
+pub(crate) fn day(at: i64) -> String {
     DateTime::<Utc>::from_timestamp(at, 0).map(|d| d.format("%Y-%m-%d").to_string()).unwrap_or_default()
 }
 
@@ -1868,7 +1868,7 @@ pub(crate) fn import_from_args(app: &AppHandle, file: String) {
     let _ = app.emit_to("lumi", "mail-import", json!({ "text": said, "done": false }));
 }
 
-/// `/mail [import <file> | save @outlook <words> | search <words> | meaning | recruiters | jobs [n] | <class> [n]]`.
+/// `/mail [import <file> | save @outlook <words> | inventory | search <words> | meaning | recruiters | jobs [n] | <class> [n]]`.
 ///
 /// Async so Tauri runs it off the window's thread: a search loads the model of meaning and reads every vector, and a
 /// first open of the store migrates it (2026-11-25: run as a plain command, `/mail meaning` left the window "Not
@@ -1897,6 +1897,9 @@ pub(crate) async fn mail_run(args: String, app: AppHandle) -> String {
         return crate::outlook_list::run(&app, rest).await;
     }
     let Some(broker) = app.try_state::<Arc<Broker>>() else { return "This application's stores are not ready.".to_owned() };
+    if verb.eq_ignore_ascii_case("inventory") || verb.eq_ignore_ascii_case("inventario") {
+        return crate::mail_inventory::start(&app, &broker, rest);
+    }
     if matches!(verb.to_ascii_lowercase().as_str(), "status" | "estado") {
         let query = if rest.is_empty() { ALL_GMAIL.to_owned() } else { format!("{ALL_GMAIL} {rest}") };
         if rest.eq_ignore_ascii_case("cached") {
@@ -1966,7 +1969,7 @@ pub(crate) async fn mail_run(args: String, app: AppHandle) -> String {
         class if CLASSES.contains(&class) => list(&broker, &[class], limit),
         other => {
             format!(
-                "/mail knows import, sync, save, status, search, attachments, source, meaning, recruiters, jobs and the classes {}; not `{other}`.",
+                "/mail knows import, sync, save, list, inventory, status, search, attachments, source, meaning, recruiters, jobs and the classes {}; not `{other}`.",
                 CLASSES.join(", ")
             )
         }
