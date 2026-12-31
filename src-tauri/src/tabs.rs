@@ -73,6 +73,8 @@ struct Tab {
     comes_back: bool,
     /// Its page was closed for want of use; the next use makes it again at `url` ([`bring_back`]).
     away: bool,
+    /// Opened by `/tab new`: `/tab close` may close it.
+    by_line: bool,
 }
 
 impl Tab {
@@ -97,6 +99,7 @@ impl Tab {
             asleep: Cell::new(false),
             comes_back: false,
             away: false,
+            by_line: false,
         }
     }
 
@@ -145,8 +148,17 @@ impl Tab {
     /// account is locked (`lock.rs`): every lookup of a page (`page_of`, `pages_of`, `page_of_account`, `active_page`, `page_in`,
     /// `views`) goes through here, so a closed tab is refused by all of them. The webview itself keeps running behind it (the reference shell's
     /// Pin mode: the page goes on, only the person's view of it and every caller's access are shut).
-    /// Being handed out is a use: a sleeping page is woken.
+    /// None, too, while its document holds a value the person typed through Casement (`page_value.rs`).
     fn page(&self) -> Option<Webview> {
+        if crate::page_value::holds(self.id) {
+            return None;
+        }
+        self.shown()
+    }
+
+    /// [`Self::page`] for the window, the person's own buttons and what reads nothing of it.
+    /// Being handed out is a use: a sleeping page is woken.
+    fn shown(&self) -> Option<Webview> {
         let page = self.peek()?;
         self.used.set(Instant::now());
         if self.asleep.replace(false) {
@@ -158,6 +170,15 @@ impl Tab {
     /// [`Self::page`] for a caller that only looks at what is open: no use of it, and it stays asleep.
     fn peek(&self) -> Option<Webview> {
         page_shown(self.kind(), self.start, self.closed).then(|| self.view.clone()).flatten()
+    }
+
+    /// Why no caller gets its page, when that is the lock or a value the person typed in it.
+    fn refusal(&self) -> Option<String> {
+        if self.closed {
+            Some(locked_message(self.app.as_deref()))
+        } else {
+            crate::page_value::holds(self.id).then(|| crate::page_value::WITHHELD.to_owned())
+        }
     }
 
     /// How the page is, for `/tab list`.
@@ -388,23 +409,18 @@ pub(crate) fn closed_tab(app: &AppHandle, id: u32) -> bool {
     with(app, |i| i.tabs.iter().find(|t| t.id == id).is_some_and(|t| t.closed)).unwrap_or(false)
 }
 
-/// The refusal for a caller aimed at the active tab, when that tab is locked; `None` otherwise.
+/// The refusal for a caller aimed at the active tab, when that tab is locked or holds a value the person typed; `None` otherwise.
 pub(crate) fn active_locked_message(app: &AppHandle) -> Option<String> {
-    with(app, |i| i.active().filter(|t| t.closed).map(|t| locked_message(t.app.as_deref()))).ok().flatten()
+    with(app, |i| i.active().and_then(Tab::refusal)).ok().flatten()
 }
 
 /// The refusal for a caller aimed at `application` in `account` (an added account's id, none for the default), when the tab that
 /// holds it is locked; `None` when no such tab is.
 fn locked_tab_message(app: &AppHandle, application: &str, account: Option<&str>) -> Option<String> {
     let account = account.filter(|a| *a != crate::accounts::DEFAULT_ID);
-    with(app, |i| {
-        i.tabs
-            .iter()
-            .find(|t| t.closed && holds(t.app.as_deref(), t.account.as_deref(), &[application], account))
-            .map(|t| locked_message(t.app.as_deref()))
-    })
-    .ok()
-    .flatten()
+    with(app, |i| i.tabs.iter().filter(|t| holds(t.app.as_deref(), t.account.as_deref(), &[application], account)).find_map(Tab::refusal))
+        .ok()
+        .flatten()
 }
 
 /// The tabs and the layout are drawn again, after the lock's state changed (`lock.rs`).
@@ -574,6 +590,11 @@ pub(crate) fn page_in(app: &AppHandle, id: u32) -> Option<Webview> {
     with(app, |i| i.tabs.iter().find(|t| t.id == id).and_then(Tab::page)).ok().flatten()
 }
 
+/// [`page_in`] for what reads nothing of it: also a page that holds a value the person typed.
+pub(crate) fn shown_in(app: &AppHandle, id: u32) -> Option<Webview> {
+    with(app, |i| i.tabs.iter().find(|t| t.id == id).and_then(Tab::shown)).ok().flatten()
+}
+
 /// Whether an address is the browser's own new tab page, which WebView2 does not have: `chrome://newtab`,
 /// `chrome://new-tab-page` and what the engine turns them into, `chrome-search://local-ntp`.
 fn native_new_tab(url: &Url) -> bool {
@@ -592,6 +613,7 @@ fn leaves(event: PageLoadEvent) -> bool {
 
 /// The tab's page left (a navigation started, or the tab closed): the pack host ends its pending run.
 fn left(app: &AppHandle, id: u32) {
+    crate::page_value::left(app, id);
     if let Some(packs) = app.try_state::<std::sync::Arc<crate::pack_host::PackHost>>() {
         packs.left(id);
     }
@@ -606,7 +628,7 @@ pub(crate) fn browser_page(app: &AppHandle) -> Result<Option<Webview>, String> {
     if active_kind(app) != TabKind::Browser {
         return Err(NOT_A_BROWSER.to_owned());
     }
-    Ok(active_page(app))
+    with(app, |i| i.active().and_then(Tab::shown))
 }
 
 pub(crate) fn views(app: &AppHandle) -> Views {
@@ -615,7 +637,7 @@ pub(crate) fn views(app: &AppHandle) -> Views {
         for t in &i.tabs {
             let on_screen = if t.id == i.active {
                 v.kind = t.kind();
-                v.shown = t.page();
+                v.shown = t.shown();
                 v.shown.is_some()
             } else {
                 false
@@ -1620,16 +1642,26 @@ pub(crate) fn open_url(app: &AppHandle, url: Url) -> Result<(), String> {
 
 /// Opens a user-requested HTTPS address in a fresh in-app Browser tab, preserving the current site tab.
 pub(crate) fn open_new_browser_url(app: &AppHandle, url: Url) -> Result<(), String> {
-    tauri::async_runtime::block_on(tab_new(Some(url.to_string()), app.clone()))
+    tauri::async_runtime::block_on(tab_new(Some(url.to_string()), None, app.clone())).map(drop)
 }
 
 /// The address the active tab's page is on now, read from its webview (2026-11-29, BUGS.md B-tab-url-unreadable: a site
 /// tab has no address bar, and the Browser's bar did not follow a single-page portal). `/tab url` shows it.
 #[tauri::command]
 pub(crate) async fn tab_url(app: AppHandle) -> Result<String, String> {
-    let view = with(&app, |i| i.active().and_then(Tab::page))?
+    let (id, view) = with(&app, |i| i.active().and_then(|t| Some((t.id, t.page()?))))?
         .ok_or_else(|| active_locked_message(&app).unwrap_or_else(|| "The active tab shows no page.".to_owned()))?;
-    view.url().map(|u| told_address(&u)).map_err(|e| e.to_string())
+    view.url().map(|u| told_in(id, &u)).map_err(|e| e.to_string())
+}
+
+/// The address of a page in tab `id`, as it is told: without its query while that may hold a value the person typed (`page_value.rs`).
+fn told_in(id: u32, url: &Url) -> String {
+    let mut url = url.clone();
+    if crate::page_value::bare(id) {
+        url.set_query(None);
+        url.set_fragment(None);
+    }
+    told_address(&url)
 }
 
 /// The longest query value an address is told with.
@@ -1685,8 +1717,10 @@ const RUN_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 /// Where the page keeps a promise's outcome between two readings.
 const RUN_POLL: &str = r#"JSON.stringify(window.__casementRun || { error: "nothing was asked" })"#;
 /// What `/tab run` answers for `@` alone, and for `@<app>` with no line after it.
-const RUN_USAGE: &str = "Usage: /tab run [@<app>[:<account>]] <javascript>. With @<app> the line runs in that application's open tab, \
-    without selecting it; with :<account> (an id or a name) in that added account's tab.";
+const RUN_USAGE: &str =
+    "Usage: /tab run [@<app>[:<account>]|@<number>] <javascript>. With @<app> the line runs in that application's open tab, \
+    without selecting it; with :<account> (an id or a name) in that added account's tab; with @<number> in the tab /tab list gives that \
+    number.";
 
 /// The application a `/tab run` line is aimed at, and the line itself: `@instagram 1+1` is `(Some("instagram"), "1+1")`. The
 /// word is what follows the `@` up to the first white space, as typed (the caller folds its case); the line is what follows
@@ -1723,12 +1757,17 @@ pub(crate) async fn tab_run(expression: String, app: AppHandle) -> Result<String
     }
     let view = page_for(&app, target).await?;
     crate::awake::for_a_while(&view);
-    let line = line.to_owned();
-    tauri::async_runtime::spawn_blocking(move || run_in(&view, &line).map(|answer| answer.to_string())).await.map_err(|e| e.to_string())?
+    let (label, line) = (view.label().to_owned(), line.to_owned());
+    let answer = tauri::async_runtime::spawn_blocking(move || run_in(&view, &line)).await.map_err(|e| e.to_string())??;
+    // Locked, or a value typed in it, while the line ran: what it gave is not told.
+    match locked_page(&app, &label) {
+        Some(why) => Err(why),
+        None => Ok(answer.to_string()),
+    }
 }
 
-/// The page a target word names: the active tab's with `None`, else `<app>` or `<app>:<account>` (what follows the `@` of
-/// `/tab run`). A locked tab has no page and is refused with "<App> is locked. Unlock it in its tab." (`locked_message`).
+/// The page a target word names: the active tab's with `None`, else `<app>` or `<app>:<account>`, or the number of a tab as `/tab list`
+/// gives it (what follows the `@` of `/tab run`). A locked tab has no page and is refused with "<App> is locked. Unlock it in its tab." (`locked_message`).
 /// Shared by `/tab run` and `/diagnose` (`diagnose.rs`).
 pub(crate) async fn page_for(app: &AppHandle, target: Option<&str>) -> Result<Webview, String> {
     let Some(word) = target else {
@@ -1738,6 +1777,9 @@ pub(crate) async fn page_for(app: &AppHandle, target: Option<&str>) -> Result<We
     let id = named.to_lowercase();
     if id.is_empty() || account == Some("") {
         return Err(RUN_USAGE.to_owned());
+    }
+    if let (Ok(number), None) = (id.parse::<u32>(), account) {
+        return page_numbered(app, number);
     }
     match account {
         None => page_of(app, &[id.as_str()])
@@ -1752,6 +1794,35 @@ pub(crate) async fn page_for(app: &AppHandle, target: Option<&str>) -> Result<We
             })
         }
     }
+}
+
+/// The page of the tab `id`, whatever tab is on screen, or why there is none.
+fn page_numbered(app: &AppHandle, id: u32) -> Result<Webview, String> {
+    bring_back_for_work(app, id);
+    with(app, |i| match i.tabs.iter().find(|t| t.id == id) {
+        None => Err(format!("There is no tab {id}. /tab list gives the numbers.")),
+        Some(tab) => tab.page().ok_or_else(|| tab.refusal().unwrap_or_else(|| format!("Tab {id} shows no page."))),
+    })?
+}
+
+/// [`page_for`] for what reads nothing of the page, loading it again and `/tab ask`: also one that holds a value the person typed.
+pub(crate) async fn page_for_typed(app: &AppHandle, target: Option<&str>) -> Result<Webview, String> {
+    let refused = match page_for(app, target).await {
+        Err(why) if why == crate::page_value::WITHHELD => why,
+        other => return other,
+    };
+    let (word, account) = target.map_or((None, None), |word| {
+        let (named, account) = split_account(word);
+        (Some(named.to_lowercase()), account)
+    });
+    with(app, |i| {
+        let named = |t: &&Tab| match word.as_deref() {
+            None => t.id == i.active,
+            Some(word) => word.parse() == Ok(t.id) || holds(t.app.as_deref(), t.account.as_deref(), &[word], account),
+        };
+        i.tabs.iter().filter(|t| crate::page_value::holds(t.id)).find(named).and_then(Tab::shown)
+    })?
+    .ok_or(refused)
 }
 
 pub(crate) const NO_PAGE: &str = "The active tab shows no page.";
@@ -1772,7 +1843,7 @@ pub(crate) fn no_active_page(app: &AppHandle) -> String {
 pub(crate) const NOT_ANSWERING: &str =
     "The page gave no answer in 5 s: its script is busy or hung, and the line may still have run (read the page before sending it again). /tab reload [@<app>] loads the page again.";
 
-pub(crate) const RELOAD_USAGE: &str = "Use /tab reload or /tab reload @<app>.";
+pub(crate) const RELOAD_USAGE: &str = "Use /tab reload, /tab reload @<app> or /tab reload @<number>.";
 
 /// The application `/tab reload` names, when it names one: nothing is the active tab, `@<app>` or `@<app>:<account>` that tab.
 fn reload_target(args: &str) -> Result<Option<&str>, String> {
@@ -1788,7 +1859,7 @@ fn reload_target(args: &str) -> Result<Option<&str>, String> {
 /// engine and not of the page, so a page whose script is hung is reloaded too.
 #[tauri::command]
 pub(crate) async fn tab_reload(target: String, app: AppHandle) -> Result<String, String> {
-    let view = page_for(&app, reload_target(&target)?).await?;
+    let view = page_for_typed(&app, reload_target(&target)?).await?;
     reload(&view)?;
     Ok("Asked the engine to load the page again.".to_owned())
 }
@@ -1857,10 +1928,10 @@ fn run_script(expression: &str) -> String {
     )
 }
 
-/// The refusal for the tab that holds the page webview `label`, when that tab is locked now; `None` otherwise.
+/// The refusal for the tab that holds the page webview `label`, when that tab is locked now or holds a value the person typed.
 fn locked_page(app: &AppHandle, label: &str) -> Option<String> {
-    let of = |t: &&Tab| t.closed && t.view.as_ref().is_some_and(|view| view.label() == label);
-    with(app, |i| i.tabs.iter().find(of).map(|t| locked_message(t.app.as_deref()))).ok().flatten()
+    let of = |t: &&Tab| t.view.as_ref().is_some_and(|view| view.label() == label);
+    with(app, |i| i.tabs.iter().find(of).and_then(Tab::refusal)).ok().flatten()
 }
 
 /// One line of `/tab list`: `* 3 | Gmail | https://mail.google.com/mail/u/0/`, the star on the active tab.
@@ -1897,10 +1968,10 @@ pub(crate) async fn tab_list(app: AppHandle) -> Result<String, String> {
                 None if away.is_some() => away
                     .as_deref()
                     .and_then(|url| Url::parse(url).ok())
-                    .map_or_else(|| "address not known".to_owned(), |url| told_address(&url)),
+                    .map_or_else(|| "address not known".to_owned(), |url| told_in(id, &url)),
                 None => "no page".to_owned(),
                 Some(page) => {
-                    let told = page.url().map_or_else(|_| "address not known".to_owned(), |url| told_address(&url));
+                    let told = page.url().map_or_else(|_| "address not known".to_owned(), |url| told_in(id, &url));
                     // Locked while its address was read: nothing of the page is said.
                     if closed_tab(&app, id) {
                         "locked".to_owned()
@@ -1982,16 +2053,7 @@ pub(crate) async fn tab_text(args: String, app: AppHandle) -> Result<String, Str
     let view = match of {
         TextOf::Active => page_for(&app, None).await?,
         TextOf::App(name) => page_for(&app, Some(name)).await?,
-        TextOf::Tab(id) => {
-            bring_back_for_work(&app, id);
-            let tab = with(&app, |i| i.tabs.iter().find(|t| t.id == id).map(|t| (t.closed, t.app.clone(), t.page())))?;
-            match tab {
-                None => return Err(format!("There is no tab {id}. /tab list gives the numbers.")),
-                Some((true, application, _)) => return Err(locked_message(application.as_deref())),
-                Some((_, _, None)) => return Err(format!("Tab {id} shows no page.")),
-                Some((_, _, Some(page))) => page,
-            }
-        }
+        TextOf::Tab(id) => page_numbered(&app, id)?,
     };
     crate::awake::for_a_while(&view);
     let label = view.label().to_owned();
@@ -2057,17 +2119,46 @@ fn holds_another(tab_app: Option<&str>, tab_account: Option<&str>, app: &str, ac
 /// A new tab, selected: at Home, or a Browser tab at `address` (BUGS `B-tab-new-takes-no-address`). An address that is not
 /// one is refused before a tab is made.
 #[tauri::command]
-pub(crate) async fn tab_new(address: Option<String>, app: AppHandle) -> Result<(), String> {
+pub(crate) async fn tab_new(address: Option<String>, by_line: Option<bool>, app: AppHandle) -> Result<u32, String> {
     let url = address.as_deref().map(crate::normalize).transpose()?;
-    with(&app, |i| {
+    let id = with(&app, |i| {
         let id = i.fresh();
-        i.tabs.push(Tab::new(id));
+        i.tabs.push(Tab { by_line: by_line == Some(true), ..Tab::new(id) });
         i.active = id;
+        id
     })?;
     changed(&app)?;
     match url {
-        Some(url) => app_open("browser".to_owned(), Some(url.to_string()), None, app).await,
-        None => Ok(()),
+        Some(url) => app_open("browser".to_owned(), Some(url.to_string()), None, app).await.map(|()| id),
+        None => Ok(id),
+    }
+}
+
+/// Why a line does not close a tab; `None` when it may.
+fn kept_open(by_line: bool, on_screen: bool, busy: bool, locked: bool) -> Option<&'static str> {
+    match (by_line, on_screen, busy || locked) {
+        (false, ..) => Some("That tab was not opened with /tab new: only the person closes it."),
+        (_, true, _) => Some("That tab is the one on screen: only the person closes it."),
+        (_, _, true) => Some("That tab is locked or a job works in it."),
+        _ => None,
+    }
+}
+
+/// `/tab close <number>`: closes a tab that `/tab new` opened, never one of the person's (BUGS B-tabs-opened-by-a-line-stay).
+#[tauri::command]
+pub(crate) async fn tab_end(args: String, app: AppHandle) -> Result<String, String> {
+    let word = args.trim();
+    let id = word.strip_prefix('@').unwrap_or(word).parse::<u32>();
+    let id =
+        id.map_err(|_| "Use /tab close <number>. /tab new says the number of the tab it opens, and /tab list gives them all.".to_owned())?;
+    let kept = with(&app, |i| {
+        let active = i.active;
+        i.tabs.iter().find(|t| t.id == id).map(|t| kept_open(t.by_line, t.id == active, t.busy.is_some(), t.closed))
+    })?;
+    match kept {
+        None => Err(format!("There is no tab {id}. /tab list gives the numbers.")),
+        Some(Some(why)) => Err(why.to_owned()),
+        Some(None) => tab_close(id, app).await.map(|()| format!("Closed tab {id}.")),
     }
 }
 
@@ -2466,6 +2557,17 @@ mod tests {
     fn only_the_start_of_a_navigation_ends_a_tab_s_pending_run() {
         assert!(leaves(PageLoadEvent::Started));
         assert!(!leaves(PageLoadEvent::Finished));
+    }
+
+    /// BUGS `B-tabs-opened-by-a-line-stay`: a line closes only what a line opened, and never the tab the person has in front.
+    #[test]
+    fn a_line_closes_only_a_tab_a_line_opened_that_nobody_is_in() {
+        assert_eq!(kept_open(true, false, false, false), None);
+        for (by_line, on_screen, busy, locked) in
+            [(false, false, false, false), (true, true, false, false), (true, false, true, false), (true, false, false, true)]
+        {
+            assert!(kept_open(by_line, on_screen, busy, locked).is_some(), "{by_line} {on_screen} {busy} {locked}");
+        }
     }
 
     /// `/tab run`: the line is placed as written (a page that forbids `eval` still runs it) between its own lines, so a trailing

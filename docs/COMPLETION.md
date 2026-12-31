@@ -1,8 +1,8 @@
 # Casement: lo hecho y lo que falta
 
-<!-- rev:019 (RFC 3339) 2026-12-31T03:17:30Z -->
+<!-- rev:022 (RFC 3339) 2026-12-31T05:11:13Z -->
 
-**Dónde está el trabajo:** Lumi 3.0 dentro de Casement. En `main`: las imágenes adjuntas (C-05), las aplicaciones con `@` (C-07), los agentes, también crearlos y borrarlos (C-08), el arranque desde la línea de comandos, leer pestañas por su número y la respuesta que no deja archivo. La voz también está en `main` (C-06, PR 149), sin una grabación real. Escrito y sin compilar: las pestañas que nadie usa se duermen (C-23) y una sola tarjeta a la vez (PR 150). En marcha en una máquina limpia: la corrida de C-10; ninguna de estas piezas se ha visto aún en una ventana.
+**Dónde está el trabajo:** Lumi 3.0 dentro de Casement. En `main`: las imágenes adjuntas (C-05), las aplicaciones con `@` (C-07), los agentes, también crearlos y borrarlos (C-08), la voz sin una grabación real (C-06), el arranque desde la línea de comandos, leer pestañas por su número, las pestañas que nadie usa se duermen (C-23), el clic derecho y su cita aparte de las palabras de la persona (C-24), lo que se escribe en un formulario no se guarda (C-25), las entradas provisionales del cofre (C-27) y el campo que solo rellena la persona, desde el panel (C-26). Falta de C-26: el teléfono. En marcha: las pruebas en una máquina limpia; las piezas de esta lista desde C-23 no se han visto en una ventana.
 
 ## Request
 
@@ -44,8 +44,11 @@ Las líneas de *Lumi 3.0* y de *Instalación y prueba* tachadas, `task check` co
 - [ ] **C-20 · BACKLOG B-142** (operator) iniciar sesión en Claude, Kimi y Qwen dentro de Casement — done-signal: las tres con sesión
 - [ ] **C-21 · BACKLOG B-151** (operator) revisar el refinamiento antes de que salga de él un plan — done-signal: su respuesta
 - [ ] **C-22 · new** (operator) poner o renovar el PIN con `/lock pin`, de 6 a 12 dígitos — done-signal: el PIN puesto — cuando C-04 esté instalado
-- [ ] **C-23 · BACKLOG B-156** (agent) las pestañas que nadie usa se duermen y después cierran su página, y vuelven al usarlas — done-signal: en la máquina limpia una pestaña se duerme, baja la memoria, despierta al leerla o al pulsarla, y lo escrito en una página no se pierde — PR 150, en comprobación
-- [ ] **C-24 · BACKLOG B-158** (agent) el clic derecho de cualquier página trae las herramientas de Casement: enviar a Lumi, copiar referencia, copiar para una IA, copiar para Teams — done-signal: en la máquina limpia el grupo sale sobre un texto marcado, un enlace y la página, cada copia pegada lleva el texto y su origen, y Lumi muestra la cita sin enviarla — PR 151, en comprobación; la cita aparte de las palabras de la persona, en `feat/lumi-quote`
+- [ ] **C-23 · BACKLOG B-156** (agent) las pestañas que nadie usa se duermen y después cierran su página, y vuelven al usarlas — done-signal: en la máquina limpia una pestaña se duerme, baja la memoria, despierta al leerla o al pulsarla, y lo escrito en una página no se pierde — PR 150
+- [ ] **C-24 · BACKLOG B-158** (agent) el clic derecho de cualquier página trae las herramientas de Casement: enviar a Lumi, copiar referencia, copiar para una IA, copiar para Teams — done-signal: en la máquina limpia el grupo sale sobre un texto marcado, un enlace y la página, cada copia pegada lleva el texto y su origen, y Lumi muestra la cita sin enviarla — PR 151; la cita aparte de las palabras de la persona, PR 152
+- [ ] **C-25 · BUGS B-typed-access-code-kept-with-the-calls** (agent) lo que una persona escribe en el formulario de una página no queda guardado con las llamadas — done-signal: un formulario enviado se ve en `/calls show` con los nombres de sus campos y sin ningún valor
+- [ ] **C-26 · BACKLOG B-159** (agent) la persona escribe un dato sensible o un código de un solo uso en Casement o en el teléfono, llega al campo de la página y no queda en ningún archivo; escrito desde el panel (`/tab ask`), falta el teléfono — done-signal: el de B-159
+- [ ] **C-27 · BACKLOG B-160** (agent) `/vault draft` crea en el cofre la entrada de cada sitio con valores inventados que la persona cambia después — done-signal: el de B-160
 
 ## Out of complete
 

@@ -90,6 +90,7 @@ mod page_images;
 mod page_look;
 mod page_menu;
 mod page_notify;
+mod page_value;
 mod paths;
 mod peers_host;
 mod peers_lumi;
@@ -698,6 +699,10 @@ pub fn run() {
             tabs::tab_new,
             tabs::tab_select,
             tabs::tab_close,
+            tabs::tab_end,
+            page_value::tab_ask,
+            page_value::page_value_put,
+            page_value::page_value_drop,
             tabs::app_open,
             tabs::app_close,
             apps::app_list,

@@ -86,9 +86,14 @@ fn page_url_title(page: &Webview) -> Result<(String, String, String), ToolError>
 /// What the page webview says it is showing.
 fn read_page(page: &Webview, tab: u32, seen: impl FnOnce(&str) -> Option<Value>) -> Result<ReadOutput, ToolError> {
     let (url, title, text) = page_url_title(page)?;
+    if crate::page_value::holds(tab) {
+        return Err(ToolError::reason("page.withheld", crate::page_value::WITHHELD));
+    }
     // What the shell read itself of the page when it loaded (`page_context.rs`), for the address just read: the page's
     // own text, like the title.
     let seen = seen(&url);
+    // Without its query while that may hold a value the person typed (`page_value.rs`).
+    let url = if crate::page_value::bare(tab) { crate::page_value::without_query(&url).to_owned() } else { url };
     let mut value = json!({"url": url, "title": title, "text": text});
     // The page's title and text are the site's: cleaned and checked before the model reads them (`guard.rs`).
     crate::guard::field(&mut value, "title");

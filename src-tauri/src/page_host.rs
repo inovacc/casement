@@ -98,6 +98,8 @@ impl Pages for OfTabs {
             return Read::Unreadable;
         }
         match rx.recv_timeout(READ_WAIT) {
+            // Asked again: the person may have typed a value there since (`page_value.rs`).
+            Ok(_) if crate::page_value::may_read(page.label()).is_err() => Read::Unreadable,
             Ok(raw) => Read::Page { url: url.as_str().to_owned(), title: serde_json::from_str(&raw).unwrap_or_default() },
             Err(_) => Read::Late,
         }
@@ -112,6 +114,9 @@ impl Pages for OfTabs {
 
     fn evaluate(&self, tab: u32, text: &str, done: Box<dyn Fn(String) + Send + 'static>) -> Result<(), Read> {
         let page = crate::tabs::page_in(&self.0, tab).ok_or(Read::Unreadable)?;
+        let label = page.label().to_owned();
+        // An answer that comes after the person typed a value in the page is not given (`page_value.rs`).
+        let done = move |json: String| done(if crate::page_value::may_read(&label).is_ok() { json } else { "null".to_owned() });
         page.eval_with_callback(text, done).map_err(|_| Read::Unreadable)
     }
 

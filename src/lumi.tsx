@@ -36,6 +36,7 @@ import { appNames, completeApp, pickTarget, type AppRow } from "./sites";
 import { parseAccount } from "./accounts";
 import { LOCK_USAGE, parseLock } from "./lock";
 import { LockForm, openLockForm } from "./lock-form";
+import { endPageValue, openPageValue, PageValue, type ValueAsk } from "./page-value";
 import { codeWords } from "./code-words";
 import { openPlatformSetup, PlatformSetup, READY } from "./setup-form";
 import { useEffect, useState } from "react";
@@ -158,6 +159,9 @@ const host: PanelHost = {
     // The vault at a sign-in page (`src-tauri/src/vault/fill.rs`): it filled the form, or the page has no login saved and one can be. A host and an entry name, never a value.
     // A bank's page loaded and the vault holds nothing for that bank: the form is offered by itself.
     const offBank = subscribe<Bank>("vault-bank-offer", (bank) => openVaultBank(bank));
+    // A session left one field of a page to the person (`/tab ask`, `src-tauri/src/page_value.rs`): the card opens, and closes when the request ends.
+    const offAsked = subscribe<ValueAsk>("page-value-asked", (ask) => void openPageValue(ask));
+    const offAskEnded = subscribe<{ id: string }>("page-value-ended", ({ id }) => endPageValue(id));
     const offVault = subscribe<{ text: string }>("vault-offer", (said) => {
       listener({ kind: "show", note: { id: "vault-offer", text: said.text, mark: "said by Casement's vault about the page; nothing was read from the form and nothing was sent" } });
     });
@@ -168,6 +172,8 @@ const host: PanelHost = {
       offQuote();
       offCopy();
       offBank();
+      offAsked();
+      offAskEnded();
       offVault();
       offRuntimes();
       offWorking();
@@ -455,7 +461,7 @@ Use /app <name> [words], or /app close <name>.`;
       name: "tab",
       aliases: [],
       line: "Says the address the active tab's page is on now, read from the page itself.",
-      usage: "/tab new [address] | list | rest [on|off|<minutes> [<minutes>]] | url | text [<number>|@<app>] [from <character>] | look | dom [@<app>] | images [@<app>] [#tag ...] | find <text> | run [@<app>] <javascript> | file [@<app>] <path> | downloads [[@<app>] to <folder>|default] | reload [@<app>] | allow camera|microphone",
+      usage: "/tab new [address] | close <number> | list | rest [on|off|<minutes> [<minutes>]] | url | text [<number>|@<app>] [from <character>] | look | dom [@<app>] | images [@<app>] [#tag ...] | find <text> | run [@<app>|@<number>] <javascript> | ask [@<app>|@<number>] password|code <css selector> | file [@<app>] <path> | downloads [[@<app>] to <folder>|default] | reload [@<app>|@<number>] | allow camera|microphone",
       kind: "action",
       run: async (args) => {
         const [first, ...rest] = args.trim().split(/\s+/);
@@ -467,9 +473,19 @@ Use /app <name> [words], or /app close <name>.`;
         // `/tab new <address>`: that address in a new Browser tab. The answer does not repeat it: an address can carry a token.
         if (verb === "new") {
           try {
-            await invoke("tab_new", { address: text || null });
-            return text ? "Opened the address in a new Browser tab. /tab url says where it is." : "Opened a new tab.";
+            const number = await invoke<number>("tab_new", { address: text || null, byLine: true });
+            return text ? `Opened the address in a new Browser tab, number ${number}. /tab list says where it is, and /tab close ${number} closes it.` : `Opened a new tab, number ${number}.`;
           }
+          catch (error) { return inWords(error); }
+        }
+        // `/tab close <number>`: closes a tab that `/tab new` opened, never one of the person's (`tab_end` in `src-tauri/src/tabs.rs`).
+        if (verb === "close") {
+          try { return await invoke<string>("tab_end", { args: line }); }
+          catch (error) { return inWords(error); }
+        }
+        // `/tab ask [@<app>|@<number>] password|code <selector>`: the person writes that one field's value in a card (`src-tauri/src/page_value.rs`).
+        if (verb === "ask") {
+          try { return await invoke<string>("tab_ask", { args: line }); }
           catch (error) { return inWords(error); }
         }
         // `/tab allow camera|microphone`: the Browser lets the site of its tab use that device (`src-tauri/src/tabs.rs`, `tab_allow`).
@@ -502,7 +518,7 @@ Use /app <name> [words], or /app close <name>.`;
           try { return await invoke<string>("tab_file", { args: line }); }
           catch (error) { return inWords(error); }
         }
-        if (!(verb === "url" || verb === "look" || verb === "dom" || verb === "images" || ((verb === "find" || verb === "run") && text))) return "Use /tab list (the open tabs, their numbers and whether each is awake, asleep or its page closed), /tab rest (when unused tabs sleep and close their page), /tab text [<number>|@<app>] [from <character>] (the text a page shows, in pieces), /tab url, /tab look (what the page measures over three seconds, with two screenshots), /tab find <text> (where the page keeps a control with that text), /tab dom [@<app>] (keeps the whole DOM of the page, without script text, field values, typed text in editable areas or values of attributes with secret-looking names, as a compressed file and says where it is), /tab images [@<app>] [#tag ...] (walks the live page and keeps each image of 256 px or more on a side as its own file at its original size, with a row and tags in the database; see /images), or /tab run [@<app>] <javascript> (runs the line in the active tab's page and says its value, or with @<app>, as in /tab run @instagram document.title, in that application's tab without selecting it; print counts and booleans, never a field's value or a token). Also /tab file [@<app>] <path> (gives a file of this computer to the page's file input; nothing is sent), /tab downloads (what the pages downloaded), /tab downloads [@<app>] to <folder> (the files of that tab go there, several in a row too; to default ends it), /tab reload [@<app>] (the engine loads the page again, a hung one too), /tab new (a new tab at Home) and /tab allow camera|microphone (the Browser lets the site of its tab use that device).";
+        if (!(verb === "url" || verb === "look" || verb === "dom" || verb === "images" || ((verb === "find" || verb === "run") && text))) return "Use /tab list (the open tabs, their numbers and whether each is awake, asleep or its page closed; @<number> names one wherever @<app> does), /tab close <number> (closes a tab /tab new opened), /tab ask password|code <css selector> (the person writes the value of that field in Casement, and it is never answered), /tab rest (when unused tabs sleep and close their page), /tab text [<number>|@<app>] [from <character>] (the text a page shows, in pieces), /tab url, /tab look (what the page measures over three seconds, with two screenshots), /tab find <text> (where the page keeps a control with that text), /tab dom [@<app>] (keeps the whole DOM of the page, without script text, field values, typed text in editable areas or values of attributes with secret-looking names, as a compressed file and says where it is), /tab images [@<app>] [#tag ...] (walks the live page and keeps each image of 256 px or more on a side as its own file at its original size, with a row and tags in the database; see /images), or /tab run [@<app>] <javascript> (runs the line in the active tab's page and says its value, or with @<app>, as in /tab run @instagram document.title, in that application's tab without selecting it; print counts and booleans, never a field's value or a token). Also /tab file [@<app>] <path> (gives a file of this computer to the page's file input; nothing is sent), /tab downloads (what the pages downloaded), /tab downloads [@<app>] to <folder> (the files of that tab go there, several in a row too; to default ends it), /tab reload [@<app>] (the engine loads the page again, a hung one too), /tab new (a new tab at Home) and /tab allow camera|microphone (the Browser lets the site of its tab use that device).";
         try {
           if (verb === "run") return await invoke<string>("tab_run", { expression: line });
           if (verb === "dom") return await invoke<string>("tab_dom", { target: line });
@@ -735,8 +751,8 @@ Use /app <name> [words], or /app close <name>.`;
     {
       name: "vault",
       aliases: ["cofre"],
-      line: "Opens the vault: its entries by name, group, type and date, never a value; find one, add or replace a value in its own form, or delete one; `import <source>` copies the entries of a source listed in transfers.json, and `import <path-to-folder>` those of a password-keyed credential store in that folder, into this vault.",
-      usage: "/vault [find <words> | add <entry> [field] | replace <n> [field] | rename <n> <site> | remove <n> [confirm] | import <source | path-to-folder> | from-chat [confirm]]",
+      line: "Opens the vault: its entries by name, group, type and date, never a value; find one, add or replace a value in its own form, make one with made-up values for the person to complete (`draft`), or delete one; `import <source>` copies the entries of a source listed in transfers.json, and `import <path-to-folder>` those of a password-keyed credential store in that folder, into this vault.",
+      usage: "/vault [find <words> | add <entry> [field] | draft <site> [<field> ...] | replace <n> [field] | rename <n> <site> | remove <n> [confirm] | import <source | path-to-folder> | from-chat [confirm]]",
       kind: "action",
       run: async (args) => {
         // `import <source>` (a row of the transfer table) or `import <path-to-folder>` (a password-keyed store, `vault/donor/dpapi_vault.rs`):
@@ -1140,6 +1156,7 @@ createRoot(document.getElementById("root")!).render(
     <Panel />
     <VaultLogin />
     <LockForm />
+    <PageValue />
     <ActionPicker />
   </>,
 );
