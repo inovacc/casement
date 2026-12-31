@@ -55,7 +55,7 @@ enum Health {
 /// Reads one line, 64 bytes at most, from the pipe.
 #[cfg(any(windows, test))]
 fn read_health(pipe: impl std::io::Read) -> Health {
-    use std::io::{BufRead as _, Read as _};
+    use std::io::BufRead as _;
     let mut line = Vec::new();
     match std::io::BufReader::new(pipe.take(64)).read_until(b'\n', &mut line) {
         Ok(_) if line == HEALTH => Health::Serving,
