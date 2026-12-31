@@ -207,7 +207,7 @@ mod tests {
     #[test]
     fn the_answer_counts_them_all_and_the_file_holds_them_all() {
         let folder = TestFolder::new("mail-search");
-        let broker = broker_in(&folder.0);
+        let broker = broker_in(folder.0.clone());
         // 20 November 2026, 00:00 UTC.
         let start = 1_795_132_800;
         let mut mails: Vec<_> = (0..31).map(|n| message(&format!("{n}@x"), start + n, "news@shop.example", "Shop", "Offer")).collect();
