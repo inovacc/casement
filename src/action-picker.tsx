@@ -13,6 +13,7 @@
 // keeps the card at the bottom of what is seen while they arrive; for that the holder has no box of its own.
 import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
+import { cardOpens, useOneCard } from "./one-card";
 
 const OPEN = "casement-action-pick";
 const WAIT_MS = 10 * 60 * 1000;
@@ -36,12 +37,18 @@ export function ActionPicker() {
   }, []);
   useEffect(() => {
     const on = (e: Event) => {
+      cardOpens("action");
       setTicked([]);
       setAsked((e as CustomEvent<Asked>).detail);
     };
     window.addEventListener(OPEN, on);
     return () => window.removeEventListener(OPEN, on);
   }, []);
+  // Another card in its place is a Cancel: the command that waits goes on.
+  useOneCard("action", () => {
+    asked?.answer(null);
+    setAsked(null);
+  });
   useEffect(() => {
     if (asked === null) return;
     const list = document.querySelector(".lumi-messages");

@@ -104,6 +104,7 @@ mod refine;
 mod refine_story;
 mod registry;
 mod release_manifest;
+mod rest;
 mod schedule;
 mod sealed;
 mod seam;
@@ -676,6 +677,7 @@ pub fn run() {
             tabs::tab_url,
             tabs::tab_run,
             tabs::tab_list,
+            tabs::tab_rest,
             tabs::tab_text,
             tabs::tab_allow,
             tabs::tab_reload,
@@ -1021,6 +1023,8 @@ pub fn run() {
             }
             // Ideas another program leaves in B:\casement\consults\inbox are worked over by Lumi and ChatGPT (`chatgpt_consult.rs`).
             chatgpt_consult::watch_inbox(app.handle().clone());
+            // Tabs nobody uses rest (`rest.rs`).
+            tabs::watch_rest(app.handle().clone());
             // The second starts that arrived meanwhile, in order; when none is left the start is over, and only then does the
             // health pipe say so.
             while let Some(start) = app.state::<cli::Ready>().next_kept() {

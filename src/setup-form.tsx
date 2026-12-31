@@ -8,6 +8,7 @@ import { useEffect, useRef, useState, type ReactElement } from "react";
 import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { hostLocale } from "./host-texts";
+import { cardOpens, useOneCard } from "./one-card";
 import { SETUP } from "./setup-texts";
 
 const OPEN = "casement-setup-form";
@@ -37,10 +38,12 @@ export function PlatformSetup() {
     ];
   };
 
+  useOneCard("setup", () => { if (box.current) box.current.value = ""; setOpen(false); });
+
   // At start: the card opens by itself while Lumi is not ready.
   useEffect(() => {
-    void readStatus().then((m) => { setMissing(m); if (m.length > 0) setOpen(true); }, () => undefined);
-    const on = () => { setInfo(""); setOpen(true); void readStatus().then(setMissing, () => undefined); };
+    void readStatus().then((m) => { setMissing(m); if (m.length > 0) { cardOpens("setup"); setOpen(true); } }, () => undefined);
+    const on = () => { cardOpens("setup"); setInfo(""); setOpen(true); void readStatus().then(setMissing, () => undefined); };
     window.addEventListener(OPEN, on);
     return () => window.removeEventListener(OPEN, on);
   }, []);

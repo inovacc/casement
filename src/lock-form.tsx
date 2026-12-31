@@ -7,6 +7,7 @@ import { useEffect, useRef, useState, type ReactElement } from "react";
 import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { inWords } from "./errors";
+import { cardOpens, useOneCard } from "./one-card";
 
 const OPEN = "casement-lock-form";
 
@@ -39,10 +40,14 @@ export function LockForm() {
   const pin = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    const on = (e: Event) => { setAsked((e as CustomEvent<LockAsk>).detail); setInfo(""); };
+    const on = (e: Event) => { cardOpens("lock"); setAsked((e as CustomEvent<LockAsk>).detail); setInfo(""); };
     window.addEventListener(OPEN, on);
     return () => window.removeEventListener(OPEN, on);
   }, []);
+  useOneCard("lock", () => {
+    for (const box of [current, fresh, again, pin]) if (box.current) box.current.value = "";
+    setAsked(null);
+  });
   // Whether a PIN exists decides whether the card asks for the current one.
   useEffect(() => {
     if (asked?.mode !== "pin") return;

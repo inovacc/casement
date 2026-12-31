@@ -912,6 +912,11 @@ pub(crate) fn tab_created(view: &tauri::Webview, application: Option<&str>, firs
     imp::attach_new(view, &nav::tab_label(application, first_url));
 }
 
+/// Whether a recording of the pages is open.
+pub(crate) fn recording() -> bool {
+    RUNNING.lock().map_or(true, |running| running.is_some())
+}
+
 /// A tab's webview is being closed: a recording that holds it says so.
 pub(crate) fn tab_closed(label: &str) {
     imp::tab_closed(label);
