@@ -10,6 +10,7 @@
 
 const LINKEDIN_JS: &str = include_str!("../../adjust/linkedin/adjust.js");
 const COOKIES_JS: &str = include_str!("../../adjust/cookies/accept.js");
+const SECRET_FIELDS_JS: &str = include_str!("../../adjust/inject/secret-fields.js");
 
 /// The initialization script of every frame of a page webview: the page's cookie banner accepted at once (operator,
 /// 2026-11-25: "algún tipo de script que acepte las cookies inmediatamente de cualquier página"). The person's standing
@@ -17,6 +18,13 @@ const COOKIES_JS: &str = include_str!("../../adjust/cookies/accept.js");
 pub(crate) fn cookies() -> String {
     format!("(function () {{\n{COOKIES_JS}\n;casementCookies(window);\n}})();")
 }
+
+/// The script of every frame that tells Casement, without the value, that a field for a password or a code holds something
+/// (`calls.rs`, BACKLOG B-157). Tested in `packs-tests/inject`.
+pub(crate) fn secret_fields() -> &'static str {
+    SECRET_FIELDS_JS
+}
+
 const LINKEDIN_JSON: &str = include_str!("../../adjust/linkedin/adjust.json");
 
 /// The earlier application's LinkedIn profile reader (`sites/linkedin/extract/profile.js` and the four libraries its pack
