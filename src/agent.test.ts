@@ -130,6 +130,15 @@ describe("/help through the agent channel", () => {
     ],
   } as unknown as PanelHost;
 
+  it("opens the key card for `/setup`, and does not know the word where the host has no card", async () => {
+    const openSetup = vi.fn();
+    const host = { commands: [], openSetup } as unknown as PanelHost;
+    expect(await answerLine(host, "/setup")).toContain("Only the person writes the key");
+    expect(openSetup).toHaveBeenCalledTimes(1);
+    expect(helpText(host)).toContain("/setup");
+    expect(await answerLine({ commands: [] } as unknown as PanelHost, "/setup")).toContain("Unknown command");
+  });
+
   it("names the host's commands and the channel's own", async () => {
     const help = await answerLine(host, "/help");
     expect(help).toContain("/kb");

@@ -12,7 +12,9 @@
 use crate::apps::{self, Kind, WEB_PROFILE};
 use crate::{layout, Panes, BAR, TABS};
 use serde::Serialize;
+use std::cell::Cell;
 use std::sync::Mutex;
+use std::time::Instant;
 use tauri::webview::{PageLoadEvent, WebviewBuilder};
 use tauri::{AppHandle, Emitter, Manager, Url, Webview, WebviewUrl};
 
@@ -63,6 +65,14 @@ struct Tab {
     toasted: bool,
     /// The job working in this tab and since when; a busy tab is never handed to another job ([`take_page`], BACKLOG B-136).
     busy: Option<(String, std::time::Instant)>,
+    /// When its page was last looked at or worked in (`rest.rs`).
+    used: Cell<Instant>,
+    /// The page sleeps; the next use of it wakes it ([`Tab::page`]).
+    asleep: Cell<bool>,
+    /// Read when it fell asleep: nothing was typed in it and its address loads it again.
+    comes_back: bool,
+    /// Its page was closed for want of use; the next use makes it again at `url` ([`bring_back`]).
+    away: bool,
 }
 
 impl Tab {
@@ -83,6 +93,10 @@ impl Tab {
             page_notifying: false,
             toasted: false,
             busy: None,
+            used: Cell::new(Instant::now()),
+            asleep: Cell::new(false),
+            comes_back: false,
+            away: false,
         }
     }
 
@@ -117,8 +131,11 @@ impl Tab {
                 self.app.as_deref().and_then(apps::find).map_or_else(String::new, |a| site_title(a.name, self.account_name.as_deref()))
             }
             TabKind::Browser => {
-                let host =
-                    if self.view.is_some() { Url::parse(&self.url).ok().and_then(|u| u.host_str().map(str::to_owned)) } else { None };
+                let host = if self.view.is_some() || self.away {
+                    Url::parse(&self.url).ok().and_then(|u| u.host_str().map(str::to_owned))
+                } else {
+                    None
+                };
                 host.unwrap_or_else(|| "Browser".to_owned())
             }
         };
@@ -128,11 +145,29 @@ impl Tab {
     /// account is locked (`lock.rs`): every lookup of a page (`page_of`, `pages_of`, `page_of_account`, `active_page`, `page_in`,
     /// `views`) goes through here, so a closed tab is refused by all of them. The webview itself keeps running behind it (the reference shell's
     /// Pin mode: the page goes on, only the person's view of it and every caller's access are shut).
+    /// Being handed out is a use: a sleeping page is woken.
     fn page(&self) -> Option<Webview> {
-        if page_shown(self.kind(), self.start, self.closed) {
-            self.view.clone()
+        let page = self.peek()?;
+        self.used.set(Instant::now());
+        if self.asleep.replace(false) {
+            crate::rest::wake(&page);
+        }
+        Some(page)
+    }
+
+    /// [`Self::page`] for a caller that only looks at what is open: no use of it, and it stays asleep.
+    fn peek(&self) -> Option<Webview> {
+        page_shown(self.kind(), self.start, self.closed).then(|| self.view.clone()).flatten()
+    }
+
+    /// How the page is, for `/tab list`.
+    fn rest(&self) -> &'static str {
+        if self.away {
+            "page closed"
+        } else if self.asleep.get() {
+            "asleep"
         } else {
-            None
+            "awake"
         }
     }
 
@@ -151,6 +186,7 @@ impl Tab {
             start: kind == TabKind::Browser && self.start,
             locked: self.closed,
             unread: self.shown_unread(),
+            resting: self.away || self.asleep.get(),
         }
     }
 }
@@ -308,6 +344,8 @@ pub(crate) struct TabInfo {
     locked: bool,
     /// How many unread the page's title says (`unread.rs`); 0 when there is none, the application has no rule, or the tab is locked.
     unread: u32,
+    /// Its page sleeps or was closed for want of use (`rest.rs`); the strip draws it dimmed.
+    resting: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -400,6 +438,14 @@ pub(crate) fn page_of_account(app: &AppHandle, application: &str, account: Optio
 }
 
 fn page_of_in(app: &AppHandle, applications: &[&str], account: Option<&str>) -> Option<Webview> {
+    let away = with(app, |i| {
+        let held = |t: &&Tab| holds(t.app.as_deref(), t.account.as_deref(), applications, account);
+        let has = i.tabs.iter().filter(held).any(|t| t.peek().is_some());
+        i.tabs.iter().filter(held).filter(|t| !has && t.away).max_by_key(|t| t.seen).map(|t| t.id)
+    });
+    if let Ok(Some(id)) = away {
+        bring_back_for_work(app, id);
+    }
     with(app, |i| {
         let held = |t: &&Tab| holds(t.app.as_deref(), t.account.as_deref(), applications, account);
         i.active().filter(held).and_then(Tab::page).or_else(|| i.tabs.iter().filter(held).find_map(Tab::page))
@@ -442,16 +488,20 @@ pub(crate) fn take_page(app: &AppHandle, application: &str, job: &str, start: Op
         let candidates: Vec<(u32, bool, bool, u64)> = i
             .tabs
             .iter()
-            .filter(|t| holds(t.app.as_deref(), t.account.as_deref(), &[application], None) && t.page().is_some())
+            .filter(|t| {
+                holds(t.app.as_deref(), t.account.as_deref(), &[application], None) && (t.peek().is_some() || (t.away && !t.closed))
+            })
             .map(|t| (t.id, t.busy.is_some(), t.id == active, t.seen))
             .collect();
         let id = free_tab(&candidates)?;
         let tab = i.tabs.iter_mut().find(|t| t.id == id)?;
         tab.busy = Some((job.to_owned(), std::time::Instant::now()));
-        tab.page().map(|page| (id, page))
+        Some(id)
     })?;
-    if let Some((tab, page)) = taken {
-        return Ok((page, Lease { app: app.clone(), tab }, false));
+    if let Some(tab) = taken {
+        let lease = Lease { app: app.clone(), tab };
+        bring_back_for_work(app, tab);
+        return page_in(app, tab).map(|page| (page, lease, false)).ok_or_else(|| NO_PAGE.to_owned());
     }
     let url = match start {
         Some(url) => url,
@@ -488,6 +538,14 @@ pub(crate) fn busy_lines(app: &AppHandle) -> Vec<String> {
 /// application: the active tab first, then the most recently active. Asked by the pack host, which picks the first whose live
 /// address its pack reads.
 pub(crate) fn pages_of(app: &AppHandle, applications: &[&'static str]) -> Vec<(u32, &'static str, Webview)> {
+    let away = with(app, |i| {
+        let tabs = i.recent(applications);
+        let has = tabs.iter().any(|t| t.peek().is_some());
+        tabs.iter().find(|t| !has && t.away).map(|t| t.id)
+    });
+    if let Ok(Some(id)) = away {
+        bring_back_for_work(app, id);
+    }
     with(app, |i| {
         i.recent(applications)
             .into_iter()
@@ -676,6 +734,12 @@ pub(crate) fn open_from_toast(app: &AppHandle, id: u32, clicked: Option<u64>) {
 fn changed(app: &AppHandle) -> Result<(), String> {
     if let Ok(Some(seen)) = with(app, Inner::stamp) {
         crate::toast::clear(app, seen);
+    }
+    // The tab now shown may be one whose page was closed for want of use.
+    if let Some(id) = active_id(app) {
+        if let Err(e) = bring_back(app, id) {
+            eprintln!("rest: the page of tab {id} could not be opened again: {e}");
+        }
     }
     let laid = layout(&app.state::<Panes>()).map_err(|e| e.to_string());
     emit(app);
@@ -1018,6 +1082,185 @@ pub(crate) fn recreate_app_page(app: &AppHandle, application: &str) -> Result<bo
     store_view(app, id, view)?;
     changed(app)?;
     Ok(true)
+}
+
+/// Makes the page of a tab that was put away again, at the address it was on. Nothing is done for any other tab. The caller calls
+/// [`changed`] after it.
+fn bring_back(app: &AppHandle, id: u32) -> Result<bool, String> {
+    let away = with(app, |i| {
+        let tab = i.tabs.iter_mut().find(|t| t.id == id && t.away && page_shown(t.kind(), t.start, t.closed))?;
+        let (profile, url) = (tab.profile.clone()?, Url::parse(&tab.url).ok()?);
+        tab.away = false;
+        tab.used.set(Instant::now());
+        Some((profile, url, if tab.kind() == TabKind::Browser { TABS + BAR } else { TABS }))
+    })?;
+    let Some((profile, url, top)) = away else { return Ok(false) };
+    match create_view(app, id, &profile, url, top) {
+        Ok(view) => store_view(app, id, view).map(|()| true),
+        Err(e) => {
+            with(app, |i| {
+                if let Some(tab) = i.tabs.iter_mut().find(|t| t.id == id) {
+                    tab.away = true;
+                }
+            })?;
+            Err(e)
+        }
+    }
+}
+
+/// [`bring_back`] for a caller that works in the page next: it waits, some seconds at most, until the page has loaded.
+fn bring_back_for_work(app: &AppHandle, id: u32) {
+    match bring_back(app, id) {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(e) => return eprintln!("rest: the page of tab {id} could not be opened again: {e}"),
+    }
+    let _ = changed(app);
+    // The interface thread runs the page's answers: it never waits for one.
+    if std::thread::current().name() == Some("main") {
+        return;
+    }
+    let Some(page) = page_in(app, id) else { return };
+    let until = Instant::now() + std::time::Duration::from_secs(20);
+    while Instant::now() < until {
+        let state = crate::site_map::run::eval(&page, r#"location.href !== "about:blank" && document.readyState === "complete""#);
+        if state.is_ok_and(|loaded| loaded == serde_json::Value::Bool(true)) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+}
+
+/// The settings of the rest: the minutes, or none while it is off.
+fn rest_limits(app: &AppHandle) -> Option<(u64, u64)> {
+    let store = app.try_state::<crate::theme::Store>()?;
+    let settings = store.0.lock().ok()?;
+    settings.tabs_rest()
+}
+
+/// `/tab rest [on|off|<minutes> [<minutes>]]`: whether and when unused tabs rest (`rest.rs`).
+#[tauri::command]
+pub(crate) async fn tab_rest(args: String, app: AppHandle) -> Result<String, String> {
+    use crate::rest::Asked;
+    let asked = crate::rest::parse(&args)?;
+    let store = app.try_state::<crate::theme::Store>().ok_or("The settings are unavailable.")?;
+    let mut settings = store.0.lock().map_err(|_| "The settings are unavailable right now.")?;
+    match asked {
+        Asked::Show => {}
+        Asked::On => settings.set_tabs_rest(true, None)?,
+        Asked::Off => settings.set_tabs_rest(false, None)?,
+        Asked::Limits(sleep, away) => settings.set_tabs_rest(true, Some((sleep, away)))?,
+    }
+    Ok(crate::rest::told(settings.tabs_rest()))
+}
+
+/// Looks at the tabs from time to time, for as long as Casement runs, and lets the unused ones rest.
+pub(crate) fn watch_rest(app: AppHandle) {
+    let started = std::thread::Builder::new().name("tabs-rest".into()).spawn(move || loop {
+        std::thread::sleep(crate::rest::EVERY);
+        if let Err(e) = rest_now(&app) {
+            eprintln!("rest: {e}");
+        }
+    });
+    if let Err(e) = started {
+        eprintln!("rest: unused tabs will not rest: {e}");
+    }
+}
+
+/// Whether the camera or the microphone is allowed to what tab holds: the page may be listening while it is not looked at.
+fn hears(app: &AppHandle, application: &str, url: &str) -> bool {
+    let key = if application == "browser" {
+        Url::parse(url).ok().and_then(|u| u.host_str().map(crate::watchers::browser_grant_key)).unwrap_or_default()
+    } else {
+        application.to_owned()
+    };
+    let Some(store) = app.try_state::<crate::theme::Store>() else { return true };
+    let Ok(settings) = store.0.lock() else { return true };
+    ["camera", "microphone"].iter().any(|word| settings.site_capability(&key, word))
+}
+
+/// One look at every tab.
+fn rest_now(app: &AppHandle) -> Result<(), String> {
+    use crate::rest::{decide, Act, Facts};
+    let Some(limits) = rest_limits(app) else { return Ok(()) };
+    // A file still coming, or a recording of the pages, needs them all as they are.
+    if crate::downloads::lost_by_a_close().is_some() || crate::diagnose::recording() {
+        return Ok(());
+    }
+    let looked = with(app, |i| {
+        if let Some(active) = i.active() {
+            active.used.set(Instant::now());
+        }
+        let active = i.active;
+        i.tabs
+            .iter()
+            .filter_map(|t| {
+                let (view, application) = (t.view.clone()?, t.app.clone()?);
+                let facts = Facts {
+                    active: t.id == active,
+                    held: t.busy.is_some() || crate::awake::held(view.label()),
+                    tells: t.page_notifying || apps::find(&application).is_none_or(crate::rest::tells),
+                    asleep: t.asleep.get(),
+                    comes_back: t.comes_back,
+                    unused: crate::rest::last_use(view.label(), t.used.get()).elapsed(),
+                };
+                Some((t.id, view, application, t.url.clone(), facts))
+            })
+            .collect::<Vec<_>>()
+    })?;
+    let mut any = false;
+    for (id, view, application, url, mut facts) in looked {
+        // Asked only of a tab whose time came: the settings and the page itself are read for it.
+        if decide(facts, limits) == Act::Keep {
+            continue;
+        }
+        facts.held = hears(app, &application, &url);
+        match decide(facts, limits) {
+            Act::Keep => {}
+            Act::Sleep => {
+                if crate::rest::plays(&view) {
+                    continue;
+                }
+                // Read while it is awake: a sleeping page answers nothing.
+                let typed = crate::site_map::run::read(&view, crate::rest::TYPED);
+                let whole = typed.is_ok_and(|typed| typed == serde_json::Value::Bool(false))
+                    && view.url().is_ok_and(|url| crate::rest::loads_again(&url));
+                any |= with(app, |i| {
+                    let active = i.active;
+                    let Some(tab) = i.tabs.iter_mut().find(|t| t.id == id && t.id != active && t.busy.is_none()) else { return false };
+                    if crate::rest::last_use(view.label(), tab.used.get()).elapsed() < facts.unused {
+                        return false;
+                    }
+                    tab.asleep.set(true);
+                    tab.comes_back = whole;
+                    // Under the tabs' lock, so a use that comes now wakes it after this and not before.
+                    crate::rest::sleep(&view);
+                    true
+                })?;
+            }
+            Act::PutAway => {
+                let Ok(address) = view.url() else { continue };
+                let taken = with(app, |i| {
+                    let active = i.active;
+                    let tab = i.tabs.iter_mut().find(|t| t.id == id && t.id != active && t.busy.is_none() && t.asleep.get())?;
+                    tab.url = address.to_string();
+                    tab.away = true;
+                    tab.asleep.set(false);
+                    tab.view.take()
+                })?;
+                let Some(page) = taken else { continue };
+                left(app, id);
+                crate::diagnose::tab_closed(page.label());
+                crate::rest::forget(page.label());
+                let _ = page.close();
+                any = true;
+            }
+        }
+    }
+    if any {
+        emit(app);
+    }
+    Ok(())
 }
 
 /// Opens `url` for a read the shell makes on its own (the hunter's, `web.rs`) in the most recently active Browser tab,
@@ -1627,12 +1870,32 @@ fn list_line(id: u32, active: bool, title: &str, told: &str) -> String {
 /// locked tab is named as locked and nothing of its page is said. It selects nothing and raises no window (BACKLOG B-153).
 #[tauri::command]
 pub(crate) async fn tab_list(app: AppHandle) -> Result<String, String> {
-    let rows = with(&app, |i| i.tabs.iter().map(|t| (t.id, t.id == i.active, t.title.clone(), t.closed, t.page())).collect::<Vec<_>>())?;
+    let rows = with(&app, |i| {
+        i.tabs
+            .iter()
+            .map(|t| {
+                (
+                    t.id,
+                    t.id == i.active,
+                    t.title.clone(),
+                    t.closed,
+                    t.peek(),
+                    t.away.then(|| t.url.clone()),
+                    t.rest(),
+                    t.used.get().elapsed().as_secs() / 60,
+                )
+            })
+            .collect::<Vec<_>>()
+    })?;
     let lines: Vec<String> = rows
         .into_iter()
-        .map(|(id, active, title, closed, page)| {
+        .map(|(id, active, title, closed, page, away, rest, unused)| {
             let told = match page {
                 _ if closed => "locked".to_owned(),
+                None if away.is_some() => away
+                    .as_deref()
+                    .and_then(|url| Url::parse(url).ok())
+                    .map_or_else(|| "address not known".to_owned(), |url| told_address(&url)),
                 None => "no page".to_owned(),
                 Some(page) => {
                     let told = page.url().map_or_else(|_| "address not known".to_owned(), |url| told_address(&url));
@@ -1644,7 +1907,12 @@ pub(crate) async fn tab_list(app: AppHandle) -> Result<String, String> {
                     }
                 }
             };
-            list_line(id, active, &title, &told)
+            let line = list_line(id, active, &title, &told);
+            if active || closed || told == "no page" {
+                line
+            } else {
+                format!("{line} | {rest}, unused for {unused} min")
+            }
         })
         .collect();
     Ok(format!("Open tabs: {} (* is the active one). /tab text <number> reads one.\n{}", lines.len(), lines.join("\n")))
@@ -1713,6 +1981,7 @@ pub(crate) async fn tab_text(args: String, app: AppHandle) -> Result<String, Str
         TextOf::Active => page_for(&app, None).await?,
         TextOf::App(name) => page_for(&app, Some(name)).await?,
         TextOf::Tab(id) => {
+            bring_back_for_work(&app, id);
             let tab = with(&app, |i| i.tabs.iter().find(|t| t.id == id).map(|t| (t.closed, t.app.clone(), t.page())))?;
             match tab {
                 None => return Err(format!("There is no tab {id}. /tab list gives the numbers.")),
@@ -1991,6 +2260,8 @@ pub(crate) async fn app_open(id: String, address: Option<String>, account: Optio
             t.account = account_id.clone();
             t.account_name = account_name.clone();
             t.view = opened;
+            (t.away, t.comes_back) = (false, false);
+            t.asleep.set(false);
             t.start = def.kind == Kind::Browser;
             t.url = match (def.kind, &target) {
                 (Kind::Site, Some(url)) => url.to_string(),

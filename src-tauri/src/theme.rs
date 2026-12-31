@@ -196,6 +196,25 @@ impl Settings {
         self.set_key("lumi_locale", Value::String(locale.to_owned()))
     }
 
+    /// When unused tabs rest, in minutes until one sleeps and until its page is closed (`rest.rs`); none while the person turned it off.
+    pub fn tabs_rest(&self) -> Option<(u64, u64)> {
+        let kept = self.get_key("tabs_rest");
+        let minutes = |key: &str, usual: u64| kept.and_then(|k| k.get(key)).and_then(Value::as_u64).filter(|m| *m > 0).unwrap_or(usual);
+        let on = kept.and_then(|k| k.get("on")).and_then(Value::as_bool).unwrap_or(true);
+        on.then(|| (minutes("sleep", crate::rest::USUAL.0), minutes("away", crate::rest::USUAL.1)))
+    }
+
+    /// Turns the rest on or off; `limits` changes the minutes, none keeps them.
+    pub fn set_tabs_rest(&mut self, on: bool, limits: Option<(u64, u64)>) -> Result<(), String> {
+        let mut kept = self.get_key("tabs_rest").and_then(Value::as_object).cloned().unwrap_or_default();
+        kept.insert("on".into(), Value::Bool(on));
+        if let Some((sleep, away)) = limits {
+            kept.insert("sleep".into(), sleep.into());
+            kept.insert("away".into(), away.into());
+        }
+        self.set_key("tabs_rest", Value::Object(kept))
+    }
+
     pub fn set_single_instance(&mut self, enabled: bool) -> Result<(), String> {
         self.set_key("single_instance", Value::Bool(enabled))
     }
@@ -373,6 +392,19 @@ pub async fn theme_run(args: String, app: AppHandle, store: State<'_, Store>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_rest_of_tabs_is_on_until_turned_off_and_keeps_its_minutes() {
+        let dir = std::env::temp_dir().join(format!("casement-tabs-rest-{}", std::process::id()));
+        let mut settings = Settings::load(&dir);
+        assert_eq!(settings.tabs_rest(), Some(crate::rest::USUAL));
+        settings.set_tabs_rest(true, Some((5, 60))).expect("saved");
+        settings.set_tabs_rest(false, None).expect("saved");
+        assert_eq!(Settings::load(&dir).tabs_rest(), None);
+        settings.set_tabs_rest(true, None).expect("saved");
+        assert_eq!(Settings::load(&dir).tabs_rest(), Some((5, 60)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_system_language_takes_the_panels_own_and_any_other_none() {

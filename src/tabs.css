@@ -10,6 +10,8 @@
 .tabs__tab:not(.tabs__tab--active)::after { content: ""; position: absolute; right: 0; top: 8px; bottom: 8px; width: 1px; background: var(--lumi-border); }
 .tabs__tab:not(.tabs__tab--active):hover { background: var(--lumi-surface-card-hi); }
 .tabs__tab:hover::after, .tabs__tab:has(+ .tabs__tab--active)::after, .tabs__tab:has(+ .tabs__tab:hover)::after { display: none; }
+/* A tab nobody uses: its page sleeps or was closed until it is pressed. */
+.tabs__tab--resting .tabs__mark, .tabs__tab--resting .tabs__select { opacity: 0.55; }
 .tabs__tab--active { z-index: 1; background: var(--lumi-surface-card); color: var(--lumi-text); box-shadow: 0 0 0 1px var(--lumi-border); clip-path: inset(-2px -12px 0 -12px); }
 /* The active tab's feet: the two outward curves where it meets the strip's bottom edge. */
 .tabs__tab--active::before, .tabs__tab--active::after { content: ""; position: absolute; bottom: 0; width: var(--tab-radius); height: var(--tab-radius); background: radial-gradient(circle at var(--foot-x) 0, transparent calc(var(--tab-radius) - 1px), var(--lumi-border) calc(var(--tab-radius) - 1px), var(--lumi-border) var(--tab-radius), var(--lumi-surface-card) var(--tab-radius)); }
