@@ -12,6 +12,7 @@ mod accounts;
 mod action;
 mod adjust;
 mod agent_lumi;
+mod answer_pipe;
 mod app_state;
 mod app_store;
 mod approvals;
@@ -116,6 +117,7 @@ mod splash;
 mod stores;
 mod supervisor;
 mod tabs;
+mod team;
 mod teams_read;
 mod theme;
 mod toast;
@@ -507,6 +509,10 @@ pub fn run() {
     if let Some(code) = credential::command_line(std::env::args().skip(1)) {
         std::process::exit(code);
     }
+    // `--lumi "<line>" --lumi-print`: waits for the answer, prints it and ends, before any window; no file holds it (`answer_pipe.rs`).
+    if let Some(code) = answer_pipe::command_line(std::env::args().skip(1)) {
+        std::process::exit(code);
+    }
     // A `--lumi` line this start can already refuse (size, broken characters, reply name) is answered here and ends with 2
     // (`agent_lumi.rs`); a line that is taken goes on to the running instance.
     if let Some(code) = agent_lumi::command_line(std::env::args().skip(1)) {
@@ -642,6 +648,8 @@ pub fn run() {
             tabs::tabs_list,
             tabs::tab_url,
             tabs::tab_run,
+            tabs::tab_list,
+            tabs::tab_text,
             tabs::tab_allow,
             tabs::tab_reload,
             page_dom::tab_dom,
@@ -753,6 +761,7 @@ pub fn run() {
             lock::lock_list,
             app_state::app_state_run,
             schedule::schedule_run,
+            team::team_run,
             app_state::jobs_untold,
             app_state::jobs_told,
             measure::measure_summary,

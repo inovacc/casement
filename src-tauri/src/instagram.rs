@@ -238,6 +238,9 @@ pub(crate) fn saved_run(app: &AppHandle, again: bool) -> String {
         if pages > 0 {
             std::thread::sleep(PAGE_PACE);
         }
+        if job_halted(app) {
+            break crate::team::HALTED.to_owned();
+        }
         let Some(answer) = crate::web::run_extra_for(&page, &page_script(cursor.as_deref()), Duration::from_secs(40)) else {
             break "the Instagram tab did not answer".to_owned();
         };
@@ -502,6 +505,10 @@ fn release_inner(app: &AppHandle, confirm: bool, limit: usize) -> String {
     let mut ending = "every post asked for was tried".to_owned();
     let mut off: Vec<String> = Vec::new();
     for (k, (dir, code)) in todo.into_iter().take(total).enumerate() {
+        if job_halted(app) {
+            ending = crate::team::HALTED.to_owned();
+            break;
+        }
         crate::progress::step(
             app,
             "instagram",
@@ -637,7 +644,12 @@ pub(crate) fn media_run(app: &AppHandle) -> String {
     let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(120))).max_redirects(3).build().into();
     let (total, mut done, mut files, mut bytes) = (todo.len(), 0usize, 0usize, 0u64);
     let mut failed: Vec<String> = Vec::new();
+    let mut left = None;
     for (k, (dir, post)) in todo.into_iter().enumerate() {
+        if job_halted(app) {
+            left = Some(total - k);
+            break;
+        }
         let author = post["user"]["username"].as_str().unwrap_or("?").to_owned();
         crate::progress::step(app, "instagram", format!("Post {} of {total}: {author} ({done} with their files so far)", k + 1));
         let raw = std::fs::read(dir.join("raw.json")).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).unwrap_or(Value::Null);
@@ -669,6 +681,9 @@ pub(crate) fn media_run(app: &AppHandle) -> String {
         bytes / (1024 * 1024),
         posts.display()
     );
+    if let Some(left) = left {
+        out.push_str(&format!("\n{left} posts were left for another run: {}.", crate::team::HALTED));
+    }
     if !failed.is_empty() {
         out.push_str(&format!(
             "\n{} files could not be downloaded (an address Instagram no longer serves is read again by /instagram saved again, then /instagram saved media): {}",
@@ -866,13 +881,19 @@ pub(crate) fn collect_job(app: &AppHandle) {
     } else {
         let started = crate::app_state::stamp_now();
         let read = saved_run(app, true);
-        let media = media_run(app);
-        let release = release_run(app, true, usize::MAX);
+        let halted = || job_halted(app).then(|| format!("not begun: {}", crate::team::HALTED));
+        let media = halted().unwrap_or_else(|| media_run(app));
+        let release = halted().unwrap_or_else(|| release_run(app, true, usize::MAX));
         let result = format!("1. {read}\n2. {media}\n3. {release}");
         crate::app_state::note_ran_unattended(app, "instagram", "collect-at-start", &started, &result);
         crate::schedule::log(app, &format!("instagram collect: {}", result.replace('\n', " | ")));
     }
     COLLECTING.store(false, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Whether the scheduled collect is running and its agent was archived since (`team.rs`): each loop ends before its next step.
+fn job_halted(app: &AppHandle) -> bool {
+    crate::team::halted(app, "instagram")
 }
 
 /// Whether the lowercased words of an `/instagram` line ask for the unsave step: `saved` (or `salvos`, `guardados`)

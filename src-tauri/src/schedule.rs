@@ -116,12 +116,17 @@ pub(crate) struct Job {
     pub(crate) last_started: Option<String>,
     pub(crate) last_ended: Option<String>,
     pub(crate) last_result: Option<String>,
+    /// Whether the agent it works for is archived (`team.rs`): the row stays and does not run.
+    pub(crate) rests: bool,
+    /// When that agent was last brought back: what came due before is not made up for.
+    pub(crate) back_at: Option<String>,
 }
 
 impl Job {
-    fn last_started_at(&self) -> Option<DateTime<Utc>> {
-        let at = DateTime::parse_from_rfc3339(self.last_started.as_deref()?).ok()?;
-        Some(at.with_timezone(&Utc))
+    /// What its next run is counted from: the start of its latest run, or the return of its agent when that came later.
+    fn counted_from(&self) -> Option<DateTime<Utc>> {
+        let at = |text: &Option<String>| Some(DateTime::parse_from_rfc3339(text.as_deref()?).ok()?.with_timezone(&Utc));
+        at(&self.last_started).max(at(&self.back_at))
     }
 }
 
@@ -134,12 +139,17 @@ const JOB_SELECT: &str = "SELECT s.id, s.application, s.command, s.every_minutes
 /// Every row, by id, each with its latest run.
 pub(crate) fn jobs(broker: &Broker) -> Result<Vec<Job>, String> {
     broker.shell_read(DOMAIN, |conn| {
+        let agents = crate::team::changes_in(conn)?;
         let mut statement = conn.prepare(JOB_SELECT).map_err(|e| e.to_string())?;
         let rows = statement
             .query_map([], |r| {
+                let application: String = r.get(1)?;
+                let agent = crate::team::change_of_application(&agents, &application);
                 Ok(Job {
                     id: r.get(0)?,
-                    application: r.get(1)?,
+                    rests: agent.is_some_and(|c| c.archived),
+                    back_at: agent.filter(|c| !c.archived).map(|c| c.at.clone()),
+                    application,
                     command: r.get(2)?,
                     every_minutes: r.get(3)?,
                     at_start: r.get::<_, i64>(4)? != 0,
@@ -278,12 +288,32 @@ fn next_phrase(job: &Job, now: DateTime<Utc>, offset: chrono::FixedOffset) -> St
     if !job.enabled {
         return "off".to_owned();
     }
-    match next_due(now, job.last_started_at(), job.every_minutes) {
+    if job.rests {
+        return "when its agent is back".to_owned();
+    }
+    match next_due(now, job.counted_from(), job.every_minutes) {
         Some(at) if at > now => crate::app_state::shown(&crate::history::stamp(at), offset),
         Some(_) => "now".to_owned(),
         None if job.at_start => "at next start".to_owned(),
         None => "never".to_owned(),
     }
+}
+
+/// One job as a person reads it: the job, its cadence, on or off, its latest run and when it is due next.
+pub(crate) fn job_line(job: &Job, now: DateTime<Utc>, offset: chrono::FixedOffset) -> String {
+    let last = match (&job.last_ended, &job.last_result) {
+        (Some(ended), Some(result)) => format!("last run {}: {}", crate::app_state::shown(ended, offset), first_line(result)),
+        _ => "never ran".to_owned(),
+    };
+    format!(
+        "@{} {}  {}  {}  {}  next: {}",
+        job.application,
+        job.command,
+        cadence(job),
+        if job.enabled { "on" } else { "off" },
+        last,
+        next_phrase(job, now, offset)
+    )
 }
 
 /// What `/schedule list` says: a count, then a line per row: id, the job, its cadence, on or off, its latest run with its
@@ -295,20 +325,7 @@ pub(crate) fn list_text(jobs: &[Job], now: DateTime<Utc>, offset: chrono::FixedO
     }
     let mut lines = vec![format!("Scheduled: {} {}.", jobs.len(), if jobs.len() == 1 { "job" } else { "jobs" })];
     for job in jobs {
-        let last = match (&job.last_ended, &job.last_result) {
-            (Some(ended), Some(result)) => format!("last run {}: {}", crate::app_state::shown(ended, offset), first_line(result)),
-            _ => "never ran".to_owned(),
-        };
-        lines.push(format!(
-            "  {}  @{} {}  {}  {}  {}  next: {}",
-            job.id,
-            job.application,
-            job.command,
-            cadence(job),
-            if job.enabled { "on" } else { "off" },
-            last,
-            next_phrase(job, now, offset)
-        ));
+        lines.push(format!("  {}  {}", job.id, job_line(job, now, offset)));
     }
     lines.join("\n")
 }
@@ -349,13 +366,28 @@ fn no_row(id: i64) -> String {
 /// The jobs of `rows` that are due at `now` and may run: on, on the list, and [`due`] (`started_this_run` as given).
 pub(crate) fn pick_due(rows: &[Job], now: DateTime<Utc>, started_this_run: bool) -> Vec<&Job> {
     rows.iter()
-        .filter(|j| j.enabled && allowed(&j.application, &j.command))
-        .filter(|j| due(now, j.last_started_at(), j.every_minutes, j.at_start, started_this_run))
+        .filter(|j| j.enabled && !j.rests && allowed(&j.application, &j.command))
+        .filter(|j| due(now, j.counted_from(), j.every_minutes, j.at_start, started_this_run))
         .collect()
 }
 
 /// The jobs running now: (application, command).
 static BUSY: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+/// Whether `command` of `application` is running now.
+pub(crate) fn is_running(application: &str, command: &str) -> bool {
+    BUSY.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().any(|(a, c)| a == application && c == command)
+}
+
+std::thread_local! {
+    /// Whether this thread is running a scheduled job.
+    static IN_JOB: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether what runs on this thread is a scheduled job, and not something the person asked for by hand.
+pub(crate) fn in_job() -> bool {
+    IN_JOB.get()
+}
 
 /// The claim on a job that is running; dropping it frees the job.
 pub(crate) struct Busy(String, String);
@@ -368,12 +400,14 @@ impl Busy {
             return None;
         }
         running.push((application.to_owned(), command.to_owned()));
+        IN_JOB.set(true);
         Some(Busy(application.to_owned(), command.to_owned()))
     }
 }
 
 impl Drop for Busy {
     fn drop(&mut self) {
+        IN_JOB.set(false);
         let mut running = BUSY.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         running.retain(|(a, c)| !(a == &self.0 && c == &self.1));
     }
@@ -399,9 +433,10 @@ fn state_line(job: &Job, now: DateTime<Utc>, started_this_run: bool) -> String {
     let result = job.last_result.as_deref().and_then(|r| r.lines().next()).unwrap_or("none");
     let result: String = result.chars().take(120).collect();
     let due_now = job.enabled
+        && !job.rests
         && allowed(&job.application, &job.command)
-        && due(now, job.last_started_at(), job.every_minutes, job.at_start, started_this_run);
-    let next = next_due(now, job.last_started_at(), job.every_minutes)
+        && due(now, job.counted_from(), job.every_minutes, job.at_start, started_this_run);
+    let next = next_due(now, job.counted_from(), job.every_minutes)
         .map_or_else(|| "none".to_owned(), |t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
     format!(
         "job {} @{} {}: {}, at start {}, every {} min; last start {}, last end {}, last result \"{}\"; due now {}, next {}",
@@ -426,6 +461,11 @@ fn run_job(app: &AppHandle, application: &str, command: &str) -> bool {
         return false;
     }
     let Some(_claim) = Busy::begin(application, command) else { return false };
+    // Asked again, and after the claim: the agent may have been archived while an earlier job of the same round ran, and one
+    // archived from here on finds this job already begun, which `/team` says.
+    if crate::team::application_rests(app, application) {
+        return false;
+    }
     match (application, command) {
         ("instagram", "collect-at-start") => crate::instagram::collect_job(app),
         ("gmail", crate::mail::NEW_MAIL) => crate::mail::new_mail_job(app),
@@ -470,7 +510,11 @@ pub(crate) fn start(app: &AppHandle) {
                 &format!(
                     "job {}: {}",
                     job.id,
-                    if ran { "ended" } else { "not run (not on the allowed list, or its previous run is still going)" }
+                    if ran {
+                        "ended"
+                    } else {
+                        "not run (not on the allowed list, its agent is archived, or its previous run is still going)"
+                    }
                 ),
             );
         }
@@ -498,7 +542,11 @@ pub(crate) fn start(app: &AppHandle) {
                     &format!(
                         "job {}: {}",
                         job.id,
-                        if ran { "ended" } else { "not run (not on the allowed list, or its previous run is still going)" }
+                        if ran {
+                            "ended"
+                        } else {
+                            "not run (not on the allowed list, its agent is archived, or its previous run is still going)"
+                        }
                     ),
                 );
             }
@@ -565,6 +613,8 @@ mod tests {
             last_started: Some("2026-12-09T10:00:00Z".into()),
             last_ended: Some("2026-12-09T10:02:00Z".into()),
             last_result: Some("1. read 18, 17 new\n2. media".into()),
+            rests: false,
+            back_at: None,
         };
         let line = state_line(&job, t(21, 59, 59), true);
         assert!(line.contains("last start 2026-12-09T10:00:00Z") && line.contains("last result \"1. read 18, 17 new\""), "{line}");
@@ -723,6 +773,8 @@ mod tests {
             last_started: None,
             last_ended: None,
             last_result: None,
+            rests: false,
+            back_at: None,
         };
         let rows = [
             job(1, "collect-at-start", Some(30), false, true),
@@ -734,6 +786,44 @@ mod tests {
         assert_eq!(at_tick, [1]);
         let at_start: Vec<i64> = pick_due(&rows, t(10, 0, 0), false).iter().map(|j| j.id).collect();
         assert_eq!(at_start, [1, 4]);
+    }
+
+    #[test]
+    fn the_jobs_of_an_archived_agent_do_not_run_and_wait_a_whole_interval_once_it_is_back() {
+        let folder = TestFolder::new("schedule");
+        let broker = broker_in(folder.0.clone());
+        let due_at = |now| {
+            let rows = jobs(&broker).unwrap();
+            pick_due(&rows, now, true).iter().map(|j| j.application.clone()).collect::<Vec<_>>()
+        };
+        let change = |from: &str, to: &str, at: DateTime<Utc>| {
+            broker
+                .shell_write(DOMAIN, "test", CHANGED, |conn| {
+                    conn.execute(
+                        "INSERT INTO agent_change(agent, from_state, to_state, who, at, reason) VALUES ('mail', ?1, ?2, 'person', ?3, '')",
+                        params![from, to, crate::history::stamp(at)],
+                    )
+                    .map_err(|e| e.to_string())?;
+                    Ok(((), 1))
+                })
+                .unwrap();
+        };
+        assert_eq!(due_at(t(10, 0, 0)), ["gmail"], "never ran, so due");
+        change("enabled", "archived", t(10, 1, 0));
+        assert!(due_at(t(12, 0, 0)).is_empty(), "archived: due and not run");
+        change("archived", "enabled", t(13, 0, 0));
+        assert!(due_at(t(13, 14, 59)).is_empty(), "what came due while it was archived is not made up for");
+        assert_eq!(due_at(t(13, 15, 0)), ["gmail"], "a whole interval after it came back");
+    }
+
+    #[test]
+    fn only_the_thread_of_a_scheduled_job_counts_as_one() {
+        assert!(!in_job());
+        let job = Busy::begin("test-app", "job-c").expect("free");
+        assert!(in_job());
+        assert!(!std::thread::spawn(in_job).join().unwrap(), "what the person asks for meanwhile runs on another thread");
+        drop(job);
+        assert!(!in_job());
     }
 
     #[test]

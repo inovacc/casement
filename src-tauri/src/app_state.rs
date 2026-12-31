@@ -223,6 +223,18 @@ pub(crate) const MIGRATIONS: &[&str] = &[
         form      TEXT
     );
     ",
+    // Every change of one of Lumi's agents (`team.rs`); its latest row is its state.
+    "
+    CREATE TABLE agent_change(
+        seq        INTEGER PRIMARY KEY,
+        agent      TEXT NOT NULL,
+        from_state TEXT NOT NULL,
+        to_state   TEXT NOT NULL,
+        who        TEXT NOT NULL,
+        at         TEXT NOT NULL,
+        reason     TEXT NOT NULL
+    );
+    ",
 ];
 
 const OPENED: &str = "application.opened";
@@ -934,7 +946,7 @@ mod tests {
 
     #[test]
     fn the_third_batch_marks_the_old_collect_at_start_runs_unattended_and_leaves_the_others_asked() {
-        assert_eq!(MIGRATIONS.len(), 15);
+        assert_eq!(MIGRATIONS.len(), 16);
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(MIGRATIONS[0]).unwrap();
         conn.execute_batch(MIGRATIONS[1]).unwrap();
