@@ -140,11 +140,11 @@ fn told(asked: &Asked<'_>, parts: &[Part], read_at: &str) -> Value {
     })
 }
 
+/// The inbox's tab, or none where there are no tabs, and what was done with its list.
+pub(crate) type ByTab<T> = (Option<String>, Result<T, String>);
+
 /// Does `work` in every tab of the inbox, told its name, and leaves the one that was chosen; once, with no name, where there are no tabs.
-pub(crate) fn each_tab<T>(
-    page: &Webview,
-    mut work: impl FnMut(Option<&str>) -> Result<T, String>,
-) -> Result<Vec<(Option<String>, Result<T, String>)>, String> {
+pub(crate) fn each_tab<T>(page: &Webview, mut work: impl FnMut(Option<&str>) -> Result<T, String>) -> Result<Vec<ByTab<T>>, String> {
     let read = eval(page, &outlook::script(TABS))?;
     let tabs: Vec<(String, bool)> = outlook::list(&read["tabs"]).iter().map(|t| (outlook::text(&t["name"]), t["on"] == true)).collect();
     if tabs.is_empty() {
