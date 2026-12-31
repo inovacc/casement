@@ -72,6 +72,7 @@ mod lock;
 mod mail;
 mod mail_inventory;
 mod mail_lumi;
+mod mail_search;
 mod map_command;
 mod meaning;
 mod measure;

@@ -1352,7 +1352,7 @@ pub(crate) fn find(broker: &Broker, words: &str, limit: u32, meaning: Option<Vec
 /// `/mail search <words>`: what [`find`] finds, as lines.
 fn search(broker: &Broker, words: &str, limit: u32, meaning: Option<Vec<f32>>) -> String {
     if words.trim().is_empty() {
-        return "Use /mail search <words>: the subject, the sender and the text are searched, by words and by meaning.".to_owned();
+        return "Use /mail search <words>: the subject, the sender and the text are searched, by words and by meaning. With --from, --since or --until, the mail of a sender or of some days.".to_owned();
     }
     let (hits, how) = match find(broker, words, limit, meaning) {
         Ok(found) => found,
@@ -1963,6 +1963,11 @@ pub(crate) async fn mail_run(args: String, app: AppHandle) -> String {
             _ => crate::gmail_page::list(&app, rest).await,
         },
         "search" | "buscar" => {
+            if crate::mail_search::asks(rest) {
+                let (broker, line) = (Arc::clone(&broker), rest.to_owned());
+                let found = tauri::async_runtime::spawn_blocking(move || crate::mail_search::run(&broker, &line)).await;
+                return found.unwrap_or_else(|why| format!("The search of the mail stopped: {why}"));
+            }
             let meaning = if rest.trim().is_empty() { None } else { crate::meaning::query(rest).ok().flatten() };
             search(&broker, rest, 30, meaning)
         }

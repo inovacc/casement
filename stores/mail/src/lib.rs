@@ -759,18 +759,54 @@ pub fn search(conn: &Connection, text: &str, limit: u32) -> Result<Vec<Hit>, rus
          ORDER BY bm25(message_text, 4.0, 2.0, 2.0, 1.0), m.received_at DESC
          LIMIT ?2",
     )?;
-    let rows = statement.query_map(params![query, i64::from(limit)], |r| {
-        Ok(Hit {
-            message_id: r.get(0)?,
-            received_at: r.get(1)?,
-            from_address: r.get(2)?,
-            from_name: r.get::<_, Option<String>>(3)?.unwrap_or_default(),
-            subject: r.get::<_, Option<String>>(4)?.unwrap_or_default(),
-            class: r.get::<_, Option<String>>(5)?.unwrap_or_default(),
-            snippet: r.get::<_, Option<String>>(6)?.unwrap_or_default(),
-        })
-    })?;
+    let rows = statement.query_map(params![query, i64::from(limit)], hit)?;
     rows.collect()
+}
+
+/// The kept messages a search names by their sender, their days or their words.
+#[derive(Debug, Clone, Copy)]
+pub struct Wanted<'a> {
+    /// Part of the sender's address or name; empty for any sender.
+    pub from: &'a str,
+    /// UNIX seconds, `until` not included.
+    pub since: i64,
+    pub until: i64,
+    /// Every one of them has to be in the message; empty for any text.
+    pub words: &'a str,
+}
+
+/// How many kept messages are wanted, and the newest `limit` of them; their `snippet` is how their text starts.
+///
+/// # Errors
+/// The database refused.
+pub fn search_within(conn: &Connection, wanted: &Wanted<'_>, limit: u32) -> Result<(u64, Vec<Hit>), rusqlite::Error> {
+    // The letters are folded as SQLite's `lower` folds them: ASCII only, on both sides.
+    let from = wanted.from.trim().to_ascii_lowercase();
+    let words = query_of(wanted.words);
+    let matching = "FROM message m
+         WHERE m.received_at >= ?1 AND m.received_at < ?2
+           AND (?3 = '' OR instr(lower(m.from_address), ?3) > 0 OR instr(lower(COALESCE(m.from_name, '')), ?3) > 0)
+           AND (?4 IS NULL OR m.row IN (SELECT rowid FROM message_text WHERE message_text MATCH ?4))";
+    let total: i64 =
+        conn.query_row(&format!("SELECT COUNT(*) {matching}"), params![wanted.since, wanted.until, from, words], |r| r.get(0))?;
+    let mut statement = conn.prepare(&format!(
+        "SELECT m.message_id, m.received_at, m.from_address, m.from_name, m.subject, m.class, substr(m.body, 1, 200) {matching}
+         ORDER BY m.received_at DESC, m.row DESC LIMIT ?5"
+    ))?;
+    let rows = statement.query_map(params![wanted.since, wanted.until, from, words, i64::from(limit)], hit)?;
+    Ok((total.max(0) as u64, rows.collect::<Result<_, _>>()?))
+}
+
+fn hit(r: &rusqlite::Row<'_>) -> Result<Hit, rusqlite::Error> {
+    Ok(Hit {
+        message_id: r.get(0)?,
+        received_at: r.get(1)?,
+        from_address: r.get(2)?,
+        from_name: r.get::<_, Option<String>>(3)?.unwrap_or_default(),
+        subject: r.get::<_, Option<String>>(4)?.unwrap_or_default(),
+        class: r.get::<_, Option<String>>(5)?.unwrap_or_default(),
+        snippet: r.get::<_, Option<String>>(6)?.unwrap_or_default(),
+    })
 }
 
 /// A kept message as an inventory of the mail reads it.
@@ -1417,6 +1453,29 @@ mod tests {
         assert_eq!(put(&conn, &[Message { class: "interview_invitation".into(), ..m }]).unwrap(), 1);
         assert_eq!(counts(&conn).unwrap(), (1, Some((10, 10))));
         assert_eq!(search(&conn, "interview", 5).unwrap()[0].class, "interview_invitation");
+    }
+
+    #[test]
+    fn a_search_by_sender_and_days_leaves_nothing_out() {
+        let conn = store();
+        let mut named = message("c@x", 30, "no-reply@bank.example", "Your code", "The code is inside");
+        named.from_name = "Ana Bank".into();
+        put(
+            &conn,
+            &[message("a@x", 10, "News@Shop.example", "Offer", "Shoes"), message("b@x", 20, "news@shop.example", "Offer", "Boots"), named],
+        )
+        .unwrap();
+        let all = Wanted { from: "", since: i64::MIN, until: i64::MAX, words: "" };
+        let ids = |wanted: Wanted<'_>, limit: u32| {
+            let (total, hits) = search_within(&conn, &wanted, limit).unwrap();
+            (total, hits.into_iter().map(|h| h.message_id).collect::<Vec<_>>().join(" "))
+        };
+        assert_eq!(ids(all, 9), (3, "c@x b@x a@x".into()), "newest first");
+        assert_eq!(ids(Wanted { from: "SHOP.example", ..all }, 1), (2, "b@x".into()), "all are counted, one is given");
+        assert_eq!(ids(Wanted { from: "ana bank", ..all }, 9), (1, "c@x".into()), "a sender's name");
+        assert_eq!(ids(Wanted { since: 10, until: 20, ..all }, 9), (1, "a@x".into()), "the end is not included");
+        assert_eq!(ids(Wanted { from: "shop", words: "boots", ..all }, 9), (1, "b@x".into()));
+        assert_eq!(ids(Wanted { from: "100%_", ..all }, 9), (0, String::new()), "no sign is a pattern");
     }
 
     #[test]
