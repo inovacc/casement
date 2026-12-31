@@ -7,6 +7,8 @@
 import { useEffect, useRef, useState, type ReactElement } from "react";
 import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
+import { hostLocale } from "./host-texts";
+import { SETUP } from "./setup-texts";
 
 const OPEN = "casement-setup-form";
 /** Sent when the key is stored, so the panel is mounted again and reads its new status. */
@@ -14,30 +16,24 @@ export const READY = "casement-lumi-ready";
 
 type Result = "stored" | "rejected" | "malformed" | "unreachable" | "store_failed";
 
-const SAID: Record<Exclude<Result, "stored">, string> = {
-  rejected: "The platform refused this key. Check that you copied all of it, or create a new one, and paste it again.",
-  malformed: "This is not a key: it is empty, too long, or has a space inside. Copy it again and paste it here.",
-  unreachable: "The platform could not be reached, so the key was not checked and was not saved. Check the network and try again.",
-  store_failed: "The platform accepted the key, but Windows did not save it in the Credential Manager. Try again.",
-};
-
 /** Opens the card; called by `/setup`. */
 export function openPlatformSetup(): void {
   window.dispatchEvent(new Event(OPEN));
 }
 
 export function PlatformSetup() {
+  const t = SETUP[hostLocale()];
   const [open, setOpen] = useState(false);
-  const [missing, setMissing] = useState<string[]>([]);
+  const [missing, setMissing] = useState<("absent" | "unreadable" | "noRoute" | "statusUnread")[]>([]);
   const [info, setInfo] = useState("");
   const [busy, setBusy] = useState(false);
   const box = useRef<HTMLInputElement>(null);
 
-  const readStatus = async (): Promise<string[]> => {
+  const readStatus = async (): Promise<typeof missing> => {
     const s = await invoke<{ credential: "present" | "absent" | "unreadable"; route: string | null }>("lumi_platform_status");
     return [
-      ...(s.credential === "present" ? [] : [s.credential === "unreadable" ? "The platform key stored on this computer cannot be read." : "No platform key is stored on this computer."]),
-      ...(s.route ? [] : s.credential === "present" ? ["The platform lists no route this key may use."] : []),
+      ...(s.credential === "present" ? [] : [s.credential]),
+      ...(s.route ? [] : s.credential === "present" ? ["noRoute" as const] : []),
     ];
   };
 
@@ -63,24 +59,24 @@ export function PlatformSetup() {
     const key = field.value;
     field.value = "";
     setBusy(true);
-    setInfo("Checking the key with the platform…");
+    setInfo(t.checkingLong);
     try {
       const result = await invoke<Result>("lumi_platform_setup", { key });
       if (result === "stored") {
-        const left = await readStatus().catch(() => ["The status could not be read."]);
+        const left = await readStatus().catch((): typeof missing => ["statusUnread"]);
         setMissing(left);
         if (left.length === 0) {
           setInfo("");
           setOpen(false);
           window.dispatchEvent(new Event(READY));
         } else {
-          setInfo("The key was saved.");
+          setInfo(t.saved);
         }
       } else {
-        setInfo(SAID[result]);
+        setInfo(t.said[result]);
       }
     } catch {
-      setInfo(SAID.unreachable);
+      setInfo(t.said.unreachable);
     } finally {
       field.value = "";
       setBusy(false);
@@ -89,21 +85,15 @@ export function PlatformSetup() {
 
   return place(
     <form ref={card} className="lumi-msg lumi-msg--lumi vault-login" autoComplete="off" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
-      <span className="lumi-local__mark">From the app, not from the AI</span>
-      <div className="vault-login__title">{missing.length > 0 ? "Lumi needs a platform key" : "Platform key"}</div>
-      {missing.length > 0 && <ul className="vault-login__note">{missing.map((m) => <li key={m}>{m}</li>)}</ul>}
-      <div className="vault-login__note">
-        The key comes from the InovaCC platform console, under “AI services”: create a service (or open yours), turn on “Chat” and
-        “Knowledge”, and copy the key when it is shown; it is shown only once. Then paste it below with Ctrl+V.
-      </div>
-      <div className="vault-login__note">
-        Checking it sends one request with no model and no message. The key is saved in the Windows Credential Manager only when the
-        platform accepts it, and it is never sent to Lumi, the chat or a log.
-      </div>
-      <label>Platform key <input ref={box} className="vault-login__field" type="password" autoComplete="off" autoCapitalize="none" spellCheck={false} disabled={busy} /></label>
+      <span className="lumi-local__mark">{t.mark}</span>
+      <div className="vault-login__title">{missing.length > 0 ? t.needs : t.title}</div>
+      {missing.length > 0 && <ul className="vault-login__note">{missing.map((m) => <li key={m}>{t[m]}</li>)}</ul>}
+      <div className="vault-login__note">{t.whence}</div>
+      <div className="vault-login__note">{t.check}</div>
+      <label>{t.title} <input ref={box} className="vault-login__field" type="password" autoComplete="off" autoCapitalize="none" spellCheck={false} disabled={busy} /></label>
       <div className="vault-login__buttons">
-        <button type="button" className="lumi-btn" onClick={() => { if (box.current) box.current.value = ""; setOpen(false); }} disabled={busy}>Close</button>
-        <button type="submit" className="lumi-btn lumi-btn--accent" disabled={busy}>{busy ? "Checking…" : "Check and save"}</button>
+        <button type="button" className="lumi-btn" onClick={() => { if (box.current) box.current.value = ""; setOpen(false); }} disabled={busy}>{t.close}</button>
+        <button type="submit" className="lumi-btn lumi-btn--accent" disabled={busy}>{busy ? t.checking : t.save}</button>
       </div>
       {info && <div className="vault-login__info" role="status">{info}</div>}
     </form>,

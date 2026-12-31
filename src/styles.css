@@ -23,7 +23,10 @@ body[data-kind="browser"] .bar__error { top: calc(var(--casement-tabs) + var(--c
 /* The vault form, a card at the end of Lumi's message list (src/vault-login.tsx), apart from the composer (spec/10 R-10.57). */
 /* Every new message scrolls the list to a mark that stands before the card, so an open card would go under the edge
    (B-open-card-goes-out-of-sight): it is kept at the bottom of what is seen, and leaves a quarter of it free, so that a second open card can be reached. */
-.vault-login { display: flex; flex-direction: column; gap: var(--lumi-space-2-5); position: sticky; bottom: 0; z-index: 1; flex-shrink: 0; box-sizing: border-box; max-height: 75%; overflow-y: auto; }
+.vault-login { display: flex; flex-direction: column; gap: var(--lumi-space-2-5); position: sticky; bottom: 0; z-index: 1; flex-shrink: 0; box-sizing: border-box; max-height: 75%; overflow-y: auto; padding: var(--lumi-space-3); border: 1px solid var(--lumi-border); border-radius: 12px; background: var(--lumi-surface-card); }
+/* It stands over the last messages, so it has a ground of its own, and the panel's "go to the latest" button, which would lie on
+   its buttons, is away while it is open (B-key-card-drawn-over-the-message-behind-it). */
+body:has(.vault-login) .lumi-latest { display: none; }
 /* The mark itself goes after the cards, so that scrolling to it leaves the last message above them and not behind them. */
 .lumi-messages > div:empty { order: 1; }
 .vault-login__title { font-weight: 600; }
