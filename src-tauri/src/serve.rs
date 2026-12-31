@@ -65,17 +65,23 @@ enum Health {
     Silent,
 }
 
-/// What the pipe says first, and whether it takes a command. The two lines are written at once, so one read has both.
+/// What the pipe says first, and whether it takes a command. An earlier version says no second line and closes the pipe after two
+/// seconds, which ends the wait for it.
 #[cfg(any(windows, test))]
-fn read_hello(mut pipe: impl std::io::Read) -> (Health, bool) {
-    let mut said = [0_u8; 128];
-    let n = pipe.read(&mut said).unwrap_or(0);
-    let said = &said[..n];
-    match (said.strip_prefix(HEALTH), said.strip_prefix(STARTING)) {
-        (Some(rest), _) => (Health::Serving, rest == TAKES),
-        (_, Some(rest)) => (Health::Starting, rest == TAKES),
-        _ => (Health::Silent, false),
-    }
+fn read_hello(pipe: impl std::io::Read) -> (Health, bool) {
+    use std::io::{BufRead as _, Read as _};
+    let mut heard = std::io::BufReader::new(pipe.take(128));
+    let mut line = || {
+        let mut line = Vec::new();
+        let _ = heard.read_until(b'\n', &mut line);
+        line
+    };
+    let health = match line() {
+        said if said == HEALTH => Health::Serving,
+        said if said == STARTING => Health::Starting,
+        _ => return (Health::Silent, false),
+    };
+    (health, line() == TAKES)
 }
 
 /// How long a client waits for the Casement it started to answer.
@@ -482,7 +488,8 @@ mod tests {
         let heard = tauri::async_runtime::spawn(async move {
             pipe.connect().await.unwrap();
             pipe.write_all(HEALTH).await.unwrap();
-            pipe.read(&mut [0_u8; 1]).await.unwrap_or(0)
+            // As that version does, for a shorter time.
+            tokio::time::timeout(Duration::from_millis(200), pipe.read(&mut [0_u8; 1])).await.map_or(0, |read| read.unwrap_or(0))
         });
         assert_eq!(hand_over(&name, &args), Handed::Not(Health::Serving));
         assert_eq!(tauri::async_runtime::block_on(heard).unwrap(), 0, "bytes the earlier Casement was sent");
