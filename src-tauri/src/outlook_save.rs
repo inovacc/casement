@@ -182,12 +182,12 @@ fn parse(args: &str) -> Result<Asked<'_>, String> {
 }
 
 /// The words of a subject, folded.
-fn words_of(subject: &str) -> Vec<String> {
+pub(crate) fn words_of(subject: &str) -> Vec<String> {
     fold(subject).split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_owned).collect()
 }
 
 /// Whether `subject` holds every one of the folded `words`.
-fn holds(subject: &str, words: &[String]) -> bool {
+pub(crate) fn holds(subject: &str, words: &[String]) -> bool {
     let subject = fold(subject);
     words.iter().all(|w| subject.contains(w.as_str()))
 }
@@ -401,8 +401,8 @@ pub(crate) fn rows(page: &Webview, since: Option<&str>) -> Result<Read, String> 
 
 /// A message in its file.
 #[derive(Debug, PartialEq, Eq)]
-struct Saved {
-    path: PathBuf,
+pub(crate) struct Saved {
+    pub(crate) path: PathBuf,
     bytes: usize,
     attachments: usize,
     who: String,
@@ -502,25 +502,12 @@ fn save(page: &Webview, asked: &Asked<'_>, folder: &Path) -> Result<(String, usi
     })
 }
 
-fn save_here(page: &Webview, asked: &Asked<'_>, folder: &Path) -> Result<(String, usize), String> {
-    let rows = rows(page, asked.at.as_deref())?.rows;
-    let row = match choose(&rows, &asked.words, asked.at.as_deref()) {
-        Ok(row) => row,
-        Err(answer) => return Ok((answer, 0)),
-    };
-    if asked.place.is_some() && !row.thread {
-        return Ok((format!("\"{}\" is one mail, not a conversation: ask without #. Nothing was saved.", row.subject), 0));
-    }
-    std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+/// Opens `row`: the time of each message it holds, the newest first, and how many it says there are. A mail alone is one message.
+pub(crate) fn open(page: &Webview, row: &Row) -> Result<(Vec<String>, usize), String> {
     eval(page, &script(&format!("const at={};{TO}", row.top)))?;
     press(page, &of_row(&row.id, OPEN), "row of that mail")?;
-
-    let mut done = Vec::new();
     if !row.thread {
-        // The pane can keep the mail before this one, of the same subject too: its time says which one is shown.
-        let when = Some(row.when.as_str()).filter(|w| !w.is_empty());
-        let saved = save_shown(page, &asked.words, when, folder, &mut done)?;
-        return Ok((told(row, &[saved], 1, None), 1));
+        return Ok((vec![row.when.clone()], 1));
     }
     eval(page, &of_row(&row.id, EXPAND))?;
     let messages = of_row(&row.id, MESSAGES);
@@ -535,15 +522,50 @@ fn save_here(page: &Webview, asked: &Asked<'_>, folder: &Path) -> Result<(String
     }
     let times: Vec<String> = list(&drawn["messages"]).iter().map(|m| text(&m["when"])).collect();
     let of = drawn["of"].as_u64().and_then(|n| usize::try_from(n).ok()).unwrap_or(times.len()).max(times.len());
+    Ok((times, of))
+}
+
+/// Saves the message at place `at` of the open `row`, the one of the time `when`.
+pub(crate) fn save_message(
+    page: &Webview,
+    row: &Row,
+    words: &[String],
+    at: usize,
+    when: &str,
+    folder: &Path,
+    done: &mut Vec<String>,
+) -> Result<Saved, String> {
+    if row.thread {
+        press(page, &of_row(&row.id, &format!("const at={at};{PICK}")), "message of the conversation")?;
+    }
+    // The pane can keep the mail before this one, of the same subject too: its time says which one is shown.
+    let when = Some(when).filter(|w| row.thread || !w.is_empty());
+    save_shown(page, words, when, folder, done)
+}
+
+fn save_here(page: &Webview, asked: &Asked<'_>, folder: &Path) -> Result<(String, usize), String> {
+    let rows = rows(page, asked.at.as_deref())?.rows;
+    let row = match choose(&rows, &asked.words, asked.at.as_deref()) {
+        Ok(row) => row,
+        Err(answer) => return Ok((answer, 0)),
+    };
+    if asked.place.is_some() && !row.thread {
+        return Ok((format!("\"{}\" is one mail, not a conversation: ask without #. Nothing was saved.", row.subject), 0));
+    }
+    std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    let (times, of) = open(page, row)?;
+    let mut done = Vec::new();
+    if !row.thread {
+        let saved = save_message(page, row, &asked.words, 0, &times[0], folder, &mut done)?;
+        return Ok((told(row, &[saved], 1, None), 1));
+    }
     let wanted = match places(times.len(), asked.place) {
         Ok(wanted) => wanted,
         Err(answer) => return Ok((answer, 0)),
     };
     let (mut saved, mut stopped) = (Vec::new(), None);
     for at in wanted {
-        let one = press(page, &of_row(&row.id, &format!("const at={at};{PICK}")), "message of the conversation")
-            .and_then(|()| save_shown(page, &asked.words, Some(&times[at]), folder, &mut done));
-        match one {
+        match save_message(page, row, &asked.words, at, &times[at], folder, &mut done) {
             Ok(one) => saved.push(one),
             Err(why) => {
                 stopped = Some(why);

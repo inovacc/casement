@@ -72,6 +72,7 @@ mod lock;
 mod mail;
 mod mail_inventory;
 mod mail_lumi;
+mod mail_search;
 mod map_command;
 mod meaning;
 mod measure;
@@ -79,6 +80,7 @@ mod motus_bin;
 mod observer;
 mod outbound;
 mod outlook_list;
+mod outlook_range;
 mod outlook_save;
 mod pack_host;
 mod page_clean;
@@ -662,6 +664,7 @@ pub fn run() {
             conversations::sessions_open,
             sources::source_open,
             images::image_read,
+            images::image_dropped,
             images::image_forget,
             voice::voice_words,
             voice::voice_cancel,
