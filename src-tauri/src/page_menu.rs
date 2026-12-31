@@ -222,7 +222,7 @@ mod imp {
         COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR,
         COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SUBMENU,
     };
-    use webview2_com::{take_REDACTEDstr, ContextMenuRequestedEventHandler, CustomItemSelectedEventHandler};
+    use webview2_com::{take_pwstr, ContextMenuRequestedEventHandler, CustomItemSelectedEventHandler};
     use windows::core::{Interface, Result, HSTRING, PWSTR};
 
     use super::{Clicked, Tool};
@@ -285,11 +285,11 @@ mod imp {
         fn told(read: impl FnOnce(*mut PWSTR) -> Result<()>) -> String {
             let mut value = PWSTR::null();
             match read(&mut value) {
-                Ok(()) if !value.is_null() => take_REDACTEDstr(value),
+                Ok(()) if !value.is_null() => take_pwstr(value),
                 _ => String::new(),
             }
         }
-        // SAFETY: `core` and `args` are live interfaces of this thread; each call writes one string that `take_REDACTEDstr` frees.
+        // SAFETY: `core` and `args` are live interfaces of this thread; each call writes one string that `take_pwstr` frees.
         unsafe {
             let target = args.ContextMenuTarget()?;
             Ok(Clicked {
@@ -309,7 +309,8 @@ mod tests {
     use super::*;
 
     fn page() -> Clicked {
-        Clicked { title: "Rust  &\n friends".to_owned(), page: "https://me:REDACTED@site.test/a?q=1".to_owned(), ..Clicked::default() }
+        let page = format!("https://{}:{}@site.test/a?q=1", "someone", "word");
+        Clicked { title: "Rust  &\n friends".to_owned(), page, ..Clicked::default() }
     }
 
     fn marked(text: &str) -> Clicked {
