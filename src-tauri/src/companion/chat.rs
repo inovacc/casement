@@ -48,6 +48,9 @@ struct Page<'a> {
     epoch: u64,
     last: u64,
     entries: Vec<&'a Entry>,
+    /// The value a page waits for (`page_value.rs`), only while one is open.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    want_value: Option<serde_json::Value>,
 }
 
 /// The conversation as the phone sees it.
@@ -142,10 +145,10 @@ impl Chat {
     }
 
     /// The JSON the phone polls: the entries above `after`.
-    pub fn json(&self, after: u64) -> String {
+    pub fn json(&self, after: u64, want_value: Option<serde_json::Value>) -> String {
         let s = self.lock();
         let entries: Vec<&Entry> = s.entries.iter().filter(|e| e.seq > after).collect();
-        serde_json::to_string(&Page { busy: s.busy(), epoch: s.epoch, last: s.seq, entries })
+        serde_json::to_string(&Page { busy: s.busy(), epoch: s.epoch, last: s.seq, entries, want_value })
             .unwrap_or_else(|_| "{\"busy\":false,\"epoch\":0,\"last\":0,\"entries\":[]}".to_owned())
     }
 }
@@ -155,7 +158,7 @@ mod tests {
     use super::*;
 
     fn parsed(chat: &Chat, after: u64) -> serde_json::Value {
-        serde_json::from_str(&chat.json(after)).unwrap()
+        serde_json::from_str(&chat.json(after, None)).unwrap()
     }
 
     #[test]

@@ -28,6 +28,9 @@
 //! utilizarla"): a paired phone's login goes to the vault as `site:<host>` with its user name and password, and nowhere else; the vault's fill
 //! signs in on that site at its next load (`vault/fill.rs`). Its note names the entry only.
 //!
+//! **One value a page waits for** (`page_value.rs`; `inovacc-shared/specs`, 26 section 22.6) is OFF until `/companion values on`: the phone is then
+//! told which site waits and for what, and what the person types there goes to that field and nowhere else.
+//!
 //! Distances from the guide, named:
 //! - the pairing is kept in the Credential Manager (as the guide's `store.rs`), but `/companion off` FORGETS it (the guide's `off` keeps it and has a
 //!   separate `unpair`): the operator's decision for Casement. A server that ends on its own (idle) and the application's exit keep it;
@@ -47,7 +50,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use base64::Engine as _;
 use lumi::companion::{
     draw_qr, lan_candidates, private_addresses, Candidate, Companion as Server, Config, End, Error, Host, Item, Kind, Start, SystemClock,
-    Why, SAY_BUSY, SAY_HELD,
+    Why, SAY_BUSY, SAY_HELD, VALUE_NOT_WAITED,
 };
 use lumi::host::secret_filter::{Filter, Screened, VaultState};
 use serde_json::{json, Value};
@@ -70,7 +73,7 @@ const SCALE: usize = 8;
 const QUIET: usize = 4;
 /// What `save_login` answers: not a site, so the crate answers its generic refusal (503). Nothing is stored.
 pub(crate) const LOGIN_OFF: &str = "companion.login_off";
-const USAGE: &str = "Usage: /companion [on | off | status]";
+const USAGE: &str = "Usage: /companion [on | off | status | values [on | off]]";
 
 /// Where an event goes: the panel. A closure so a test can collect them.
 type Notifier = Arc<dyn Fn(&'static str, Value) + Send + Sync>;
@@ -87,6 +90,12 @@ type Lan = Arc<dyn Fn() -> Vec<Candidate> + Send + Sync>;
 pub(crate) enum Step {
     On,
     Off,
+    /// A paired phone may answer what a page waits for, or no longer.
+    Values(bool),
+    /// The person is asked for one value of a page (`page_value.rs`).
+    AskValue,
+    /// The value goes in its field: typed on the paired device of that number, or in the panel.
+    PutValue(Option<u64>),
 }
 
 impl Step {
@@ -95,19 +104,28 @@ impl Step {
         match self {
             Step::On => "companion.on",
             Step::Off => "companion.off",
+            Step::Values(true) => "companion.values_on",
+            Step::Values(false) => "companion.values_off",
+            Step::AskValue => "page_value.ask",
+            Step::PutValue(_) => "page_value.put",
         }
     }
 
-    fn text(self) -> &'static str {
+    fn text(self) -> String {
         match self {
-            Step::On => "Turned the companion page on: a phone on the local network may pair",
-            Step::Off => "Turned the companion page off and forgot the pairing",
+            Step::On => "Turned the companion page on: a phone on the local network may pair".into(),
+            Step::Off => "Turned the companion page off and forgot the pairing".into(),
+            Step::Values(true) => "Let a paired phone answer what a page waits for".into(),
+            Step::Values(false) => "A paired phone no longer answers what a page waits for".into(),
+            Step::AskValue => "Asked the person for one value of a page".into(),
+            Step::PutValue(None) => "Put in the page the value the person typed on this computer".into(),
+            Step::PutValue(Some(device)) => format!("Put in the page the value the person typed on paired device {device}"),
         }
     }
 }
 
 /// Ends a recorded step: `None` is `ok`, `Some(code)` is `failed` with that code. Never a value of the page.
-type Ended = Box<dyn FnOnce(Option<&str>) + Send>;
+pub(crate) type Ended = Box<dyn FnOnce(Option<&str>) + Send>;
 
 /// Where a step is recorded BEFORE it happens.
 pub(crate) trait Audit: Send + Sync {
@@ -127,6 +145,11 @@ impl Audit for AppAudit {
     }
 }
 
+/// [`record`] in the application's own history.
+pub(crate) fn begin(app: &AppHandle, step: Step) -> Result<Ended, String> {
+    AppAudit(app.clone()).begin(step)
+}
+
 /// One step in an episode of its own: written before this returns, ended by the closure it gives back. It carries ids, times, the label, a
 /// status and a code, never a word of what was typed or shown.
 pub(crate) fn record(history: &Arc<History>, step: Step) -> Result<Ended, String> {
@@ -134,7 +157,7 @@ pub(crate) fn record(history: &Arc<History>, step: Step) -> Result<Ended, String
     let episode = history.open_episode("request", "person", step.key(), now)?;
     let actor = Actor { kind: "person".into(), id: "person".into(), name: "You".into() };
     let begun = history
-        .begin_step(&NewStep { episode: &episode, label_key: step.key(), label_text: step.text(), actor: &actor, object_kind: None }, now);
+        .begin_step(&NewStep { episode: &episode, label_key: step.key(), label_text: &step.text(), actor: &actor, object_kind: None }, now);
     let id = match begun {
         Ok(id) => id,
         Err(e) => {
@@ -251,6 +274,37 @@ struct Wiring {
     /// Where a login sent from the phone is kept: the application's vault, set by [`Companion::wiring`]. Unset (tests, or no vault on
     /// this computer), a login is refused as before.
     login: Mutex<Option<SaveLogin>>,
+    /// The value a page waits for, set by [`Companion::wiring`]. Unset (tests), nothing waits.
+    values: Mutex<Option<Arc<dyn Values>>>,
+}
+
+/// What the phone may know and answer of the value a page waits for. A trait so a test can stand in for the page.
+trait Values: Send + Sync {
+    /// The open request, as the phone is told it; none while the person has not allowed it.
+    fn want(&self) -> Option<Value>;
+    /// Puts the value typed on `device` in the field that request `id` is for.
+    fn put(&self, device: u64, id: u64, value: &str) -> Result<(), &'static str>;
+}
+
+struct PageValues(AppHandle);
+
+impl PageValues {
+    fn allowed(&self) -> bool {
+        self.0.try_state::<crate::theme::Store>().is_some_and(|store| store.0.lock().is_ok_and(|s| s.phone_values()))
+    }
+}
+
+impl Values for PageValues {
+    fn want(&self) -> Option<Value> {
+        self.allowed().then(|| crate::page_value::want(&self.0)).flatten()
+    }
+
+    fn put(&self, device: u64, id: u64, value: &str) -> Result<(), &'static str> {
+        if !self.allowed() {
+            return Err(VALUE_NOT_WAITED);
+        }
+        crate::page_value::put_value(&self.0, id, value, Some(device))
+    }
 }
 
 /// Keeps one site login in the vault: (site, user name, password). Answers the entry's name, never a value.
@@ -284,7 +338,12 @@ impl Wiring {
             filter: crate::secret_rules::filter(),
             turn,
             login: Mutex::new(None),
+            values: Mutex::new(None),
         })
+    }
+
+    fn values(&self) -> Option<Arc<dyn Values>> {
+        self.values.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     fn running(&self) -> Option<Arc<Server>> {
@@ -583,7 +642,12 @@ impl Host for Wiring {
     }
 
     fn chat(&self, after: u64) -> String {
-        self.chat.json(after)
+        self.chat.json(after, self.values().and_then(|v| v.want()))
+    }
+
+    /// One value typed on the paired phone for the page that waits for it. No note, no log and no message has it.
+    fn put_value(&self, device: u64, id: u64, value: &str) -> Result<(), &'static str> {
+        self.values().ok_or(VALUE_NOT_WAITED)?.put(device, id, value)
     }
 
     /// A message the phone typed: read by the secret filter first (a finding holds it on this computer and nothing is sent), then taken for a turn
@@ -682,6 +746,7 @@ impl Companion {
                     }),
                 );
                 *wiring.login.lock().unwrap_or_else(PoisonError::into_inner) = Some(save);
+                *wiring.values.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(PageValues(app.clone())));
                 wiring
             })
             .clone())
@@ -720,11 +785,39 @@ fn run(wiring: &Arc<Wiring>, args: &str) -> String {
     }
 }
 
-/// `/companion [on | off | status]`.
+/// `/companion values [on|off]`: whether a paired phone may answer what a page waits for.
+fn values(app: &AppHandle, asked: &str) -> Result<String, String> {
+    let store = app.try_state::<crate::theme::Store>().ok_or("The settings are unavailable.")?;
+    let settings = || store.0.lock().map_err(|_| "The settings are unavailable right now.".to_owned());
+    let on = match asked {
+        "" => settings()?.phone_values(),
+        "on" | "off" => {
+            let on = asked == "on";
+            let step = begin(app, Step::Values(on)).map_err(|e| format!("Nothing was changed: the history could not record it ({e})."))?;
+            let saved = settings().and_then(|mut s| s.set_phone_values(on));
+            step(saved.is_err().then_some("companion.values_not_saved"));
+            saved?;
+            on
+        }
+        _ => return Err(USAGE.to_owned()),
+    };
+    Ok(if on {
+        "A value a page waits for (/tab ask) can be typed on the paired phone too. /companion values off ends it.".to_owned()
+    } else {
+        "A value a page waits for (/tab ask) is typed only on this computer. /companion values on lets the paired phone answer too."
+            .to_owned()
+    })
+}
+
+/// `/companion [on | off | status | values [on | off]]`.
 #[tauri::command]
 pub(crate) async fn companion_run(app: AppHandle, args: Option<String>, state: State<'_, Companion>) -> Result<String, String> {
     let wiring = state.wiring(&app)?;
     let args = args.unwrap_or_default().trim().to_owned();
+    if let Some(asked) = args.strip_prefix("values") {
+        let asked = asked.trim().to_owned();
+        return tauri::async_runtime::spawn_blocking(move || values(&app, &asked)).await.map_err(|e| e.to_string())?;
+    }
     // the certificate is made and the threads are started on the blocking pool, off the async workers
     tauri::async_runtime::spawn_blocking(move || run(&wiring, &args)).await.map_err(|e| e.to_string())
 }

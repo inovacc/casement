@@ -341,3 +341,66 @@ fn a_login_from_the_phone_reaches_the_vault_and_no_event_carries_it() {
     let seen = all(&r.events);
     assert!(seen.contains("site:reclameaqui.com.br") && !seen.contains(&user) && !seen.contains(&pass), "{seen}");
 }
+
+/// Stands in for the page that waits: what it was asked to put, and whether a request is open.
+#[derive(Default)]
+struct Waits {
+    open: Mutex<Option<Value>>,
+    put: Mutex<Vec<(u64, u64, String)>>,
+}
+
+impl Values for Waits {
+    fn want(&self) -> Option<Value> {
+        self.open.lock().unwrap().clone()
+    }
+
+    fn put(&self, device: u64, id: u64, value: &str) -> Result<(), &'static str> {
+        self.open.lock().unwrap().take().ok_or(VALUE_NOT_WAITED)?;
+        self.put.lock().unwrap().push((device, id, value.to_owned()));
+        Ok(())
+    }
+}
+
+#[test]
+fn the_phone_is_told_what_a_page_waits_for_only_while_it_waits_and_its_value_is_shown_nowhere() {
+    let r = rig();
+    let typed = made_up("code");
+    assert!(!r.w.chat(0).contains("want_value"), "nothing waits");
+    assert_eq!(r.w.put_value(3, 7, &typed), Err(VALUE_NOT_WAITED));
+
+    let page = Arc::new(Waits::default());
+    *r.w.values.lock().unwrap() = Some(page.clone());
+    assert!(!r.w.chat(0).contains("want_value"), "a page that waits for nothing");
+    *page.open.lock().unwrap() = Some(json!({ "id": "7", "kind": "one_time_code", "site": "example.com" }));
+    let told: Value = serde_json::from_str(&r.w.chat(0)).unwrap();
+    assert_eq!(told["want_value"], json!({ "id": "7", "kind": "one_time_code", "site": "example.com" }));
+
+    assert_eq!(r.w.put_value(3, 7, &typed), Ok(()));
+    assert_eq!(*page.put.lock().unwrap(), vec![(3, 7, typed.clone())]);
+    assert_eq!(r.w.put_value(3, 7, &typed), Err(VALUE_NOT_WAITED), "a second value for the same request");
+    let shown = format!("{}{}{:?}{}{:?}", all(&r.events), r.w.chat(0), r.turns.lock().unwrap(), r.w.status(), r.log.lock().unwrap());
+    assert!(!shown.contains(&typed) && !shown.contains("want_value"), "{shown}");
+}
+
+#[test]
+fn a_value_put_in_a_page_is_a_step_that_names_where_it_was_typed() {
+    let dir = std::env::temp_dir().join(format!("casement-page-value-{}", std::process::id()));
+    let history = Arc::new(History::open(&dir.join("history.sqlite")).unwrap());
+    for (step, code) in [
+        (Step::AskValue, None),
+        (Step::PutValue(None), Some(lumi::companion::VALUE_PAGE_CHANGED)),
+        (Step::PutValue(Some(4)), None),
+        (Step::Values(true), None),
+    ] {
+        record(&history, step).unwrap()(code);
+    }
+    let day = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let listed = history.list(&day).unwrap().to_string();
+    for told in ["page_value.ask", "page_value.put", "companion.values_on", lumi::companion::VALUE_PAGE_CHANGED] {
+        assert!(listed.contains(told), "{told}: {listed}");
+    }
+    assert_eq!(Step::PutValue(Some(4)).text(), "Put in the page the value the person typed on paired device 4");
+    assert_eq!(Step::PutValue(None).text(), "Put in the page the value the person typed on this computer");
+    drop(history);
+    let _ = std::fs::remove_dir_all(&dir);
+}

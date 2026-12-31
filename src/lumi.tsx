@@ -566,8 +566,8 @@ Use /app <name> [words], or /app close <name>.`;
     {
       name: "companion",
       aliases: [],
-      line: "The companion page: a phone on this local network pairs with a QR code, chats with Lumi and can keep a site login in the vault.",
-      usage: "/companion [on | off | status]",
+      line: "The companion page: a phone on this local network pairs with a QR code, chats with Lumi and can keep a site login in the vault. `values on` lets it answer what a page waits for (/tab ask) too.",
+      usage: "/companion [on | off | status | values [on | off]]",
       kind: "action",
       run: async (args) => {
         try { return await invoke<string>("companion_run", { args: args.trim() || null }); }

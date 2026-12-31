@@ -8,6 +8,9 @@
 //! From then until that document is gone, no caller gets the page ([`holds`], asked by `tabs.rs` at every lookup): a page can repeat what
 //! was typed in it anywhere. Its calls are kept without what was sent and answered (`calls.rs`), and the address of the document that
 //! follows is told without its query, where a form can leave a value ([`bare`]).
+//!
+//! The person may write it on a paired phone too ([`want`], `companion/`), once `/companion values on` allows it. Asking for a value and putting
+//! it are steps of the history, recorded before they happen, with where it was typed and never the value.
 
 use std::collections::BTreeMap;
 use std::sync::{mpsc, Mutex, MutexGuard, PoisonError};
@@ -17,17 +20,16 @@ use serde_json::json;
 use tauri::{AppHandle, Emitter, Url, Webview};
 use zeroize::Zeroizing;
 
+use crate::companion::Step;
+
 /// How long the person has to write the value.
 const WAIT: Duration = Duration::from_secs(300);
-/// The longest value taken, in characters.
-const LONGEST: usize = 1024;
-
-/// Nothing waits for this value: it was used, it ended, or it is another request's.
-pub(crate) const NOT_WAITED: &str = "value.not_waited";
-/// The page, its address or the field is not the one the person was shown. Nothing was written.
-pub(crate) const PAGE_CHANGED: &str = "value.page_changed";
-/// The field did not keep what was written.
-pub(crate) const NOT_TAKEN: &str = "value.not_taken";
+/// The longest value taken, in characters, and how a value ends, as the phone page knows them (`inovacc-shared/specs`, 26 section 22.6).
+use lumi::companion::{
+    MAX_VALUE_CHARS as LONGEST, VALUE_NOT_TAKEN as NOT_TAKEN, VALUE_NOT_WAITED as NOT_WAITED, VALUE_PAGE_CHANGED as PAGE_CHANGED,
+};
+/// The step could not be recorded, so nothing was written.
+const UNRECORDED: &str = crate::history::STEP_UNRECORDED;
 
 /// Why a page is not read ([`holds`]).
 pub(crate) const WITHHELD: &str =
@@ -177,6 +179,52 @@ fn tell_ended(app: &AppHandle, id: u64) {
     let _ = app.emit_to("lumi", "page-value-ended", json!({ "id": id.to_string() }));
 }
 
+/// Ends the request `id`, when it is still open, for `why`.
+fn end(app: &AppHandle, id: u64, why: &str) {
+    let was = {
+        let mut state = state();
+        let was = state.wait.take_if(|w| w.id == id);
+        if let Some(w) = &was {
+            state.last = format!("The {} of {} was not put: {why}.", w.kind.words(), w.host);
+        }
+        was.is_some()
+    };
+    if was {
+        tell_ended(app, id);
+    }
+}
+
+/// Ends the request `id` as soon as its page is locked, left or at another address, or nobody answered it: a lock can close by its own time,
+/// and an address can change inside one document, which nothing else here hears.
+fn watch(app: AppHandle, id: u64) {
+    std::thread::spawn(move || {
+        let number = id.to_string();
+        while want(&app).is_some_and(|w| w["id"] == number.as_str()) {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    });
+}
+
+/// The open request as the paired phone is told it: its number, its kind and the page's host. One whose page is locked, gone or at another
+/// address is over. Off the interface thread.
+pub(crate) fn want(app: &AppHandle) -> Option<serde_json::Value> {
+    let (id, tab, label, address) = {
+        let mut state = state();
+        end_if_late(&mut state);
+        let w = state.wait.as_ref()?;
+        (w.id, w.tab, w.page.clone(), w.address.clone())
+    };
+    let Some(page) = crate::tabs::shown_in(app, tab).filter(|p| p.label() == label) else {
+        end(app, id, "its page was locked or closed");
+        return None;
+    };
+    if !page.url().is_ok_and(|url| url.as_str() == address) {
+        end(app, id, "the page changed");
+        return None;
+    }
+    state().wait.as_ref().filter(|w| w.id == id).map(|w| json!({ "id": id.to_string(), "kind": w.kind.code(), "site": w.host }))
+}
+
 /// Ends the request that nobody answered in [`WAIT`].
 fn end_if_late(state: &mut State) {
     if let Some(wait) = state.wait.take_if(|w| w.asked.elapsed() >= WAIT) {
@@ -304,33 +352,64 @@ pub(crate) async fn tab_ask(args: String, app: AppHandle) -> Result<String, Stri
     if said != "found" {
         return Err(not_found(said).to_owned());
     }
+    let recording = app.clone();
+    let step = tauri::async_runtime::spawn_blocking(move || crate::companion::begin(&recording, Step::AskValue))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("The person was not asked: the history could not record it ({e})."))?;
     let id = rand::random::<u64>();
-    {
+    let busy = {
         let mut state = state();
-        if state.wait.is_some() {
-            return Err("The person is already asked for another value. One at a time.".to_owned());
+        let busy = state.wait.is_some();
+        if !busy {
+            state.wait = Some(Wait { id, tab, page: label, address, host: host.clone(), kind, key, asked: Instant::now() });
         }
-        state.wait = Some(Wait { id, tab, page: label, address, host: host.clone(), kind, key, asked: Instant::now() });
+        busy
+    };
+    if busy {
+        step(Some("page_value.busy"));
+        return Err("The person is already asked for another value. One at a time.".to_owned());
     }
     // The page may have been left between the look and this line: nothing would end the request then, except its time.
-    app.emit_to("lumi", "page-value-asked", json!({ "id": id.to_string(), "kind": kind.code(), "site": host, "seconds": WAIT.as_secs() }))
-        .map_err(|e| e.to_string())?;
+    let shown = app.emit_to(
+        "lumi",
+        "page-value-asked",
+        json!({ "id": id.to_string(), "kind": kind.code(), "site": host, "seconds": WAIT.as_secs() }),
+    );
+    if let Err(e) = shown {
+        step(Some("page_value.not_shown"));
+        end(&app, id, "the panel could not be told");
+        return Err(e.to_string());
+    }
+    step(None);
+    watch(app, id);
     Ok(format!("The person is asked in Lumi's panel for the {} of {host}. /tab ask says how it ended.", kind.words()))
 }
 
-/// Writes the value the person typed in the field the request `id` is for. The request is over whatever this answers. Blocks; off the
-/// interface thread.
-pub(crate) fn put_value(app: &AppHandle, id: u64, value: &str) -> Result<(), &'static str> {
+/// Writes the value the person typed in the field the request `id` is for. The request is over whatever this answers. `phone`: the paired
+/// device it was typed on; none for the panel. Blocks; off the interface thread.
+pub(crate) fn put_value(app: &AppHandle, id: u64, value: &str, phone: Option<u64>) -> Result<(), &'static str> {
     let wait = {
         let mut state = state();
         end_if_late(&mut state);
         state.wait.take_if(|w| w.id == id).ok_or(NOT_WAITED)?
     };
-    let ended = write(app, &wait, value);
+    let ended = match crate::companion::begin(app, Step::PutValue(phone)) {
+        Ok(step) => {
+            let ended = write(app, &wait, value);
+            step(ended.err());
+            ended
+        }
+        Err(e) => {
+            eprintln!("page value: the step was not recorded: {e}");
+            Err(UNRECORDED)
+        }
+    };
     let (kind, host) = (wait.kind.words(), &wait.host);
     state().last = match ended {
         Ok(()) => format!("The person put the {kind} in the field of {host}. Nothing was pressed."),
         Err(PAGE_CHANGED) => format!("The {kind} of {host} was not put: the page or its field changed."),
+        Err(UNRECORDED) => format!("The {kind} of {host} was not put: the history could not record it."),
         Err(_) => format!("The field of {host} did not keep the {kind}."),
     };
     tell_ended(app, id);
@@ -381,7 +460,7 @@ pub(crate) async fn page_value_put(webview: Webview, app: AppHandle, id: String,
     if value.is_empty() || value.chars().count() > LONGEST {
         return Err(format!("Write between 1 and {LONGEST} characters."));
     }
-    tauri::async_runtime::spawn_blocking(move || put_value(&app, id, &value)).await.map_err(|e| e.to_string())?.map_err(str::to_owned)
+    tauri::async_runtime::spawn_blocking(move || put_value(&app, id, &value, None)).await.map_err(|e| e.to_string())?.map_err(str::to_owned)
 }
 
 /// The person does not want to write it, or the card gave way to another.

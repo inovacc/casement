@@ -215,6 +215,15 @@ impl Settings {
         self.set_key("tabs_rest", Value::Object(kept))
     }
 
+    /// Whether a paired phone may answer what a page waits for (`companion/`); off until the person turns it on.
+    pub fn phone_values(&self) -> bool {
+        self.get_key("phone_values").and_then(Value::as_bool).unwrap_or(false)
+    }
+
+    pub fn set_phone_values(&mut self, on: bool) -> Result<(), String> {
+        self.set_key("phone_values", Value::Bool(on))
+    }
+
     pub fn set_single_instance(&mut self, enabled: bool) -> Result<(), String> {
         self.set_key("single_instance", Value::Bool(enabled))
     }
@@ -392,6 +401,18 @@ pub async fn theme_run(args: String, app: AppHandle, store: State<'_, Store>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_paired_phone_answers_no_page_until_the_person_turns_it_on() {
+        let dir = std::env::temp_dir().join(format!("casement-phone-values-{}", std::process::id()));
+        let mut settings = Settings::load(&dir);
+        assert!(!settings.phone_values());
+        settings.set_phone_values(true).expect("saved");
+        assert!(Settings::load(&dir).phone_values());
+        settings.set_phone_values(false).expect("saved");
+        assert!(!Settings::load(&dir).phone_values());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn the_rest_of_tabs_is_on_until_turned_off_and_keeps_its_minutes() {
