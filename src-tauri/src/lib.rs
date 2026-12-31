@@ -643,6 +643,8 @@ pub fn run() {
             tabs::tabs_list,
             tabs::tab_url,
             tabs::tab_run,
+            tabs::tab_list,
+            tabs::tab_text,
             tabs::tab_allow,
             tabs::tab_reload,
             page_dom::tab_dom,
