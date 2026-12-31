@@ -208,6 +208,21 @@ pub(crate) async fn vault_run(app: AppHandle, args: Option<String>) -> Result<St
         if let Some(rest) = args.strip_prefix("from-chat") {
             return Ok(from_chat::run(&app, rest.trim()));
         }
+        if let Some(found) = draft_target(&rows, args) {
+            let (entry, fields) = match found {
+                Ok(pair) => pair,
+                Err(text) => return Ok(text),
+            };
+            let names: Vec<&str> = fields.iter().map(String::as_str).collect();
+            vault.draft(&entry, &names).map_err(|e| format!("Nothing was made: {e}"))?;
+            fill::forget();
+            let page = entry.trim_start_matches("site:");
+            return Ok(format!(
+                "Made in the vault: {entry}, to complete: {}. Its values are made up and go to no page. /vault add {page} opens the form where the \
+                 person writes them; /vault replace <n> <field> changes one.",
+                names.join(", ")
+            ));
+        }
         if let Some(found) = rename_target(&rows, args) {
             let (row, to) = match found {
                 Ok(pair) => pair,
@@ -242,6 +257,42 @@ pub(crate) async fn vault_run(app: AppHandle, args: Option<String>) -> Result<St
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// `/vault draft <site> [<field> ...]` (operator, 2026-12-31, BACKLOG B-160: "pongas una seña mock … que yo la voy a cambiar"): `None` when
+/// `args` is not a draft; otherwise the new entry and its fields, or the answer that says why not. The line takes the names of the fields
+/// and no value: a name starts with a letter, so an identity number typed there is refused.
+pub(crate) fn draft_target(rows: &[vault::Listed], args: &str) -> Option<Result<(String, Vec<String>), String>> {
+    let mut words = args.split_whitespace();
+    if !matches!(words.next(), Some("draft" | "borrador")) {
+        return None;
+    }
+    let Some(site) = words.next() else {
+        return Some(Err("Usage: /vault draft <site> [<field> ...]. No value goes in the line.".to_owned()));
+    };
+    let bank = bank_entry(site);
+    let known = site.contains('.') || crate::apps::find(site).is_some();
+    let Some(entry) = bank.clone().or_else(|| crate::companion::login_entry(site)).filter(|_| known) else {
+        return Some(Err("Write the page: the address of the site, or the name of an application.".to_owned()));
+    };
+    if let Some(row) = rows.iter().find(|r| r.name == entry) {
+        return Some(Err(format!("{entry} is already in the vault ({}). Nothing was changed.", row.group)));
+    }
+    let mut fields: Vec<String> = words.map(str::to_owned).collect();
+    if fields.is_empty() {
+        let usual: &[&str] = if bank.is_some() { &BANK_FIELDS } else { &["username", "password"] };
+        fields = usual.iter().map(|f| (*f).to_owned()).collect();
+    }
+    let named = |f: &String| {
+        f.starts_with(|c: char| c.is_ascii_lowercase())
+            && f.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_".contains(&b))
+    };
+    if !fields.iter().all(named) {
+        return Some(Err(
+            "The name of a field starts with a letter and has lower-case letters, digits, - and _. No value goes in the line.".to_owned(),
+        ));
+    }
+    Some(Ok((entry, fields)))
 }
 
 /// `/vault rename <n> <site>` (operator, 2026-11-27: the PicPay Empresas login was saved for `portal-empresas.picpay.com` and its
@@ -292,7 +343,8 @@ fn day(t: i64) -> String {
 
 fn line(n: usize, r: &vault::Listed) -> String {
     let group = if r.group.is_empty() { "(root)" } else { &r.group };
-    format!("{n}. {} · {group} · {} · {}", r.name, r.kind, day(r.modified))
+    let left = if r.to_complete.is_empty() { String::new() } else { format!(" · to complete: {}", r.to_complete.join(", ")) };
+    format!("{n}. {} · {group} · {} · {}{left}", r.name, r.kind, day(r.modified))
 }
 
 /// The answer of `/vault <args>` over `rows`; `remove` runs only on `confirm`.
@@ -367,7 +419,7 @@ pub(crate) fn answer(
             };
             use_entry(row).unwrap_or_else(|e| e)
         }
-        _ => "Usage: /vault [find <words> | use <n> | add <entry> [field] | replace <n> [field] | remove <n> [confirm]]".to_owned(),
+        _ => "Usage: /vault [find <words> | use <n> | add <entry> [field] | draft <site> [<field> ...] | replace <n> [field] | remove <n> [confirm]]".to_owned(),
     }
 }
 
@@ -762,7 +814,13 @@ mod tests {
 
     #[test]
     fn rename_moves_only_an_own_login_to_a_new_free_site_name() {
-        let row = |group: &str, name: &str| vault::Listed { group: group.into(), name: name.into(), kind: "form", modified: 0 };
+        let row = |group: &str, name: &str| vault::Listed {
+            group: group.into(),
+            name: name.into(),
+            kind: "form",
+            modified: 0,
+            to_complete: Vec::new(),
+        };
         let rows = vec![
             row("extra-logins/sites", "site:picpay.com"),
             row("sites", "site:portal-empresas.picpay.com"),
@@ -776,6 +834,37 @@ mod tests {
         assert!(rename_target(&rows, "rename 2 portal-empresas.picpay.com").unwrap().is_err());
         assert!(rename_target(&rows, "rename 9 x.com").unwrap().is_err());
         assert!(rename_target(&rows, "rename 2").unwrap().is_err());
+    }
+
+    /// BACKLOG B-160.
+    #[test]
+    fn a_draft_names_a_new_entry_and_its_fields_and_takes_no_value() {
+        let have = vec![vault::Listed {
+            group: "extra-logins/sites".into(),
+            name: "site:portal.test".into(),
+            kind: "fields",
+            modified: 0,
+            to_complete: vec!["cnpj".into(), "password".into()],
+        }];
+        let made = |args: &str| draft_target(&have, args).unwrap();
+        let pair = |entry: &str, fields: &[&str]| Ok((entry.to_owned(), fields.iter().map(|f| (*f).to_owned()).collect::<Vec<_>>()));
+        assert_eq!(made("draft https://www8.other.test/a?b=1"), pair("site:www8.other.test", &["username", "password"]));
+        assert_eq!(
+            made("draft www8.other.test cnpj username access-code"),
+            pair("site:www8.other.test", &["cnpj", "username", "access-code"])
+        );
+        assert_eq!(made("draft itau"), pair("site:itau", &BANK_FIELDS));
+        for refused in [
+            "draft",
+            "draft nothing-of-that-name",
+            "draft portal.test",
+            "draft www8.other.test 12345678901",
+            "draft www8.other.test ana.test",
+        ] {
+            assert!(made(refused).is_err(), "{refused}");
+        }
+        assert!(draft_target(&have, "add www8.other.test").is_none());
+        assert!(line(1, &have[0]).ends_with(" · to complete: cnpj, password"), "{}", line(1, &have[0]));
     }
 
     #[test]
@@ -793,8 +882,9 @@ mod tests {
                 name: "site:agilizecontabilidade.com.br".into(),
                 kind: "fields",
                 modified: 0,
+                to_complete: Vec::new(),
             },
-            vault::Listed { group: "sites".into(), name: "agilize".into(), kind: "form", modified: 0 },
+            vault::Listed { group: "sites".into(), name: "agilize".into(), kind: "form", modified: 0, to_complete: Vec::new() },
         ];
         let mut opened = None;
         let text = answer(
