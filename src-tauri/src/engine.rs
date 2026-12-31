@@ -39,10 +39,10 @@ pub(crate) const PAGE_READ: &str = "page_read";
 /// The one context of this host: the open browser.
 const CONTEXT: u64 = 1;
 
-/// What the engine's thread is asked: a turn with the person's text and the image that goes with it, the decision of a card
-/// (`approvals.rs`), or the words of a recording (`voice.rs`).
+/// What the engine's thread is asked: a turn with the person's text and the image and the quote (`quote.rs`) that go with it, the decision
+/// of a card (`approvals.rs`), or the words of a recording (`voice.rs`).
 pub(crate) enum Work {
-    Turn(String, Option<lumi::turn::Attachment>),
+    Turn(String, Option<lumi::turn::Attachment>, Option<crate::quote::Quote>),
     Decide(crate::approvals::Ask),
     Voice(Speech),
 }
@@ -219,9 +219,11 @@ fn registry(domains: &Domains) -> Registry {
     r
 }
 
-/// The facts of the context block, all produced by this host.
+/// The facts of the context block, all but `quote` produced by this host.
 struct BrowserFacts {
     app: tauri::AppHandle,
+    /// What the person marked in a page and sent beside this message: the page's own text (`quote.rs`).
+    quote: Option<Fact>,
 }
 
 impl HostFacts for BrowserFacts {
@@ -243,6 +245,7 @@ impl HostFacts for BrowserFacts {
                 facts.push(Fact { label: "About this application".into(), value: Marked::app(open.context) });
             }
         }
+        facts.extend(self.quote.clone());
         ContextFacts { facts, vocabulary: None, vocabulary_tool: None }
     }
 }
@@ -455,8 +458,8 @@ pub fn run(app: AppHandle, jobs: Receiver<Job>) {
 
     for job in jobs {
         // A decision needs no model and no credential of the platform.
-        let (text, image) = match &job.work {
-            Work::Turn(text, image) => (text, image),
+        let (text, image, quote) = match &job.work {
+            Work::Turn(text, image, quote) => (text, image, quote),
             Work::Decide(ask) => {
                 let _ = job.reply.send(crate::approvals::decide(&app, &mut engine, &registry, ask));
                 continue;
@@ -513,7 +516,7 @@ pub fn run(app: AppHandle, jobs: Receiver<Job>) {
             clock: &mut clock,
             ids: &mut ids,
             credentials: &credentials,
-            facts: &BrowserFacts { app: app.clone() },
+            facts: &BrowserFacts { app: app.clone(), quote: quote.as_ref().map(crate::quote::Quote::fact) },
             selector: &mut selector,
             tie_break: &mut tie,
             progress: &mut progress,

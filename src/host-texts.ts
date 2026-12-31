@@ -12,8 +12,8 @@ type Texts = {
   agentLine: string;
   /** The mail agent's note (`jobs.ts`): what it found, that it could not look, and where it is paused. */
   mailAgent: { found: (count: number, at: string) => string; stopped: (at: string) => string; mark: string };
-  /** The right click of a page (`quote.ts`, `src-tauri/src/page_menu.rs`): why one of its tools did not do its part. */
-  pageMenu: { "no-box": string; "no-room": string; failed: (why: string) => string; mark: string };
+  /** The right click of a page (`src-tauri/src/page_menu.rs`): why one of its tools did not do its part. */
+  pageMenu: { notHanded: (why: string) => string; notCopied: (why: string) => string; mark: string };
   /** What a source of an answer is (`sources.rs`), by the kind the Rust side gives it. */
   sources: Record<string, string>;
   /** A tool's id in words. */
@@ -30,9 +30,8 @@ const TEXTS: Record<HostLocale, Texts> = {
       mark: "the mail agent looks at Gmail by itself and only reads; /schedule shows its last look and turns it off",
     },
     pageMenu: {
-      "no-box": "The text was not put in the question box: the panel shows no box now. Go back to the conversation and send it again.",
-      "no-room": "The text was not put in the question box: what is written there leaves no room for it.",
-      failed: (why) => `Nothing was copied: ${why}`,
+      notHanded: (why) => `Lumi did not get the text: ${why}`,
+      notCopied: (why) => `Nothing was copied: ${why}`,
       mark: "from the right click of a page; nothing was sent",
     },
     sources: { page: "Web page", email: "Email", chat: "Chat", document: "Document", post: "Post" },
@@ -56,9 +55,8 @@ const TEXTS: Record<HostLocale, Texts> = {
       mark: "el agente de correo mira Gmail por su cuenta y solo lee; /schedule muestra su última mirada y lo apaga",
     },
     pageMenu: {
-      "no-box": "El texto no se puso en la caja de preguntas: el panel no la muestra ahora. Vuelve a la conversación y envíalo otra vez.",
-      "no-room": "El texto no se puso en la caja de preguntas: lo que hay escrito no deja espacio.",
-      failed: (why) => `No se copió nada: ${why}`,
+      notHanded: (why) => `El texto no llegó a Lumi: ${why}`,
+      notCopied: (why) => `No se copió nada: ${why}`,
       mark: "del clic derecho de una página; no se envió nada",
     },
     sources: { page: "Página web", email: "Correo", chat: "Chat", document: "Documento", post: "Publicación" },
@@ -82,9 +80,8 @@ const TEXTS: Record<HostLocale, Texts> = {
       mark: "o agente de e-mail olha o Gmail por conta própria e só lê; /schedule mostra a última olhada e o desliga",
     },
     pageMenu: {
-      "no-box": "O texto não foi colocado na caixa de perguntas: o painel não a mostra agora. Volte à conversa e envie de novo.",
-      "no-room": "O texto não foi colocado na caixa de perguntas: o que está escrito não deixa espaço.",
-      failed: (why) => `Nada foi copiado: ${why}`,
+      notHanded: (why) => `O texto não chegou à Lumi: ${why}`,
+      notCopied: (why) => `Nada foi copiado: ${why}`,
       mark: "do clique direito de uma página; nada foi enviado",
     },
     sources: { page: "Página da web", email: "E-mail", chat: "Conversa", document: "Documento", post: "Publicação" },

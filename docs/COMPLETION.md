@@ -1,6 +1,6 @@
 # Casement: lo hecho y lo que falta
 
-<!-- rev:018 (RFC 3339) 2026-12-31T03:08:07Z -->
+<!-- rev:019 (RFC 3339) 2026-12-31T03:17:30Z -->
 
 **Dónde está el trabajo:** Lumi 3.0 dentro de Casement. En `main`: las imágenes adjuntas (C-05), las aplicaciones con `@` (C-07), los agentes, también crearlos y borrarlos (C-08), el arranque desde la línea de comandos, leer pestañas por su número y la respuesta que no deja archivo. La voz también está en `main` (C-06, PR 149), sin una grabación real. Escrito y sin compilar: las pestañas que nadie usa se duermen (C-23) y una sola tarjeta a la vez (PR 150). En marcha en una máquina limpia: la corrida de C-10; ninguna de estas piezas se ha visto aún en una ventana.
 
@@ -44,7 +44,8 @@ Las líneas de *Lumi 3.0* y de *Instalación y prueba* tachadas, `task check` co
 - [ ] **C-20 · BACKLOG B-142** (operator) iniciar sesión en Claude, Kimi y Qwen dentro de Casement — done-signal: las tres con sesión
 - [ ] **C-21 · BACKLOG B-151** (operator) revisar el refinamiento antes de que salga de él un plan — done-signal: su respuesta
 - [ ] **C-22 · new** (operator) poner o renovar el PIN con `/lock pin`, de 6 a 12 dígitos — done-signal: el PIN puesto — cuando C-04 esté instalado
-- [ ] **C-24 · BACKLOG B-158** (agent) el clic derecho de cualquier página trae las herramientas de Casement: enviar a Lumi, copiar referencia, copiar para una IA, copiar para Teams — done-signal: en la máquina limpia el grupo sale sobre un texto marcado, un enlace y la página, cada copia pegada lleva el texto y su origen, y la caja de Lumi lo tiene sin enviar — PR 151, escrito y sin compilar
+- [ ] **C-23 · BACKLOG B-156** (agent) las pestañas que nadie usa se duermen y después cierran su página, y vuelven al usarlas — done-signal: en la máquina limpia una pestaña se duerme, baja la memoria, despierta al leerla o al pulsarla, y lo escrito en una página no se pierde — PR 150, en comprobación
+- [ ] **C-24 · BACKLOG B-158** (agent) el clic derecho de cualquier página trae las herramientas de Casement: enviar a Lumi, copiar referencia, copiar para una IA, copiar para Teams — done-signal: en la máquina limpia el grupo sale sobre un texto marcado, un enlace y la página, cada copia pegada lleva el texto y su origen, y Lumi muestra la cita sin enviarla — PR 151, en comprobación; la cita aparte de las palabras de la persona, en `feat/lumi-quote`
 
 ## Out of complete
 
