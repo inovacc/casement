@@ -218,7 +218,7 @@ pub(crate) fn want(app: &AppHandle) -> Option<serde_json::Value> {
         end(app, id, "its page was locked or closed");
         return None;
     };
-    if page.url().is_ok_and(|url| url.as_str() != address) {
+    if !page.url().is_ok_and(|url| url.as_str() == address) {
         end(app, id, "the page changed");
         return None;
     }
