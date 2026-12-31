@@ -117,6 +117,21 @@ pub fn parse_args(args: &str) -> Request {
 /// The languages Lumi's panel has (`shared/specs/lumi/core/web/panel/src/i18n.ts`, type `Locale`).
 pub(crate) const LUMI_LOCALES: [&str; 3] = ["en", "es", "pt-BR"];
 
+/// The panel's language for a system language tag (`pt-PT`, `es-419`), by its first part.
+fn locale_for(tag: &str) -> Option<&'static str> {
+    let language = tag.split('-').next()?.to_ascii_lowercase();
+    LUMI_LOCALES.into_iter().find(|l| l.split('-').next() == Some(language.as_str()))
+}
+
+/// The first of the person's Windows languages the panel has, `en` when it has none. Read once: Windows asks for a new sign-in to change it.
+fn system_locale() -> &'static str {
+    static LOCALE: std::sync::LazyLock<&str> = std::sync::LazyLock::new(|| {
+        let languages = windows::System::UserProfile::GlobalizationPreferences::Languages();
+        languages.ok().and_then(|tags| tags.into_iter().find_map(|tag| locale_for(&tag.to_string()))).unwrap_or("en")
+    });
+    *LOCALE
+}
+
 /// The settings file: every key it holds is kept as it is, so a key another version wrote survives a change of the theme.
 #[derive(Debug)]
 pub struct Settings {
@@ -166,9 +181,12 @@ impl Settings {
         self.set_key("lumi_3", Value::Bool(enabled))
     }
 
-    /// The language Lumi's panel is drawn in: one of the panel's own (`en`, `es`, `pt-BR`); `en` until the person chooses.
+    /// The language Lumi's panel is drawn in: one of the panel's own (`en`, `es`, `pt-BR`); the system's until the person chooses.
     pub fn lumi_locale(&self) -> String {
-        self.get_key("lumi_locale").and_then(Value::as_str).filter(|l| LUMI_LOCALES.contains(l)).unwrap_or("en").to_owned()
+        self.get_key("lumi_locale")
+            .and_then(Value::as_str)
+            .filter(|l| LUMI_LOCALES.contains(l))
+            .map_or_else(|| system_locale().to_owned(), str::to_owned)
     }
 
     pub fn set_lumi_locale(&mut self, locale: &str) -> Result<(), String> {
@@ -355,6 +373,16 @@ pub async fn theme_run(args: String, app: AppHandle, store: State<'_, Store>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_system_language_takes_the_panels_own_and_any_other_none() {
+        for (tag, locale) in [("pt-BR", "pt-BR"), ("pt-PT", "pt-BR"), ("es-419", "es"), ("ES", "es"), ("en-US", "en")] {
+            assert_eq!(locale_for(tag), Some(locale), "{tag}");
+        }
+        for tag in ["", "-", "fr-FR", "est", "e"] {
+            assert_eq!(locale_for(tag), None, "{tag:?}");
+        }
+    }
 
     /// A fresh folder under the system temporary directory, removed by the test that made it.
     struct Dir(PathBuf);

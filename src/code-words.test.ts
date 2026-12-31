@@ -19,3 +19,10 @@ test("a code with no sentence of its own takes its family's", () => {
 test("a code of no known family is left to the panel, which shows it alone", () => {
   for (const code of ["", "none", "other.thing", ".none", "toString.x", "constructor"]) expect(codeWords(code)).toBeUndefined();
 });
+test("a missing key names the command that adds it", () => {
+  for (const locale of ["en", "es", "pt-BR"] as const) {
+    setHostLocale(locale);
+    expect(codeWords("transport.no_credential")).toContain("/setup");
+  }
+});
+

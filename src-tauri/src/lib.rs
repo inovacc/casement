@@ -53,6 +53,7 @@ mod https;
 mod hunter;
 mod icons;
 mod identity;
+mod images;
 mod instagram;
 mod instagram_lumi;
 mod instagram_meaning;
@@ -375,12 +376,21 @@ async fn lumi_collapse(collapsed: bool, panes: State<'_, Panes>) -> Result<(), S
 /// The panel's `PanelHost.send`: one turn of the library's engine, posted to the model platform (`engine.rs`). The answer is the panel's
 /// `TurnAnswer`.
 #[tauri::command]
-async fn lumi_send(text: String, webview: Webview, app: AppHandle, link: State<'_, Link>) -> Result<serde_json::Value, String> {
+async fn lumi_send(
+    text: String,
+    image: Option<String>,
+    webview: Webview,
+    app: AppHandle,
+    link: State<'_, Link>,
+) -> Result<serde_json::Value, String> {
     // The secret filter reads the person's message before anything else does (spec/10 R-10.58 to R-10.61): a finding holds it on this
     // computer, and nothing is sent or measured as a turn. This example has no vault and no choice card, so hold is its one outcome
     // (a distance from R-10.61, which also offers redact).
-    composer_screen(&text)?;
-    if webview.label() == "lumi" && vault::fill::requested_by(&text) {
+    // The panel puts the question and its image back in the box for these two codes, and only for them.
+    if let Some(code) = held_code(&text) {
+        return Ok(serde_json::json!({"kind": "failure", "code": code}));
+    }
+    if webview.label() == "lumi" && image.is_none() && vault::fill::requested_by(&text) {
         if app.try_state::<shell::Shell>().is_some_and(|shell| shell.quitting()) {
             return Err("Casement is closing: nothing was sent.".to_owned());
         }
@@ -389,13 +399,14 @@ async fn lumi_send(text: String, webview: Webview, app: AppHandle, link: State<'
         return Ok(serde_json::json!({"kind": "text", "text": outcome.unwrap_or_else(|error| error)}));
     }
     // An order to look for work is computed by the application, not sent to a model (`job_sources.rs`).
-    if webview.label() == "lumi" {
+    if webview.label() == "lumi" && image.is_none() {
         if let Some(words) = job_sources::find_words(&text) {
             let outcome =
                 tauri::async_runtime::spawn_blocking(move || job_sources::find(&app, &words)).await.map_err(|error| error.to_string())?;
             return Ok(serde_json::json!({"kind": "text", "text": outcome.unwrap_or_else(|error| error)}));
         }
     }
+    let attached = image.as_deref().map(|id| app.state::<images::Images>().get(id)).transpose()?;
     // While the companion page is on, the person's message and the answer also go to its memory-only mirror, which a paired phone reads.
     if let Some(companion) = app.try_state::<companion::Companion>() {
         companion.person(&text);
@@ -406,7 +417,10 @@ async fn lumi_send(text: String, webview: Webview, app: AppHandle, link: State<'
     }
     // Every turn is measured (spec/26 section 27.1, H-168): from this call to the answer, whatever the answer is.
     let started = std::time::Instant::now();
-    let outcome = send_turn(text, &app, &link).await;
+    let outcome = send_turn(text, attached, &app, &link).await;
+    if let Some(id) = &image {
+        app.state::<images::Images>().settle(id, &outcome);
+    }
     measure::turn_done(&app, started, &outcome);
     if let Some(companion) = app.try_state::<companion::Companion>() {
         companion.finished(&outcome, false);
@@ -423,11 +437,22 @@ pub(crate) async fn phone_turn(app: &AppHandle, text: String) {
         Err("Casement is closing: nothing was sent.".to_owned())
     } else {
         let link = app.state::<Link>();
-        send_turn(text, app, &link).await
+        send_turn(text, None, app, &link).await
     };
     measure::turn_done(app, started, &outcome);
     if let Some(companion) = app.try_state::<companion::Companion>() {
         companion.finished(&outcome, true);
+    }
+}
+
+/// The code of a question the secret filter holds, `None` for one that may go.
+fn held_code(text: &str) -> Option<&'static str> {
+    use lumi::host::error::{SECRET_FILTER_FAILED, SECRET_HELD};
+    use lumi::host::secret_filter::{Screened, VaultState};
+    match secret_rules::filter().screen_message(text, VaultState::Unavailable) {
+        Ok(Screened::Clean(_)) => None,
+        Ok(Screened::Held(_)) => Some(SECRET_HELD),
+        Err(_) => Some(SECRET_FILTER_FAILED),
     }
 }
 
@@ -448,13 +473,18 @@ pub(crate) fn composer_screen(text: &str) -> Result<(), String> {
     }
 }
 
-async fn send_turn(text: String, _app: &AppHandle, link: &State<'_, Link>) -> Result<serde_json::Value, String> {
+async fn send_turn(
+    text: String,
+    image: Option<lumi::turn::Attachment>,
+    _app: &AppHandle,
+    link: &State<'_, Link>,
+) -> Result<serde_json::Value, String> {
     let (reply, answer) = mpsc::channel();
     // Every turn goes to the engine, and from there to the model platform.
     link.0
         .lock()
         .map_err(|_| "the engine is unavailable".to_owned())?
-        .send(engine::Job { work: engine::Work::Turn(text), reply })
+        .send(engine::Job { work: engine::Work::Turn(text, image), reply })
         .map_err(|_| "the engine is unavailable".to_owned())?;
     // The turn can take seconds (the page read waits on the page webview), so it is waited for off the async workers.
     tauri::async_runtime::spawn_blocking(move || answer.recv()).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())
@@ -547,6 +577,7 @@ pub fn run() {
         .manage(Ready::default())
         .manage(agent_lumi::Pending::default())
         .manage(held::HeldMessages::default())
+        .manage(images::Images::default())
         // The calibration lab (`calibration/`, B-140): empty until the person types `/calibrate on`; nothing starts at launch.
         .manage(calibration::Lab::default())
         // The companion page (`companion/`): empty until the person types `/companion on`; nothing starts at launch.
@@ -589,6 +620,8 @@ pub fn run() {
             conversations::sessions_list,
             conversations::sessions_open,
             sources::source_open,
+            images::image_read,
+            images::image_forget,
             approvals::approvals_list,
             approvals::approvals_decide,
             approvals::approvals_decline,
@@ -982,17 +1015,19 @@ pub fn run() {
 
 #[cfg(test)]
 mod composer_tests {
-    use super::composer_screen;
+    use super::{composer_screen, held_code};
 
     #[test]
     fn a_clean_message_passes_the_composer_filter() {
         assert_eq!(composer_screen("what is on this page?"), Ok(()));
+        assert_eq!(held_code("what is on this page?"), None);
     }
 
     #[test]
     fn a_message_with_a_card_number_is_held_and_the_error_names_only_the_kind() {
         // Built at run time: no credential-shaped literal in the source.
         let card = format!("4{}", "1".repeat(15));
+        assert_eq!(held_code(&format!("my card is {card}, pay with it")), Some("host.secret_held"));
         let err = composer_screen(&format!("my card is {card}, pay with it")).unwrap_err();
         assert!(err.contains("Nothing was sent"), "{err}");
         assert!(!err.contains(&card), "the value must not appear in the error");

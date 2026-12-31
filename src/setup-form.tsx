@@ -100,7 +100,7 @@ export function PlatformSetup() {
         Checking it sends one request with no model and no message. The key is saved in the Windows Credential Manager only when the
         platform accepts it, and it is never sent to Lumi, the chat or a log.
       </div>
-      <label>Platform key <input ref={box} className="lumi-textarea" type="password" autoComplete="off" autoCapitalize="none" spellCheck={false} disabled={busy} /></label>
+      <label>Platform key <input ref={box} className="vault-login__field" type="password" autoComplete="off" autoCapitalize="none" spellCheck={false} disabled={busy} /></label>
       <div className="vault-login__buttons">
         <button type="button" className="lumi-btn" onClick={() => { if (box.current) box.current.value = ""; setOpen(false); }} disabled={busy}>Close</button>
         <button type="submit" className="lumi-btn lumi-btn--accent" disabled={busy}>{busy ? "Checking…" : "Check and save"}</button>

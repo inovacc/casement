@@ -106,16 +106,16 @@ export function VaultLogin() {
     place(<form className="lumi-msg lumi-msg--lumi vault-login" autoComplete="off" onSubmit={(e) => { e.preventDefault(); void save(); }}>
       <span className="lumi-local__mark">From the app, not from the AI</span>
       <div className="vault-login__title">{bank ? "Vault: save this bank's access" : "Vault: add a login"}</div>
-      <label>{bank ? "Bank" : "Page"} <input ref={page} className="lumi-textarea" type="text" autoComplete="off" spellCheck={false} readOnly={!!bank} placeholder="address of the site" /></label>
+      <label>{bank ? "Bank" : "Page"} <input ref={page} className="vault-login__field" type="text" autoComplete="off" spellCheck={false} readOnly={!!bank} placeholder="address of the site" /></label>
       <div className="vault-login__note">Typed here, kept by Casement's vault: never sent to Lumi, the model, the chat or a log.</div>
       {bank ? (<>
-        <label>Agency (agência) <input ref={agency} className="lumi-textarea" type="text" inputMode="numeric" autoComplete="off" spellCheck={false} /></label>
-        <label>Account (conta) <input ref={account} className="lumi-textarea" type="text" inputMode="numeric" autoComplete="off" spellCheck={false} /></label>
-        <label>Password digits (dígitos da senha) <input ref={pass} className="lumi-textarea" type="password" inputMode="numeric" autoComplete="new-password" /></label>
-        <label>Verification key (chave de verificação) <input ref={check} className="lumi-textarea" type="password" autoComplete="new-password" /></label>
+        <label>Agency (agência) <input ref={agency} className="vault-login__field" type="text" inputMode="numeric" autoComplete="off" spellCheck={false} /></label>
+        <label>Account (conta) <input ref={account} className="vault-login__field" type="text" inputMode="numeric" autoComplete="off" spellCheck={false} /></label>
+        <label>Password digits (dígitos da senha) <input ref={pass} className="vault-login__field" type="password" inputMode="numeric" autoComplete="new-password" /></label>
+        <label>Verification key (chave de verificação) <input ref={check} className="vault-login__field" type="password" autoComplete="new-password" /></label>
       </>) : (<>
-        <label>User name <input ref={user} className="lumi-textarea" type="text" autoComplete="off" spellCheck={false} /></label>
-        <label>Password <input ref={pass} className="lumi-textarea" type="password" autoComplete="new-password" /></label>
+        <label>User name <input ref={user} className="vault-login__field" type="text" autoComplete="off" spellCheck={false} /></label>
+        <label>Password <input ref={pass} className="vault-login__field" type="password" autoComplete="new-password" /></label>
       </>)}
       {info && <div className="vault-login__info">{info}</div>}
       <div className="vault-login__buttons">
