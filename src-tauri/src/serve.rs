@@ -3,8 +3,10 @@
 //! `casement serve` is the command that starts the window. The Casement that serves listens on a named pipe of this user
 //! and answers each connection with one health line. A start that carries a command (`--lumi <line>`) is a client: before
 //! anything else it asks that pipe whether a Casement serves; when none does, it starts `casement serve`, waits until
-//! the pipe answers, says so on standard error, and goes on, so its command reaches the instance it started. The command
-//! itself still travels as before (the single-instance hand-over in `lib.rs`); the pipe carries the health answer only.
+//! the pipe answers, and says so on standard error. The command travels through the pipe too, and the Casement that serves
+//! answers that it has it: the single-instance hand-over (`lib.rs`) ends with 0 whether the first instance heard it or not
+//! (BUGS `B-line-sent-while-casement-starts-ends-in-0-with-no-answer`). That hand-over stays for a Casement of an earlier
+//! version, whose pipe carries the health answer only.
 //!
 //! The pipe answers from the moment the first instance is set up, with "starting" until the start is over, so a client
 //! can tell a Casement that is starting from none (BUGS `B-client-says-none-serves-while-one-starts`).
@@ -23,6 +25,17 @@ const HEALTH: &[u8] = b"casement serve ok\n";
 
 /// What it writes before that. A client of an earlier version takes only [`HEALTH`], so for it nothing changes.
 const STARTING: &[u8] = b"casement starting\n";
+
+/// Follows either line, written with it: this Casement takes a command through the pipe. A client of an earlier version reads
+/// the first line only.
+const TAKES: &[u8] = b"casement takes lines\n";
+
+/// What it writes when it has the command.
+const TAKEN: &[u8] = b"casement took the line\n";
+
+/// The longest command, in bytes as it travels: a line of 4096 bytes can grow six times as JSON.
+#[cfg(windows)]
+const REQUEST_MAX: usize = 64 * 1024;
 
 /// Set once, when the start is over.
 static STARTED: AtomicBool = AtomicBool::new(false);
@@ -52,21 +65,26 @@ enum Health {
     Silent,
 }
 
-/// Reads one line, 64 bytes at most, from the pipe.
+/// What the pipe says first, and whether it takes a command. The two lines are written at once, so one read has both.
 #[cfg(any(windows, test))]
-fn read_health(pipe: impl std::io::Read) -> Health {
-    use std::io::BufRead as _;
-    let mut line = Vec::new();
-    match std::io::BufReader::new(pipe.take(64)).read_until(b'\n', &mut line) {
-        Ok(_) if line == HEALTH => Health::Serving,
-        Ok(_) if line == STARTING => Health::Starting,
-        _ => Health::Silent,
+fn read_hello(mut pipe: impl std::io::Read) -> (Health, bool) {
+    let mut said = [0_u8; 128];
+    let n = pipe.read(&mut said).unwrap_or(0);
+    let said = &said[..n];
+    match (said.strip_prefix(HEALTH), said.strip_prefix(STARTING)) {
+        (Some(rest), _) => (Health::Serving, rest == TAKES),
+        (_, Some(rest)) => (Health::Starting, rest == TAKES),
+        _ => (Health::Silent, false),
     }
 }
 
 /// How long a client waits for the Casement it started to answer.
 #[cfg(windows)]
 const START_WAIT: Duration = Duration::from_secs(90);
+
+/// How long one exchange on the pipe may take.
+#[cfg(windows)]
+const ANSWER_WAIT: Duration = Duration::from_secs(20);
 
 /// The pause between two looks at the pipe.
 #[cfg(windows)]
@@ -82,54 +100,174 @@ pub(crate) fn pipe_name() -> String {
     format!(r"\\.\pipe\casement-serve-{user}")
 }
 
-/// The serving side: answers every connection on the pipe with [`health_line`], for as long as Casement runs. A pipe that
-/// cannot be made is said once; Casement runs on, and clients then find no server to ask.
+/// The serving side: answers every connection on the pipe, for as long as Casement runs, and gives `take` the arguments a client
+/// hands over; `take` says whether Casement has them. A pipe that cannot be made is said once; Casement runs on, and clients
+/// then find no server to ask.
 #[cfg(windows)]
-pub(crate) fn listen() {
-    tauri::async_runtime::spawn(async move {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        use tokio::net::windows::named_pipe::ServerOptions;
-        let name = pipe_name();
-        let mut first = true;
-        loop {
-            let mut pipe = match ServerOptions::new().first_pipe_instance(first).create(&name) {
-                Ok(pipe) => pipe,
-                Err(e) => {
-                    eprintln!("serve: the health pipe could not be made, clients will not find this Casement: {e}");
-                    return;
-                }
-            };
-            first = false;
-            if pipe.connect().await.is_err() {
-                continue;
-            }
-            if pipe.write_all(health_line(STARTED.load(Ordering::SeqCst))).await.is_ok() {
-                // The client closes after it read; waiting for that (briefly) keeps the line from being thrown away with
-                // the pipe.
-                let mut end = [0_u8; 1];
-                let _ = tokio::time::timeout(Duration::from_secs(2), pipe.read(&mut end)).await;
-            }
-        }
-    });
+pub(crate) fn listen(take: impl Fn(Vec<String>) -> bool + Send + Sync + 'static) {
+    tauri::async_runtime::spawn(answer_clients(pipe_name(), std::sync::Arc::new(take)));
 }
 
 #[cfg(not(windows))]
-pub(crate) fn listen() {}
+pub(crate) fn listen(_take: impl Fn(Vec<String>) -> bool + Send + Sync + 'static) {}
 
-/// What the pipe says now.
+/// Each client is answered on its own, so a slow one keeps no other waiting.
 #[cfg(windows)]
-fn health() -> Health {
-    match std::fs::File::open(pipe_name()) {
-        Ok(pipe) => read_health(pipe),
-        Err(e) if e.raw_os_error() == Some(PIPE_BUSY) => Health::Serving,
-        Err(_) => Health::Silent,
+async fn answer_clients(name: String, take: std::sync::Arc<impl Fn(Vec<String>) -> bool + Send + Sync + 'static>) {
+    use tokio::net::windows::named_pipe::ServerOptions;
+    let mut first = true;
+    loop {
+        let pipe = match ServerOptions::new().first_pipe_instance(first).create(&name) {
+            Ok(pipe) => pipe,
+            Err(e) if first => {
+                eprintln!("serve: the health pipe could not be made, clients will not find this Casement: {e}");
+                return;
+            }
+            Err(e) => {
+                eprintln!("serve: the pipe could not be made for the next client: {e}");
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                continue;
+            }
+        };
+        first = false;
+        if pipe.connect().await.is_err() {
+            continue;
+        }
+        let take = std::sync::Arc::clone(&take);
+        tauri::async_runtime::spawn(async move {
+            let _ = tokio::time::timeout(ANSWER_WAIT, answer(pipe, &*take)).await;
+        });
     }
 }
 
-/// The client's first step, before any window: for a start that carries a command, makes sure a Casement serves. `None`
-/// when the start goes on (no command; a server answers; one was starting or was started, and answers; or a Casement
-/// without the pipe took the start, as before this existed). `Some(code)` when the Casement it started never answered:
-/// the process ends with that code.
+/// One client: the health lines, then, when it hands a command over, the word that Casement has it.
+#[cfg(windows)]
+async fn answer(
+    mut pipe: tokio::net::windows::named_pipe::NamedPipeServer,
+    take: &(impl Fn(Vec<String>) -> bool + Sync),
+) -> std::io::Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    pipe.write_all(&[health_line(STARTED.load(Ordering::SeqCst)), TAKES].concat()).await?;
+    let mut size = [0_u8; 4];
+    // One that only asked closes the pipe here.
+    pipe.read_exact(&mut size).await?;
+    let size = u32::from_le_bytes(size) as usize;
+    if size > REQUEST_MAX {
+        return Ok(());
+    }
+    let mut body = vec![0; size];
+    pipe.read_exact(&mut body).await?;
+    let args: Vec<String> = serde_json::from_slice(&body)?;
+    // Only a line for Lumi comes this way; every other start is handed over as before.
+    if crate::agent_lumi::asked(args.iter()).is_some() && take(args) {
+        pipe.write_all(TAKEN).await?;
+        // The client closes after it read; waiting for that keeps the word from being thrown away with the pipe.
+        let _ = pipe.read(&mut [0_u8; 1]).await;
+    }
+    Ok(())
+}
+
+/// A command as it travels: its length in bytes, then its arguments as JSON.
+#[cfg(windows)]
+fn request(args: &[String]) -> Vec<u8> {
+    let body = serde_json::to_vec(args).unwrap_or_default();
+    let mut out = u32::try_from(body.len()).unwrap_or(u32::MAX).to_le_bytes().to_vec();
+    out.extend_from_slice(&body);
+    out
+}
+
+/// What came of offering a command to the pipe.
+#[cfg(windows)]
+#[derive(Debug, PartialEq, Eq)]
+enum Handed {
+    /// Casement has it.
+    Taken,
+    /// It was sent, and no word came back: Casement may have it.
+    Unknown,
+    /// It was not sent: no Casement, or one of an earlier version, with what its pipe says.
+    Not(Health),
+}
+
+/// Offers `args` to the Casement behind the pipe `name`. On a thread of its own, with a limit: a pipe that says nothing must not
+/// hold this client for ever.
+#[cfg(windows)]
+fn hand_over(name: &str, args: &[String]) -> Handed {
+    // Taken once: by the thread when it starts to send, or by this one when it stops waiting, so a command that is then handed
+    // over the other way is never sent here too.
+    let sending = std::sync::Arc::new(AtomicBool::new(false));
+    let (said, hear) = std::sync::mpsc::channel();
+    let (name, request, mark) = (name.to_owned(), request(args), std::sync::Arc::clone(&sending));
+    std::thread::spawn(move || drop(said.send(offer(&name, &request, &mark))));
+    match hear.recv_timeout(ANSWER_WAIT) {
+        Ok(handed) => handed,
+        Err(_) if sending.swap(true, Ordering::SeqCst) => Handed::Unknown,
+        Err(_) => Handed::Not(Health::Serving),
+    }
+}
+
+#[cfg(windows)]
+fn offer(name: &str, request: &[u8], sending: &AtomicBool) -> Handed {
+    use std::io::{Read as _, Write as _};
+    use std::os::windows::fs::OpenOptionsExt as _;
+    /// Windows' `SECURITY_IDENTIFICATION`: the other side may see who asks and cannot act as them.
+    const IDENTIFICATION: u32 = 0x0001_0000;
+
+    let opened = std::fs::OpenOptions::new().read(true).write(true).security_qos_flags(IDENTIFICATION).open(name);
+    let mut pipe = match opened {
+        Ok(pipe) => pipe,
+        Err(e) if e.raw_os_error() == Some(PIPE_BUSY) => return Handed::Not(Health::Serving),
+        Err(_) => return Handed::Not(Health::Silent),
+    };
+    if !of_this_session(&pipe) {
+        return Handed::Not(Health::Silent);
+    }
+    let (health, takes) = read_hello(&mut pipe);
+    if !takes || sending.swap(true, Ordering::SeqCst) {
+        return Handed::Not(health);
+    }
+    let mut word = [0_u8; TAKEN.len()];
+    match pipe.write_all(request).and_then(|()| pipe.read_exact(&mut word)) {
+        Ok(()) if word == TAKEN => Handed::Taken,
+        _ => Handed::Unknown,
+    }
+}
+
+/// Whether the program behind the pipe runs in this Windows session: a pipe of this name made by another user of the computer is
+/// not given a line.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn of_this_session(pipe: &std::fs::File) -> bool {
+    use std::os::windows::io::AsRawHandle as _;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::Pipes::GetNamedPipeServerProcessId;
+    use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+    let (mut server, mut theirs, mut mine) = (0_u32, 0_u32, 0_u32);
+    // SAFETY: the handle is the open pipe's, alive for this call; each call writes one number to a live variable.
+    unsafe {
+        GetNamedPipeServerProcessId(HANDLE(pipe.as_raw_handle()), &mut server).is_ok()
+            && ProcessIdToSessionId(server, &mut theirs).is_ok()
+            && ProcessIdToSessionId(std::process::id(), &mut mine).is_ok()
+            && theirs == mine
+    }
+}
+
+/// The code this client ends with once its command left it, or what the pipe says while the command is still here.
+#[cfg(windows)]
+fn handed(args: &[String]) -> Result<i32, Health> {
+    match hand_over(&pipe_name(), args) {
+        Handed::Taken => Ok(0),
+        Handed::Unknown => {
+            eprintln!("casement: Casement did not say that it has the line; it may have it (/agent status lists the lines it owes)");
+            Ok(4)
+        }
+        Handed::Not(health) => Err(health),
+    }
+}
+
+/// The client's first step, before any window: a start that carries a command hands it to the Casement that serves, and starts
+/// one when none does. `Some(code)` ends the process: 0 when Casement has the command, 4 when it was sent and Casement did not
+/// say so, 3 when the Casement it started never answered. `None` when the start goes on: it carries no command, or the Casement
+/// that is open is of an earlier version and takes it as before this existed (`lib.rs`).
 #[cfg(windows)]
 pub(crate) fn ensure(args: impl Iterator<Item = String>) -> Option<i32> {
     use std::os::windows::process::CommandExt;
@@ -138,12 +276,15 @@ pub(crate) fn ensure(args: impl Iterator<Item = String>) -> Option<i32> {
     const DETACHED: u32 = 0x0000_0008 | 0x0000_0200;
 
     let args: Vec<String> = args.collect();
-    crate::agent_lumi::asked(args.iter())?;
-    let mut server = match health() {
-        Health::Serving => return None,
+    let (line, _) = crate::agent_lumi::asked(args.iter())?;
+    let mut server = match handed(&args) {
+        Ok(code) => return Some(code),
+        Err(Health::Serving) => return None,
         // One is on its way: no second one is started.
-        Health::Starting => None,
-        Health::Silent => {
+        Err(Health::Starting) => None,
+        // Nothing is started to be closed: the hand-over in `lib.rs` finds a Casement with no pipe, or says that none is open.
+        Err(Health::Silent) if crate::agent_lumi::asks_quit(&line) => return None,
+        Err(Health::Silent) => {
             let exe = std::env::current_exe().ok()?;
             keep_std_handles();
             let child = Command::new(exe)
@@ -162,30 +303,40 @@ pub(crate) fn ensure(args: impl Iterator<Item = String>) -> Option<i32> {
     let began = Instant::now();
     let mut said_starting = false;
     loop {
-        match health() {
-            Health::Serving => {
+        match handed(&args) {
+            Ok(code) => {
+                if code == 0 {
+                    eprintln!("casement: Casement has the line ({} s)", began.elapsed().as_secs());
+                }
+                return Some(code);
+            }
+            Err(Health::Serving) => {
                 eprintln!("casement: Casement serves now ({} s)", began.elapsed().as_secs());
                 return None;
             }
-            Health::Starting if !said_starting => {
+            Err(Health::Starting) if !said_starting => {
                 said_starting = true;
                 eprintln!("casement: Casement is starting; waiting for it");
             }
-            Health::Starting => {}
+            Err(Health::Starting) => {}
             // The one that was starting is gone and this client started none: the hand-over in `lib.rs` says what is there.
-            Health::Silent if server.is_none() => return None,
-            Health::Silent => {}
+            Err(Health::Silent) if server.is_none() => return None,
+            Err(Health::Silent) => {}
         }
         if let Some(Ok(Some(ended))) = server.as_mut().map(std::process::Child::try_wait) {
             // Looked at once more after a pause: between two answers the pipe is not there for a moment.
             std::thread::sleep(LOOK_EVERY);
-            if health() == Health::Silent {
-                // The start ended by itself and no pipe answers: a Casement that has no health pipe was already running
-                // and took it. The command goes to that one, as before.
-                if ended.success() {
-                    eprintln!("casement: an earlier version of Casement is open and does not tell whether it took the line");
+            match handed(&args) {
+                Ok(code) => return Some(code),
+                Err(Health::Silent) => {
+                    // The start ended by itself and no pipe answers: a Casement that has no health pipe was already running
+                    // and took it. The command goes to that one, as before.
+                    if ended.success() {
+                        eprintln!("casement: an earlier version of Casement is open and does not tell whether it took the line");
+                    }
+                    return None;
                 }
-                return None;
+                Err(_) => {}
             }
         }
         if began.elapsed() >= START_WAIT {
@@ -253,10 +404,87 @@ mod tests {
     fn a_casement_that_is_starting_is_never_read_as_healthy() {
         assert_eq!(health_line(false), b"casement starting\n");
         assert_eq!(health_line(true), b"casement serve ok\n");
-        assert_eq!(read_health(health_line(false)), Health::Starting);
-        assert_eq!(read_health(health_line(true)), Health::Serving);
+        assert_eq!(read_hello(health_line(false)), (Health::Starting, false));
+        assert_eq!(read_hello(&[STARTING, TAKES].concat()[..]), (Health::Starting, true));
+        assert_eq!(read_hello(health_line(true)), (Health::Serving, false));
+        assert_eq!(read_hello(&[HEALTH, TAKES].concat()[..]), (Health::Serving, true));
         for other in [&b""[..], b"casement serve ok", b"casement start", b"something else\n"] {
-            assert_eq!(read_health(other), Health::Silent, "{other:?}");
+            assert_eq!(read_hello(other), (Health::Silent, false), "{other:?}");
         }
+    }
+
+    #[cfg(windows)]
+    fn pipe_of(test: &str) -> String {
+        format!(r"\\.\pipe\casement-test-{test}-{}", std::process::id())
+    }
+
+    /// [`hand_over`], once the pipe that a task makes is there.
+    #[cfg(windows)]
+    fn offered(name: &str, args: &[String]) -> Handed {
+        for _ in 0..200 {
+            match hand_over(name, args) {
+                Handed::Not(Health::Silent) => std::thread::sleep(Duration::from_millis(20)),
+                other => return other,
+            }
+        }
+        Handed::Not(Health::Silent)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_line_handed_over_is_told_as_taken_and_arrives_once_and_whole() {
+        let name = pipe_of("taken");
+        let (tell, told) = std::sync::mpsc::channel();
+        let tell = std::sync::Mutex::new(tell);
+        tauri::async_runtime::spawn(answer_clients(
+            name.clone(),
+            std::sync::Arc::new(move |args: Vec<String>| tell.lock().unwrap().send(args).is_ok()),
+        ));
+        // The longest line there is, with characters that grow as JSON.
+        let line = format!("ação \"{}\"", "\u{1}".repeat(4000));
+        let args: Vec<String> = ["--lumi", &line, "--lumi-reply", "r1"].map(str::to_owned).to_vec();
+        assert_eq!(offered(&name, &args), Handed::Taken);
+        assert_eq!(told.recv_timeout(Duration::from_secs(5)).unwrap(), args);
+        // Several clients at once: each is told, and none is handed over twice.
+        let clients: Vec<_> = (0..8)
+            .map(|n| {
+                let (name, args) = (name.clone(), vec!["--lumi".to_owned(), format!("/tab url {n}")]);
+                std::thread::spawn(move || offered(&name, &args))
+            })
+            .collect();
+        assert!(clients.into_iter().all(|c| c.join().unwrap() == Handed::Taken));
+        let mut lines: Vec<String> = told.try_iter().map(|args| args[1].clone()).collect();
+        lines.sort();
+        assert_eq!(lines, (0..8).map(|n| format!("/tab url {n}")).collect::<Vec<_>>());
+        // What is not a line for Lumi does not come this way.
+        assert_eq!(offered(&name, &["--hidden".to_owned()]), Handed::Unknown);
+        assert!(told.try_iter().next().is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_line_that_casement_could_not_keep_is_not_told_as_taken() {
+        let name = pipe_of("refused");
+        tauri::async_runtime::spawn(answer_clients(name.clone(), std::sync::Arc::new(|_: Vec<String>| false)));
+        assert_eq!(offered(&name, &["--lumi".to_owned(), "/tab url".to_owned()]), Handed::Unknown);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_earlier_casement_is_sent_nothing_and_no_casement_is_silent() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let args = ["--lumi".to_owned(), "/tab url".to_owned()];
+        assert_eq!(hand_over(&pipe_of("none"), &args), Handed::Not(Health::Silent));
+        let name = pipe_of("earlier");
+        let mut pipe = tauri::async_runtime::block_on(async {
+            tokio::net::windows::named_pipe::ServerOptions::new().first_pipe_instance(true).create(&name).unwrap()
+        });
+        let heard = tauri::async_runtime::spawn(async move {
+            pipe.connect().await.unwrap();
+            pipe.write_all(HEALTH).await.unwrap();
+            pipe.read(&mut [0_u8; 1]).await.unwrap_or(0)
+        });
+        assert_eq!(hand_over(&name, &args), Handed::Not(Health::Serving));
+        assert_eq!(tauri::async_runtime::block_on(heard).unwrap(), 0, "bytes the earlier Casement was sent");
     }
 }

@@ -66,7 +66,9 @@ fn usage() -> String {
     for (form, what) in ways {
         text.push_str(&format!("  casement {form:<62} {what}\n"));
     }
-    text.push_str("Exit codes: 0 done; 2 refused (a line, a name or a word); 3 no Casement took the line; 4 no whole answer came.\n");
+    text.push_str(
+        "Exit codes: 0 done; 2 refused (a line, a name or a word); 3 no Casement took the line; 4 no word or no whole answer came.\n",
+    );
     text
 }
 

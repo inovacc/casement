@@ -126,8 +126,9 @@ arboard = { version = "3.7", default-features = false }
 webview2-com = "0.39"
 # The supervisor (`supervisor/os.rs`) adds `Win32_System_IO` (the port a job object tells its memory limit on), `Win32_System_JobObjects` (the job object of a runtime), `Win32_System_Threading` (process times, the no-window flag), `Win32_System_ProcessStatus` (private memory) and `Win32_Security` (the attributes parameter of `CreateJobObjectW`).
 # The vault's Windows Hello signer (`vault/hello.rs`, `KeyCredentialManager`) adds `Foundation`, `Security_Credentials`, `Security_Cryptography` and `Storage_Streams` (the features the vault needs).
-windows = { version = "0.62", features = ["System_UserProfile", "Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Security_Credentials", "Foundation", "Security_Credentials", "Security_Credentials_UI", "Security_Cryptography", "Win32_System_WinRT", "Storage_Streams", "Win32_Security", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_ProcessStatus", "Win32_System_Threading", "UI_Notifications", "Data_Xml_Dom", "Win32_System_Console"] }
+windows = { version = "0.62", features = ["System_UserProfile", "Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Security_Credentials", "Foundation", "Security_Credentials", "Security_Credentials_UI", "Security_Cryptography", "Win32_System_WinRT", "Storage_Streams", "Win32_Security", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_ProcessStatus", "Win32_System_Threading", "UI_Notifications", "Data_Xml_Dom", "Win32_System_Console", "Win32_System_Pipes", "Win32_System_RemoteDesktop"] }
 # The command line's help (`cli.rs`) adds `Win32_System_Console`: a release build has no console and attaches to its parent's.
+# The pipe a line is handed over on (`serve.rs`) adds `Win32_System_Pipes` and `Win32_System_RemoteDesktop`: whose program is behind it.
 # The toast (`toast.rs`): `UI_Notifications` and `Data_Xml_Dom` (the windows crate above) show it; `windows-registry` writes its identity under HKCU Software Classes AppUserModelId, at the version already in the lock file.
 windows-registry = "0.6"
 

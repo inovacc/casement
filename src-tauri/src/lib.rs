@@ -583,8 +583,8 @@ pub fn run() {
     if let Some(code) = release_manifest::command_line(std::env::args().skip(1)) {
         std::process::exit(code);
     }
-    // A start that carries a command is a client: it makes sure a Casement serves before it hands the command over, and
-    // starts `casement serve` when none does (`serve.rs`, BACKLOG B-150).
+    // A start that carries a command is a client: it hands the command to the Casement that serves, starts `casement serve` when
+    // none does, and ends here (`serve.rs`, BACKLOG B-150).
     if let Some(code) = serve::ensure(std::env::args().skip(1)) {
         std::process::exit(code);
     }
@@ -594,6 +594,7 @@ pub fn run() {
     // One thread takes the second starts, in the order they arrive (`second_instance`).
     let (arrived, arrivals) = std::sync::mpsc::channel::<(AppHandle, Vec<String>, String)>();
     std::thread::spawn(move || arrivals.into_iter().for_each(|(app, args, folder)| second_instance(&app, args, folder)));
+    let lines = arrived.clone();
     tauri::Builder::default()
         // One instance (registered first, as the plugin asks): a second start hands its arguments to the first and ends
         // without making a window. The first shows its main window, hidden to the tray or not, takes it out of the taskbar
@@ -830,8 +831,12 @@ pub fn run() {
                 std::process::exit(code);
             }
             // This is the first instance: its clients are told from here that it is starting, and "serve ok" only once the
-            // start is over (`serve.rs`).
-            serve::listen();
+            // start is over (`serve.rs`). The lines they hand over join the second starts, in the order they arrive.
+            let handle = app.handle().clone();
+            serve::listen(move |args| {
+                let args = std::iter::once(String::new()).chain(args).collect();
+                lines.send((handle.clone(), args, String::new())).is_ok()
+            });
             // The desktop hand is lazy: its process-wide input hooks exist only during Lumi session debug.
             #[cfg(windows)]
             app.manage(hand_lumi::DebugState::default());
