@@ -43,7 +43,7 @@ pub(crate) fn on_site(url: &Url, domain: &str) -> bool {
 /// password to fill"). Among equals, the first listed.
 pub(crate) fn entry_for<'a>(rows: &'a [Listed], url: &Url, app: Option<&str>) -> Option<&'a Listed> {
     let mut best: Option<(&Listed, usize)> = None;
-    for r in rows.iter().filter(|r| matches!(r.kind, "fields" | "login" | "form")) {
+    for r in rows.iter().filter(|r| matches!(r.kind, "fields" | "login" | "form") && !r.waits_for(&["password"])) {
         let Some(t) = target_of(&r.name) else {
             continue;
         };
@@ -334,7 +334,7 @@ pub(crate) fn loaded(app: &AppHandle, tab: u32, page_label: &str, url: &Url) {
         // nothing into the bank's page. With no entry for that bank yet, Lumi's panel offers the form, once per bank in this run.
         if let Some(bank) = application.as_deref().and_then(crate::apps::find).filter(|a| a.category == "banking") {
             let entry = format!("site:{}", bank.profile);
-            if app.state::<Vaults>().vault.is_some() && !rows.iter().any(|r| r.name == entry) {
+            if app.state::<Vaults>().vault.is_some() && !rows.iter().any(|r| r.name == entry && !r.waits_for(&["agency", "account"])) {
                 let mut noted = NOTED.lock().unwrap_or_else(PoisonError::into_inner);
                 if !noted.contains(&entry) {
                     eprintln!("vault: bank form offered in Lumi: {entry}");
@@ -440,6 +440,13 @@ fn offer_save(app: &AppHandle, tab: u32, host: &str) {
 /// `/vault use <n>`: the entry's application opened (or selected), or its site opened in the browser; its page's load fills it.
 pub(crate) fn open_target(app: &AppHandle, entry: &Listed) -> Result<String, String> {
     let target = target_of(&entry.name).ok_or_else(|| format!("{} names no site or application.", entry.name))?;
+    if entry.waits_for(&["password"]) {
+        return Err(format!(
+            "{} is still to be completed: {}. /vault add {target} opens its form.",
+            entry.name,
+            entry.to_complete.join(", ")
+        ));
+    }
     let application = crate::apps::APPS
         .iter()
         .find(|a| a.id == target || a.start.and_then(|s| Url::parse(s).ok()).is_some_and(|u| target.contains('.') && on_site(&u, target)));
@@ -496,7 +503,7 @@ mod tests {
     }
 
     fn row(group: &str, name: &str) -> Listed {
-        Listed { group: group.into(), name: name.into(), kind: "fields", modified: 0 }
+        Listed { group: group.into(), name: name.into(), kind: "fields", modified: 0, to_complete: Vec::new() }
     }
     fn url(s: &str) -> Url {
         Url::parse(s).unwrap()
@@ -526,6 +533,12 @@ mod tests {
         assert_eq!(entry_for(&rows, &auth, None).map(|r| r.name.as_str()), Some("site:sellerdash.picpay.com"));
         let loans = url("https://meus-emprestimos.picpay.com/");
         assert_eq!(entry_for(&rows, &loans, None).map(|r| r.name.as_str()), Some("site:picpay.com"));
+        // An entry whose password the person has not written yet is as if it were not there; one that waits for the user name is not.
+        let mut waiting = rows.clone();
+        waiting[1].to_complete = vec!["username".into(), "password".into()];
+        assert_eq!(entry_for(&waiting, &auth, None).map(|r| r.name.as_str()), Some("site:picpay.com"));
+        waiting[1].to_complete = vec!["username".into()];
+        assert_eq!(entry_for(&waiting, &auth, None).map(|r| r.name.as_str()), Some("site:sellerdash.picpay.com"));
     }
 
     #[test]

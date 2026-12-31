@@ -16,7 +16,8 @@ use safe::storage::vault::{
     CancellationToken, CipherChoice, CommitOptions, Compression, CreateOptions, KdfChoice, KeyMaterial, KeyProvider, KeyRequest,
 };
 use safe::storage::{
-    EntryPageRequest, FieldValue, Limits, NewSecret, OpenOptions, SafeError, SafeVault, SecretPatch, SecretRemoval, SecretString,
+    EntryPageRequest, FieldValue, Limits, NewSecret, OpenOptions, PasswordOptions, SafeError, SafeVault, SecretPatch, SecretRemoval,
+    SecretString,
 };
 use std::collections::BTreeMap;
 use std::fmt;
@@ -27,6 +28,9 @@ use zeroize::{Zeroize, Zeroizing};
 
 /// The group of the vault file that holds one entry per site.
 const GROUP: &str = "sites";
+/// The field of an entry made by [`Vault::draft`] that names, between commas, the fields whose value was made up and that the person has
+/// not written yet.
+const TO_COMPLETE: &str = "to-complete";
 /// Longest site or field id.
 const MAX_ID: usize = 48;
 
@@ -98,6 +102,14 @@ pub struct Entry {
     pub at: i64,
 }
 
+/// The fields of an entry whose value was made up ([`TO_COMPLETE`]).
+fn made_up_in(fields: &BTreeMap<String, FieldValue>) -> Vec<String> {
+    match fields.get(TO_COMPLETE) {
+        Some(FieldValue::Plain(names)) => names.split(',').map(str::to_owned).collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// One row of [`Vault::catalogue`]: where it is, what it is called, what it holds and when it changed. No value.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Listed {
@@ -109,6 +121,15 @@ pub struct Listed {
     pub kind: &'static str,
     /// Modification time, Unix seconds UTC.
     pub modified: i64,
+    /// The fields the person has still to write: their value was made up ([`Vault::draft`]) and is never read.
+    pub to_complete: Vec<String>,
+}
+
+impl Listed {
+    /// Whether one of `fields` is still to be written by the person.
+    pub fn waits_for(&self, fields: &[&str]) -> bool {
+        self.to_complete.iter().any(|f| fields.contains(&f.as_str()))
+    }
 }
 
 /// A setup begun: the 24 words and the three positions the person must type back (K-4). It holds the words in a wipe-on-drop
@@ -643,7 +664,14 @@ impl Vault {
             let mut secrets = vault.secrets()?;
             match secrets.find_by_path(&[GROUP], resource) {
                 Ok(id) => {
+                    let made_up = made_up_in(&secrets.get(id)?.fields);
+                    let left: Vec<&str> = made_up.iter().map(String::as_str).filter(|m| !fields.iter().any(|(f, _)| f == m)).collect();
                     let mut patch = SecretPatch::new();
+                    if left.is_empty() && !made_up.is_empty() {
+                        patch = patch.remove_field(TO_COMPLETE);
+                    } else if !left.is_empty() {
+                        patch = patch.set_field(TO_COMPLETE, FieldValue::Plain(left.join(",")));
+                    }
                     for (field, value) in fields {
                         patch = patch.set_field(field, stored(value));
                     }
@@ -658,6 +686,41 @@ impl Vault {
                 }
                 Err(e) => Err(e),
             }?;
+        }
+        Self::commit(&mut vault)
+    }
+
+    /// Makes the entry `resource` for the person to complete: each of `fields` gets a made-up value, and the entry says which they are. No
+    /// made-up value is ever read back ([`Self::get`], [`Self::login_of`]); one leaves the list when its field is written
+    /// ([`Self::put_entry`]).
+    ///
+    /// # Errors
+    /// `Invalid` for an id outside the rules, an empty or repeated field list, or an entry that exists; `NotSetUp`, `WrongKey`, or a file
+    /// failure.
+    pub fn draft(&self, resource: &str, fields: &[&str]) -> Result<(), VaultError> {
+        check_id(resource, "site")?;
+        for (i, field) in fields.iter().enumerate() {
+            check_id(field, "field")?;
+            if *field == TO_COMPLETE || fields[..i].contains(field) {
+                return Err(VaultError::Invalid("field"));
+            }
+        }
+        if fields.is_empty() {
+            return Err(VaultError::Invalid("field"));
+        }
+        let mut vault = self.open()?;
+        {
+            let mut secrets = vault.secrets()?;
+            match secrets.find_by_path(&[GROUP], resource) {
+                Ok(_) => return Err(VaultError::Invalid("site")),
+                Err(SafeError::NotFound(_)) => {}
+                Err(e) => return Err(e.into()),
+            }
+            let mut entry = NewSecret::new(resource).with_field(TO_COMPLETE, FieldValue::Plain(fields.join(",")));
+            for field in fields {
+                entry = entry.with_field(field, FieldValue::Protected(secrets.generate_password(&PasswordOptions::default())?));
+            }
+            secrets.create(&[GROUP], entry, true)?;
         }
         Self::commit(&mut vault)
     }
@@ -781,7 +844,8 @@ impl Vault {
             } else {
                 "note"
             };
-            rows.push(Listed { group: r.group_path.join("/"), name: r.title, kind, modified: r.modified });
+            let to_complete = made_up_in(&r.fields);
+            rows.push(Listed { group: r.group_path.join("/"), name: r.title, kind, modified: r.modified, to_complete });
         }
         rows.sort_by(|a, b| (&a.group, &a.name).cmp(&(&b.group, &b.name)));
         Ok(rows)
@@ -792,7 +856,7 @@ impl Vault {
     /// value is wiped on drop; neither leaves the host.
     ///
     /// # Errors
-    /// `NotFound` when the entry is gone or holds no password; `NotSetUp`, `WrongKey`, or a file failure.
+    /// `NotFound` when the entry is gone or holds no password, or only a made-up one; `NotSetUp`, `WrongKey`, or a file failure.
     pub fn login_of(&self, listed: &Listed) -> Result<(Option<Secret>, Secret), VaultError> {
         let mut vault = self.open()?;
         let secrets = vault.secrets()?;
@@ -803,7 +867,9 @@ impl Vault {
             Err(e) => return Err(e.into()),
         };
         let r = secrets.get(id)?;
+        let made_up = made_up_in(&r.fields);
         let field = |name: &str| match r.fields.get(name) {
+            _ if made_up.iter().any(|m| m == name) => None,
             Some(FieldValue::Protected(v)) => Some(Secret::new(v.expose().to_owned())),
             Some(FieldValue::Plain(v)) => Some(Secret::new(v.clone())),
             _ => None,
@@ -856,7 +922,7 @@ impl Vault {
     /// One stored value, wiped on drop.
     ///
     /// # Errors
-    /// `NotFound` when the site or the field is not stored; `NotSetUp`, `WrongKey`, or a file failure.
+    /// `NotFound` when the site or the field is not stored, or only with a made-up value; `NotSetUp`, `WrongKey`, or a file failure.
     pub fn get(&self, site: &str, field: &str) -> Result<Secret, VaultError> {
         check_id(site, "site")?;
         check_id(field, "field")?;
@@ -867,7 +933,11 @@ impl Vault {
             Err(SafeError::NotFound(_)) => return Err(VaultError::NotFound),
             Err(e) => return Err(e.into()),
         };
-        match secrets.get(id)?.fields.get(field) {
+        let r = secrets.get(id)?;
+        if made_up_in(&r.fields).iter().any(|m| m == field) {
+            return Err(VaultError::NotFound);
+        }
+        match r.fields.get(field) {
             Some(FieldValue::Protected(value)) => Ok(Secret::new(value.expose().to_owned())),
             Some(FieldValue::Plain(value)) => Ok(Secret::new(value.clone())),
             _ => Err(VaultError::NotFound),
@@ -1028,6 +1098,35 @@ mod tests {
         assert_eq!(vault.resolve("[secret:r0123abcd]").unwrap_err(), VaultError::ReferenceGone);
         assert_eq!(vault.resolve("not a reference!").unwrap_err(), VaultError::Invalid("reference"));
         assert_eq!(vault.list().expect("list").len(), 1);
+    }
+
+    /// BACKLOG B-160.
+    #[test]
+    fn a_made_up_value_is_never_read_back_and_leaves_the_list_when_its_field_is_written() {
+        let (_dir, _store, vault) = fixture();
+        set_up(&vault);
+        let entry = "site:portal.test";
+        vault.draft(entry, &["username", "password"]).expect("draft");
+        let row = || vault.catalogue().expect("catalogue").into_iter().find(|r| r.name == entry).expect("the entry");
+        assert_eq!(row().to_complete, ["username", "password"]);
+        assert!(matches!(vault.get(entry, "password"), Err(VaultError::NotFound)));
+        assert!(matches!(vault.login_of(&row()), Err(VaultError::NotFound)));
+        let raw = raw_entries(&vault).into_iter().find(|(name, _)| name == entry).expect("the entry").1;
+        assert!(raw["username"].len() == 32 && raw["password"].len() == 32 && raw["username"] != raw["password"]);
+        assert!(matches!(vault.draft(entry, &["password"]), Err(VaultError::Invalid("site"))));
+        let refused: [&[&str]; 4] = [&[], &["password", "password"], &["Senha"], &[TO_COMPLETE]];
+        for wrong in refused {
+            assert!(vault.draft("site:other.test", wrong).is_err(), "{wrong:?}");
+        }
+
+        let own = made_up("p");
+        vault.put(entry, "password", &own).expect("put");
+        assert_eq!(row().to_complete, ["username"]);
+        let (user, password) = vault.login_of(&row()).expect("login");
+        assert!(user.is_none() && password.expose() == own.expose());
+        vault.put(entry, "username", &made_up("u")).expect("put");
+        assert!(row().to_complete.is_empty() && vault.login_of(&row()).expect("login").0.is_some());
+        assert_eq!(vault.has(entry).expect("has"), ["password", "username"]);
     }
 
     #[test]
