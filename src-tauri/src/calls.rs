@@ -757,20 +757,17 @@ fn store(broker: &Broker, rows: &[Row]) -> Result<(), String> {
 /// Takes out of the forms kept before 2026-12-31 what was typed in them (BUGS `B-typed-access-code-kept-with-the-calls`). It is not a
 /// migration: that would first copy the file, with the values in it. To be removed once no such call is left ([`KEEP_DAYS`]).
 fn forget_typed(broker: &Broker) -> Result<(), String> {
-    let gone = broker.shell_write(DOMAIN, &format!("calls-{}", crate::history::stamp(Utc::now())), "calls.typed_removed", |conn| {
+    broker.shell_write(DOMAIN, &format!("calls-{}", crate::history::stamp(Utc::now())), "calls.typed_removed", |conn| {
         let typed = "kind = 'Document' AND (request_body IS NOT NULL OR method = 'POST') AND instr(note, ?1) = 0";
         let gone = "request_body = NULL, response_body = NULL, note = ?1 || CASE note WHEN '' THEN '' ELSE '; ' || note END";
         // The bytes are overwritten with zeros, not only given back to the file.
         conn.pragma_update(None, "secure_delete", "ON").map_err(|e| e.to_string())?;
         let done = conn.execute(&format!("UPDATE page_call SET {gone} WHERE {typed}"), params![FORM]);
         conn.pragma_update(None, "secure_delete", "OFF").map_err(|e| e.to_string())?;
-        done.map(|n| (n, n as u64)).map_err(|e| e.to_string())
+        done.map(|n| ((), n as u64)).map_err(|e| e.to_string())
     })?;
-    // The log written before the file may still hold the page as it was.
-    if gone > 0 {
-        broker.empty_log(DOMAIN)?;
-    }
-    Ok(())
+    // The log written before the file may still hold the page as it was. At every start: a reader may have kept it in use at the last.
+    broker.empty_log(DOMAIN)
 }
 
 /// Removes the calls older than [`KEEP_DAYS`], and the oldest ones past [`KEEP_BYTES`].
