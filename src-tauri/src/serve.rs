@@ -96,6 +96,10 @@ const ANSWER_WAIT: Duration = Duration::from_secs(20);
 #[cfg(windows)]
 const LOOK_EVERY: Duration = Duration::from_millis(300);
 
+/// The pause before a busy pipe is tried again.
+#[cfg(windows)]
+const BUSY_PAUSE: Duration = Duration::from_millis(20);
+
 /// Windows' "all pipe instances are busy": a server is there and is answering another client.
 #[cfg(windows)]
 const PIPE_BUSY: i32 = 231;
@@ -121,22 +125,27 @@ pub(crate) fn listen(_take: impl Fn(Vec<String>) -> bool + Send + Sync + 'static
 #[cfg(windows)]
 async fn answer_clients(name: String, take: std::sync::Arc<impl Fn(Vec<String>) -> bool + Send + Sync + 'static>) {
     use tokio::net::windows::named_pipe::ServerOptions;
-    let mut first = true;
+    let mut free = match ServerOptions::new().first_pipe_instance(true).create(&name) {
+        Ok(pipe) => pipe,
+        Err(e) => {
+            eprintln!("serve: the health pipe could not be made, clients will not find this Casement: {e}");
+            return;
+        }
+    };
     loop {
-        let pipe = match ServerOptions::new().first_pipe_instance(first).create(&name) {
-            Ok(pipe) => pipe,
-            Err(e) if first => {
-                eprintln!("serve: the health pipe could not be made, clients will not find this Casement: {e}");
-                return;
-            }
-            Err(e) => {
-                eprintln!("serve: the pipe could not be made for the next client: {e}");
-                tokio::time::sleep(Duration::from_secs(1)).await;
-                continue;
+        let came = free.connect().await;
+        // The next one is there before this client is answered and gone: with none, a client would read that no Casement is open.
+        let next = loop {
+            match ServerOptions::new().create(&name) {
+                Ok(next) => break next,
+                Err(e) => {
+                    eprintln!("serve: the pipe could not be made for the next client: {e}");
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
             }
         };
-        first = false;
-        if pipe.connect().await.is_err() {
+        let pipe = std::mem::replace(&mut free, next);
+        if came.is_err() {
             continue;
         }
         let take = std::sync::Arc::clone(&take);
@@ -218,11 +227,16 @@ fn offer(name: &str, request: &[u8], sending: &AtomicBool) -> Handed {
     /// Windows' `SECURITY_IDENTIFICATION`: the other side may see who asks and cannot act as them.
     const IDENTIFICATION: u32 = 0x0001_0000;
 
-    let opened = std::fs::OpenOptions::new().read(true).write(true).security_qos_flags(IDENTIFICATION).open(name);
-    let mut pipe = match opened {
-        Ok(pipe) => pipe,
-        Err(e) if e.raw_os_error() == Some(PIPE_BUSY) => return Handed::Not(Health::Serving),
-        Err(_) => return Handed::Not(Health::Silent),
+    let began = Instant::now();
+    let mut pipe = loop {
+        match std::fs::OpenOptions::new().read(true).write(true).security_qos_flags(IDENTIFICATION).open(name) {
+            Ok(pipe) => break pipe,
+            // Another client came first: the next place on the pipe is made in a moment. Given up, the line would go the older way,
+            // which does not say whether Casement has it.
+            Err(e) if e.raw_os_error() == Some(PIPE_BUSY) && began.elapsed() < ANSWER_WAIT => std::thread::sleep(BUSY_PAUSE),
+            Err(e) if e.raw_os_error() == Some(PIPE_BUSY) => return Handed::Not(Health::Serving),
+            Err(_) => return Handed::Not(Health::Silent),
+        }
     };
     if !of_this_session(&pipe) {
         return Handed::Not(Health::Silent);
