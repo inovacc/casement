@@ -63,11 +63,11 @@ describe("the card of one value for a page", () => {
   });
 
   it("says in words why the page did not take it, and keeps no value", async () => {
-    vi.mocked(invoke).mockRejectedValueOnce("value.page_changed");
+    vi.mocked(invoke).mockRejectedValueOnce("companion.value_page_changed");
     await write("made-up-1");
     await press(t.put);
     expect(card()).toBeNull();
-    expect(document.body.textContent).toContain(t.ended["value.page_changed"]);
+    expect(document.body.textContent).toContain(t.ended["companion.value_page_changed"]);
     expect(document.body.innerHTML).not.toContain("made-up-1");
   });
 

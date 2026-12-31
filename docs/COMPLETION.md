@@ -1,8 +1,8 @@
 # Casement: lo hecho y lo que falta
 
-<!-- rev:022 (RFC 3339) 2026-12-31T05:11:13Z -->
+<!-- rev:023 (RFC 3339) 2026-12-31T05:30:12Z -->
 
-**Dónde está el trabajo:** Lumi 3.0 dentro de Casement. En `main`: las imágenes adjuntas (C-05), las aplicaciones con `@` (C-07), los agentes, también crearlos y borrarlos (C-08), la voz sin una grabación real (C-06), el arranque desde la línea de comandos, leer pestañas por su número, las pestañas que nadie usa se duermen (C-23), el clic derecho y su cita aparte de las palabras de la persona (C-24), lo que se escribe en un formulario no se guarda (C-25), las entradas provisionales del cofre (C-27) y el campo que solo rellena la persona, desde el panel (C-26). Falta de C-26: el teléfono. En marcha: las pruebas en una máquina limpia; las piezas de esta lista desde C-23 no se han visto en una ventana.
+**Dónde está el trabajo:** Lumi 3.0 dentro de Casement. En `main`: las imágenes adjuntas (C-05), las aplicaciones con `@` (C-07), los agentes, también crearlos y borrarlos (C-08), la voz sin una grabación real (C-06), el arranque desde la línea de comandos, leer pestañas por su número, las pestañas que nadie usa se duermen (C-23), el clic derecho y su cita aparte de las palabras de la persona (C-24), lo que se escribe en un formulario no se guarda (C-25), las entradas provisionales del cofre (C-27) y el campo que solo rellena la persona, desde el panel (C-26). Escrito y sin probar: ese mismo campo desde el teléfono, apagado hasta que se prueben sus casos. En marcha: las pruebas en una máquina limpia; las piezas de esta lista desde C-23 no se han visto en una ventana.
 
 ## Request
 
@@ -47,7 +47,7 @@ Las líneas de *Lumi 3.0* y de *Instalación y prueba* tachadas, `task check` co
 - [ ] **C-23 · BACKLOG B-156** (agent) las pestañas que nadie usa se duermen y después cierran su página, y vuelven al usarlas — done-signal: en la máquina limpia una pestaña se duerme, baja la memoria, despierta al leerla o al pulsarla, y lo escrito en una página no se pierde — PR 150
 - [ ] **C-24 · BACKLOG B-158** (agent) el clic derecho de cualquier página trae las herramientas de Casement: enviar a Lumi, copiar referencia, copiar para una IA, copiar para Teams — done-signal: en la máquina limpia el grupo sale sobre un texto marcado, un enlace y la página, cada copia pegada lleva el texto y su origen, y Lumi muestra la cita sin enviarla — PR 151; la cita aparte de las palabras de la persona, PR 152
 - [ ] **C-25 · BUGS B-typed-access-code-kept-with-the-calls** (agent) lo que una persona escribe en el formulario de una página no queda guardado con las llamadas — done-signal: un formulario enviado se ve en `/calls show` con los nombres de sus campos y sin ningún valor
-- [ ] **C-26 · BACKLOG B-159** (agent) la persona escribe un dato sensible o un código de un solo uso en Casement o en el teléfono, llega al campo de la página y no queda en ningún archivo; escrito desde el panel (`/tab ask`), falta el teléfono — done-signal: el de B-159
+- [ ] **C-26 · BACKLOG B-159** (agent) la persona escribe un dato sensible o un código de un solo uso en Casement o en el teléfono, llega al campo de la página y no queda en ningún archivo; escrito desde el panel (`/tab ask`) y desde el teléfono (`/companion values on`, apagado), sin verlo en una ventana — done-signal: el de B-159 y los casos C-26.92-1 a -5 de la especificación
 - [ ] **C-27 · BACKLOG B-160** (agent) `/vault draft` crea en el cofre la entrada de cada sitio con valores inventados que la persona cambia después — done-signal: el de B-160
 
 ## Out of complete
