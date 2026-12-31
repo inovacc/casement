@@ -25,6 +25,8 @@ export type TabInfo = {
   locked: boolean;
   /** How many unread the page's title says (`src-tauri/src/unread.rs`); 0 when there is none, the app reads no count, or the tab is locked. */
   unread: number;
+  /** Nobody uses it: its page sleeps or was closed, and comes back when the tab is pressed (`src-tauri/src/rest.rs`). */
+  resting: boolean;
 };
 export type TabsView = { tabs: TabInfo[]; active: number };
 type HomeLayout = { shown: boolean; right: number };
@@ -78,7 +80,7 @@ export async function startTabs(onChange: (view: TabsView) => void, onError: (me
     list.replaceChildren(
       ...view.tabs.map((tab) => {
         const on = tab.id === view.active;
-        const wrap = el("div", "tabs__tab" + (on ? " tabs__tab--active" : ""));
+        const wrap = el("div", "tabs__tab" + (on ? " tabs__tab--active" : tab.resting ? " tabs__tab--resting" : ""));
         const select = el("button", "tabs__select", tab.title);
         select.type = "button";
         select.setAttribute("role", "tab");

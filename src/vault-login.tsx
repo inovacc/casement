@@ -11,6 +11,9 @@ import { useEffect, useRef, useState, type ReactElement } from "react";
 import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { inWords } from "./errors";
+import { hostLocale } from "./host-texts";
+import { cardOpens, useOneCard } from "./one-card";
+import { VAULT } from "./vault-texts";
 
 const OPEN = "casement-vault-login";
 
@@ -29,6 +32,7 @@ export function openVaultBank(bank: Bank): void {
 }
 
 export function VaultLogin() {
+  const t = VAULT[hostLocale()];
   const [asked, setAsked] = useState<Asked | null>(null);
   const [info, setInfo] = useState("");
   const [busy, setBusy] = useState(false);
@@ -41,8 +45,15 @@ export function VaultLogin() {
   const site = asked?.site ?? null;
   const bank = asked?.bank;
 
+  const secrets = [user, pass, agency, account, check];
+  const close = () => {
+    for (const box of secrets) if (box.current) box.current.value = "";
+    setAsked(null);
+  };
+  useOneCard("vault", close);
+
   useEffect(() => {
-    const on = (e: Event) => { setAsked((e as CustomEvent<Asked>).detail); setInfo(""); };
+    const on = (e: Event) => { cardOpens("vault"); setAsked((e as CustomEvent<Asked>).detail); setInfo(""); };
     window.addEventListener(OPEN, on);
     return () => window.removeEventListener(OPEN, on);
   }, []);
@@ -67,13 +78,8 @@ export function VaultLogin() {
   // Drawn as the last card of the message list, styled as an app note, so it reads as part of the chat.
   const list = document.querySelector(".lumi-messages");
   const place = (node: ReactElement) => (list ? createPortal(node, list) : node);
-  if (site === null) return info ? place(<div className="lumi-msg lumi-msg--lumi vault-login"><span className="lumi-local__mark">From the app, not from the AI</span><p className="lumi-local__text">{info}</p></div>) : null;
-  const secrets = [user, pass, agency, account, check];
-  const close = () => {
-    for (const box of secrets) if (box.current) box.current.value = "";
-    setAsked(null);
-  };
-  const send = async (command: string, args: Record<string, string>) => {
+  if (site === null) return info ? place(<div className="lumi-msg lumi-msg--lumi vault-login"><span className="lumi-local__mark">{t.mark}</span><p className="lumi-local__text">{info}</p></div>) : null;
+   const send = async (command: string, args: Record<string, string>) => {
     setBusy(true);
     try {
       const said = await invoke<string>(command, args);
@@ -91,36 +97,36 @@ export function VaultLogin() {
     if (bank) {
       const a = agency.current?.value.trim() ?? "";
       const c = account.current?.value.trim() ?? "";
-      if (!a || !c) { setInfo("Write the agency and the account."); return; }
+      if (!a || !c) { setInfo(t.needsBank); return; }
       await send("vault_bank_save", { bank: bank.id, agency: a, account: c, digits: pass.current?.value ?? "", verification: check.current?.value ?? "" });
       return;
     }
     const where = page.current?.value.trim() ?? "";
-    if (!where) { setInfo("Write the page: the address of the site."); return; }
+    if (!where) { setInfo(t.needsPage); return; }
     const password = pass.current?.value ?? "";
-    if (!password) { setInfo("Write the password."); return; }
+    if (!password) { setInfo(t.needsPassword); return; }
     await send("vault_login_save", { site: where, username: user.current?.value ?? "", password });
   };
 
   return (
     place(<form className="lumi-msg lumi-msg--lumi vault-login" autoComplete="off" onSubmit={(e) => { e.preventDefault(); void save(); }}>
-      <span className="lumi-local__mark">From the app, not from the AI</span>
-      <div className="vault-login__title">{bank ? "Vault: save this bank's access" : "Vault: add a login"}</div>
-      <label>{bank ? "Bank" : "Page"} <input ref={page} className="vault-login__field" type="text" autoComplete="off" spellCheck={false} readOnly={!!bank} placeholder="address of the site" /></label>
-      <div className="vault-login__note">Typed here, kept by Casement's vault: never sent to Lumi, the model, the chat or a log.</div>
+      <span className="lumi-local__mark">{t.mark}</span>
+      <div className="vault-login__title">{bank ? t.bankTitle : t.loginTitle}</div>
+      <label>{bank ? t.bank : t.page} <input ref={page} className="vault-login__field" type="text" autoComplete="off" spellCheck={false} readOnly={!!bank} placeholder={t.pageHint} /></label>
+      <div className="vault-login__note">{t.kept}</div>
       {bank ? (<>
-        <label>Agency (agência) <input ref={agency} className="vault-login__field" type="text" inputMode="numeric" autoComplete="off" spellCheck={false} /></label>
-        <label>Account (conta) <input ref={account} className="vault-login__field" type="text" inputMode="numeric" autoComplete="off" spellCheck={false} /></label>
-        <label>Password digits (dígitos da senha) <input ref={pass} className="vault-login__field" type="password" inputMode="numeric" autoComplete="new-password" /></label>
-        <label>Verification key (chave de verificação) <input ref={check} className="vault-login__field" type="password" autoComplete="new-password" /></label>
+        <label>{t.agency} <input ref={agency} className="vault-login__field" type="text" inputMode="numeric" autoComplete="off" spellCheck={false} /></label>
+        <label>{t.account} <input ref={account} className="vault-login__field" type="text" inputMode="numeric" autoComplete="off" spellCheck={false} /></label>
+        <label>{t.digits} <input ref={pass} className="vault-login__field" type="password" inputMode="numeric" autoComplete="new-password" /></label>
+        <label>{t.verification} <input ref={check} className="vault-login__field" type="password" autoComplete="new-password" /></label>
       </>) : (<>
-        <label>User name <input ref={user} className="vault-login__field" type="text" autoComplete="off" spellCheck={false} /></label>
-        <label>Password <input ref={pass} className="vault-login__field" type="password" autoComplete="new-password" /></label>
+        <label>{t.user} <input ref={user} className="vault-login__field" type="text" autoComplete="off" spellCheck={false} /></label>
+        <label>{t.password} <input ref={pass} className="vault-login__field" type="password" autoComplete="new-password" /></label>
       </>)}
       {info && <div className="vault-login__info">{info}</div>}
       <div className="vault-login__buttons">
-        <button type="button" className="lumi-btn" onClick={close} disabled={busy}>{bank ? "Not now" : "Cancel"}</button>
-        <button type="submit" className="lumi-btn lumi-btn--accent" disabled={busy}>Save in the vault</button>
+        <button type="button" className="lumi-btn" onClick={close} disabled={busy}>{bank ? t.notNow : t.cancel}</button>
+        <button type="submit" className="lumi-btn lumi-btn--accent" disabled={busy}>{t.save}</button>
       </div>
     </form>)
   );
