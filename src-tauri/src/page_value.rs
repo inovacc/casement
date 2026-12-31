@@ -125,6 +125,19 @@ pub(crate) fn holds(tab: u32) -> bool {
     typed().get(&tab).is_some_and(|t| t.gone.is_none())
 }
 
+/// Refuses a read of the page webview `label` while it holds such a value.
+pub(crate) fn may_read(label: &str) -> Result<(), String> {
+    match tab_of(label) {
+        Some(tab) if holds(tab) => Err(WITHHELD.to_owned()),
+        _ => Ok(()),
+    }
+}
+
+/// The tab of a page webview, from its label.
+fn tab_of(label: &str) -> Option<u32> {
+    label.strip_prefix("page-")?.parse().ok()
+}
+
 /// Whether the address of the page in `tab` is told without its query: the document that holds the value, and the one after it.
 pub(crate) fn bare(tab: u32) -> bool {
     typed().get(&tab).is_some_and(|t| !t.later)
@@ -279,14 +292,14 @@ pub(crate) async fn tab_ask(args: String, app: AppHandle) -> Result<String, Stri
     let (target, kind, selector) = asked(&args)?;
     // Also a page that holds a value already: a code is often asked in the document where the password was written.
     let page = crate::tabs::page_for_typed(&app, target).await?;
-    let tab = page.label().strip_prefix("page-").and_then(|id| id.parse::<u32>().ok()).ok_or(USAGE)?;
+    let tab = tab_of(page.label()).ok_or(USAGE)?;
     let url: Url = page.url().map_err(|e| e.to_string())?;
     let host = url.host_str().filter(|_| url.scheme() == "https").ok_or("Only a page over https is asked for.")?.to_owned();
     let key = format!("__casement{:016x}", rand::random::<u64>());
     let (address, label) = (url.to_string(), page.label().to_owned());
     let script = find_script(&address, selector, kind, &key);
     let answer =
-        tauri::async_runtime::spawn_blocking(move || crate::site_map::run::eval(&page, &script)).await.map_err(|e| e.to_string())??;
+        tauri::async_runtime::spawn_blocking(move || crate::site_map::run::read(&page, &script)).await.map_err(|e| e.to_string())??;
     let said = answer.get("said").and_then(serde_json::Value::as_str).unwrap_or_default();
     if said != "found" {
         return Err(not_found(said).to_owned());
@@ -405,6 +418,8 @@ mod tests {
         let at = Instant::now();
         typed().insert(tab, Typed::new(at));
         assert!(holds(tab) && bare(tab));
+        assert_eq!(may_read("page-4000001"), Err(WITHHELD.to_owned()));
+        assert_eq!((may_read("page-4000009"), may_read("lumi")), (Ok(()), Ok(())));
         let gone = at + Duration::from_secs(2);
         typed().get_mut(&tab).unwrap().next(gone);
         assert!(!holds(tab) && bare(tab));

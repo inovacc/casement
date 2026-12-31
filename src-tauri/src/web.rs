@@ -42,6 +42,7 @@ pub(crate) struct Page {
 }
 
 pub(crate) fn eval(page: &Webview, script: &str) -> Option<Value> {
+    crate::page_value::may_read(page.label()).ok()?;
     let (tx, rx) = mpsc::channel::<String>();
     page.eval_with_callback(script, move |json| {
         let _ = tx.send(json);

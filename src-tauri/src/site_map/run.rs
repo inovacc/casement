@@ -110,12 +110,18 @@ struct TabVisit {
 /// What `eval` answers when the page took the script and said nothing in the wait.
 pub(crate) const NO_ANSWER: &str = "the page did not answer";
 
+/// A page that holds a value the person typed through Casement answers nothing, also to a caller that had the page in hand before, and an
+/// answer that comes after it was typed is not given (`page_value.rs`).
 pub(crate) fn eval(page: &Webview, script: &str) -> Result<Value, String> {
+    crate::page_value::may_read(page.label())?;
     crate::rest::touch(page.label());
-    read(page, script)
+    let answer = read(page, script);
+    crate::page_value::may_read(page.label())?;
+    answer
 }
 
-/// [`eval`] for the look at an unused tab, which is no use of it (`rest.rs`).
+/// [`eval`] for the look at an unused tab, which is no use of it (`rest.rs`), and for the field the person is asked for: their scripts
+/// answer whether something is there, never what.
 pub(crate) fn read(page: &Webview, script: &str) -> Result<Value, String> {
     let (tx, rx) = mpsc::channel::<String>();
     page.eval_with_callback(script, move |json| {
@@ -446,6 +452,7 @@ pub(crate) fn screenshot(page: &Webview) -> Result<Vec<u8>, String> {
     use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
     use windows::core::HSTRING;
 
+    crate::page_value::may_read(page.label())?;
     let (tx, rx) = mpsc::channel::<Result<String, String>>();
     page.with_webview(move |platform| {
         // SAFETY: runs on the interface thread that owns the controller, which `with_webview` hands out live.
@@ -467,6 +474,7 @@ pub(crate) fn screenshot(page: &Webview) -> Result<Vec<u8>, String> {
     })
     .map_err(|e| e.to_string())?;
     let json = rx.recv_timeout(Duration::from_secs(10)).map_err(|_| "the screenshot did not come".to_owned())??;
+    crate::page_value::may_read(page.label())?;
     let value: Value = serde_json::from_str(&json).map_err(|e| e.to_string())?;
     let data = value.get("data").and_then(Value::as_str).ok_or("the screenshot has no data")?;
     base64::engine::general_purpose::STANDARD.decode(data).map_err(|e| e.to_string())

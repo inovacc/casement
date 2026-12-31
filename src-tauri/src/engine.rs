@@ -86,6 +86,9 @@ fn page_url_title(page: &Webview) -> Result<(String, String, String), ToolError>
 /// What the page webview says it is showing.
 fn read_page(page: &Webview, tab: u32, seen: impl FnOnce(&str) -> Option<Value>) -> Result<ReadOutput, ToolError> {
     let (url, title, text) = page_url_title(page)?;
+    if crate::page_value::holds(tab) {
+        return Err(ToolError::reason("page.withheld", crate::page_value::WITHHELD));
+    }
     // What the shell read itself of the page when it loaded (`page_context.rs`), for the address just read: the page's
     // own text, like the title.
     let seen = seen(&url);
