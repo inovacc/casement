@@ -458,7 +458,8 @@ mod tests {
                 std::thread::spawn(move || offered(&name, &args))
             })
             .collect();
-        assert!(clients.into_iter().all(|c| c.join().unwrap() == Handed::Taken));
+        let ended: Vec<_> = clients.into_iter().map(|c| c.join().unwrap()).collect();
+        assert!(ended.iter().all(|e| *e == Handed::Taken), "{ended:?}");
         let mut lines: Vec<String> = told.try_iter().map(|args| args[1].clone()).collect();
         lines.sort();
         assert_eq!(lines, (0..8).map(|n| format!("/tab url {n}")).collect::<Vec<_>>());

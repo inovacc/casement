@@ -230,6 +230,7 @@ fn told(asked: &Asked, found: &Found, read_at: &str) -> Value {
         "limits": [
             "of a message with no source, or whose source could not be read, only the addresses written in its text are listed",
             "a link that passes through a sender's click counter names the counter's site",
+            "a message left out of the archive that could not be read has no known day, so it is counted whatever the days asked",
             "what the mail service had already emptied from Spam and Trash is not here",
         ],
         "senders": found.senders.told(),
@@ -260,7 +261,10 @@ fn write(broker: &Broker, root: &Path, asked: &Asked, path: &Path) -> Result<Str
         words.push_str(&format!("\nOf {short} messages with no readable source only the addresses written in their text are listed."));
     }
     if found.left_out_not_read > 0 {
-        words.push_str(&format!("\n{} messages the archive left out could not be read.", found.left_out_not_read));
+        words.push_str(&format!(
+            "\n{} messages the archive left out could not be read, so their days are not known.",
+            found.left_out_not_read
+        ));
     }
     Ok(words)
 }
@@ -403,7 +407,8 @@ Message-ID: <{id}@x>\r\nDate: Fri, 20 Nov 2026 {hour}:00:00 +0000\r\nContent-Typ
         let found = read(&broker, &root, range(&Asked::default()), |_| {}).unwrap();
         assert_eq!((found.kept, found.source_not_read, found.left_out, found.left_out_not_read), (2, 2, 0, 2));
         assert_eq!(found.senders.0.len(), 2);
+        // A source that cannot be read has no known day, so it is told whatever the days asked.
         let empty = read(&broker, &root, (0, 1), |_| {}).unwrap();
-        assert_eq!((empty.kept, empty.left_out, empty.left_out_not_read), (0, 0, 0));
+        assert_eq!((empty.kept, empty.left_out, empty.left_out_not_read), (0, 0, 2));
     }
 }
