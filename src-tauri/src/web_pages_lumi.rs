@@ -203,10 +203,14 @@ impl AppToolsSelector {
     }
 
     pub(crate) fn routed(&self, route: &str, message: &str) -> bool {
+        self.chosen(route, message).iter().any(|id| id == ID)
+    }
+
+    /// The agents the engine routes `message` to.
+    pub(crate) fn chosen(&self, route: &str, message: &str) -> Vec<String> {
         let path = route.split('?').next().unwrap_or("/");
-        route_specialists(&self.specialists, path, message, self.slots, &mut CatalogueOrder)
-            .into_iter()
-            .any(|i| self.specialists[i].id == ID)
+        let picked = route_specialists(&self.specialists, path, message, self.slots, &mut CatalogueOrder);
+        picked.into_iter().map(|i| self.specialists[i].id.clone()).collect()
     }
 }
 

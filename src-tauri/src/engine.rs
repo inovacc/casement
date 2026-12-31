@@ -503,6 +503,8 @@ pub fn run(app: AppHandle, jobs: Receiver<Job>) {
             let _ = job.reply.send(failure(history::STEP_UNRECORDED));
             continue;
         };
+        // Who the question goes to, marked as working until it is answered (`team_live.rs`): the engine picks the same ones.
+        let answering = crate::team::Answering::begin(&selector.chosen("/", text));
         let mut steps = Recorder::new(store.clone(), episode.clone(), objects.clone()).showing(running.clone()).scripted(scripted.clone());
         let mut progress = |p: Progress| {
             let _ = app.emit_to("lumi", "lumi-progress", p.to_value());
@@ -582,6 +584,7 @@ pub fn run(app: AppHandle, jobs: Receiver<Job>) {
                 break (answer, failed);
             }
         };
+        answering.end(&app, failed.as_deref());
         // The episode's end: `done`, or `failed` with the code the turn answered. A write that fails leaves it with no end.
         let outcome = if failed.is_some() { "failed" } else { "done" };
         let _ = store.close_episode(&episode, outcome, failed.as_deref(), current.get(), chrono::Utc::now());

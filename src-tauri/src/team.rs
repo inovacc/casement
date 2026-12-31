@@ -101,6 +101,7 @@ pub(crate) struct Change {
     pub(crate) agent: String,
     pub(crate) archived: bool,
     pub(crate) at: String,
+    pub(crate) why: String,
 }
 
 /// An agent the person made, a deleted one too.
@@ -131,10 +132,10 @@ fn of_tool(tool: &str) -> Option<&'static Agent> {
 /// The latest change of every agent that ever changed.
 pub(crate) fn changes_in(conn: &Connection) -> Result<Vec<Change>, String> {
     let mut read = conn
-        .prepare("SELECT agent, to_state, at FROM agent_change WHERE seq IN (SELECT MAX(seq) FROM agent_change GROUP BY agent)")
+        .prepare("SELECT agent, to_state, at, reason FROM agent_change WHERE seq IN (SELECT MAX(seq) FROM agent_change GROUP BY agent)")
         .map_err(|e| e.to_string())?;
     let rows = read
-        .query_map([], |r| Ok(Change { agent: r.get(0)?, archived: r.get::<_, String>(1)? != ENABLED, at: r.get(2)? }))
+        .query_map([], |r| Ok(Change { agent: r.get(0)?, archived: r.get::<_, String>(1)? != ENABLED, at: r.get(2)?, why: r.get(3)? }))
         .map_err(|e| e.to_string())?;
     rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
 }
@@ -165,6 +166,37 @@ fn made_in(conn: &Connection) -> Result<Vec<Made>, String> {
         })
         .map_err(|e| e.to_string())?;
     rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+}
+
+/// An agent as the panel lists it: a built-in one, or one the person made and did not delete.
+pub(crate) struct Member {
+    pub(crate) id: String,
+    pub(crate) made: bool,
+    pub(crate) does: String,
+    pub(crate) application: Option<&'static str>,
+    /// The change that archived it, while it is archived.
+    pub(crate) archived: Option<Change>,
+}
+
+/// Every agent, in the order `/team` lists them.
+pub(crate) fn members_in(conn: &Connection) -> Result<Vec<Member>, String> {
+    let changes = changes_in(conn)?;
+    let archived = |id: &str| changes.iter().find(|c| c.agent == id && c.archived).cloned();
+    let own = AGENTS.iter().map(|a| Member {
+        id: a.id.to_owned(),
+        made: false,
+        does: a.does.to_owned(),
+        application: a.application,
+        archived: archived(a.id),
+    });
+    let made = made_in(conn)?.into_iter().filter(|m| m.deleted_at.is_none()).map(|m| Member {
+        archived: archived(&m.name),
+        does: first_line(&m.instruction),
+        id: m.name,
+        made: true,
+        application: None,
+    });
+    Ok(own.chain(made).collect())
 }
 
 /// The states and the made agents, read together.
@@ -265,24 +297,60 @@ pub(crate) fn in_turn(app: &AppHandle, built_in: &[Specialist]) -> (Vec<Speciali
     turn_of(&read, built_in)
 }
 
-/// The tools running now, by the agent that owns each.
-static WORKING: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+/// The step of an answer an agent was given a question for.
+const ANSWER: &str = "agent_answer";
+
+/// One thing an agent does now: one of its tools, or the answer of a question routed to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Work {
+    pub(crate) agent: String,
+    pub(crate) tool: String,
+    pub(crate) since: DateTime<Utc>,
+}
+
+/// What the agents do now.
+static WORKING: Mutex<Vec<Work>> = Mutex::new(Vec::new());
+
+/// What the agents do now.
+pub(crate) fn working() -> Vec<Work> {
+    WORKING.lock().unwrap_or_else(PoisonError::into_inner).clone()
+}
 
 /// An agent's mark of working; dropping it takes the mark away.
-struct Working(&'static str);
+struct Working(Work);
 
 impl Working {
-    fn begin(id: &'static str) -> Self {
-        WORKING.lock().unwrap_or_else(PoisonError::into_inner).push(id);
-        Self(id)
+    fn begin(agent: &str, tool: &str) -> Self {
+        let work = Work { agent: agent.to_owned(), tool: tool.to_owned(), since: Utc::now() };
+        WORKING.lock().unwrap_or_else(PoisonError::into_inner).push(work.clone());
+        crate::team_live::changed();
+        Self(work)
     }
 }
 
 impl Drop for Working {
     fn drop(&mut self) {
         let mut all = WORKING.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(i) = all.iter().position(|id| *id == self.0) {
+        if let Some(i) = all.iter().position(|work| *work == self.0) {
             all.remove(i);
+        }
+        drop(all);
+        crate::team_live::changed();
+    }
+}
+
+/// The agents a question was given to, marked as working until it is answered.
+pub(crate) struct Answering(Vec<Working>);
+
+impl Answering {
+    pub(crate) fn begin(agents: &[String]) -> Self {
+        Self(agents.iter().map(|id| Working::begin(id, ANSWER)).collect())
+    }
+
+    /// Keeps how the answer ended, `error` the code of a failure, and takes the marks away.
+    pub(crate) fn end(self, app: &AppHandle, error: Option<&str>) {
+        for mark in &self.0 {
+            crate::team_live::keep(app, &mark.0, error);
         }
     }
 }
@@ -290,26 +358,38 @@ impl Drop for Working {
 /// `entry` with its agent's brake: a call is refused while the agent is archived, one archived in the middle of a turn too, and
 /// the agent shows as working while the call runs. A tool that is no agent's is left as it is.
 pub(crate) fn guarded(app: &AppHandle, entry: Entry) -> Entry {
-    let app = app.clone();
-    guarded_by(entry, move |id| archived(&app).contains(&id))
+    let (app, kept) = (app.clone(), app.clone());
+    guarded_by(entry, move |id| archived(&app).contains(&id), move |work, error| crate::team_live::keep(&kept, work, error))
 }
 
-fn guarded_by(mut entry: Entry, rests: impl Fn(&str) -> bool + 'static) -> Entry {
+fn guarded_by(mut entry: Entry, rests: impl Fn(&str) -> bool + 'static, keep: impl Fn(&Work, Option<&str>) + 'static) -> Entry {
     let Some(agent) = of_tool(&entry.declaration.name) else { return entry };
+    let tool = entry.declaration.name.clone();
     entry.behavior = match entry.behavior {
-        Behavior::Read(read) => Behavior::Read(Box::new(move |scope, args| run_as(agent, rests(agent.id), || read(scope, args)))),
+        Behavior::Read(read) => {
+            Behavior::Read(Box::new(move |scope, args| run_as(agent, &tool, rests(agent.id), || read(scope, args), &keep)))
+        }
         other => other,
     };
     entry
 }
 
-/// Does `work` as `agent`, which shows as working meanwhile; refused, with nothing done, while it `rests`.
-fn run_as<T>(agent: &Agent, rests: bool, work: impl FnOnce() -> Result<T, ToolError>) -> Result<T, ToolError> {
+/// Does `work` with `tool` as `agent`, which shows as working meanwhile, and lets `keep` write how it ended; refused, with nothing
+/// done, while it `rests`.
+fn run_as<T>(
+    agent: &Agent,
+    tool: &str,
+    rests: bool,
+    work: impl FnOnce() -> Result<T, ToolError>,
+    keep: &impl Fn(&Work, Option<&str>),
+) -> Result<T, ToolError> {
     if rests {
         return Err(ToolError::reason(REFUSED, "this agent is archived and does nothing until the person brings it back"));
     }
-    let _working = Working::begin(agent.id);
-    work()
+    let mark = Working::begin(agent.id, tool);
+    let done = work();
+    keep(&mark.0, done.as_ref().err().map(|e| e.code.as_str()));
+    done
 }
 
 /// Archives the agent `id` or brings it back; `false` when it already was so, and then nothing is written.
@@ -327,6 +407,14 @@ fn set_archived(broker: &Broker, id: &str, archive: bool, why: &str, at: &str) -
         .map_err(|e| e.to_string())?;
         Ok((true, 1))
     })
+}
+
+/// [`set_archived`] for an agent named exactly, from the panel; an error when there is none.
+pub(crate) fn put_away(broker: &Broker, id: &str, archive: bool, at: &str) -> Result<(), String> {
+    if !broker.shell_read(DOMAIN, members_in)?.iter().any(|m| m.id == id) {
+        return Err(format!("no agent is named {id}"));
+    }
+    set_archived(broker, id, archive, "", at).map(|_| ())
 }
 
 /// The agent that `<name> for <words> [with <agents>]: <instruction>` asks for, or the sentence that says what is wrong with it.
@@ -543,8 +631,13 @@ fn answer(broker: &Broker, words: &str, working: &[&str], now: DateTime<Utc>, of
 #[tauri::command]
 pub(crate) async fn team_run(app: AppHandle, args: String) -> String {
     let offset = *chrono::Local::now().offset();
-    let working = WORKING.lock().unwrap_or_else(PoisonError::into_inner).clone();
-    let done = crate::app_state::blocking(app, move |broker| answer(broker, &args, &working, Utc::now(), offset)).await;
+    let working: Vec<String> = working().into_iter().map(|w| w.agent).collect();
+    let done = crate::app_state::blocking(app, move |broker| {
+        let working: Vec<&str> = working.iter().map(String::as_str).collect();
+        answer(broker, &args, &working, Utc::now(), offset)
+    })
+    .await;
+    crate::team_live::changed();
     done.unwrap_or_else(|e| format!("The agents could not be read or changed: {e}"))
 }
 
@@ -746,13 +839,22 @@ mod tests {
         let ran = std::cell::Cell::new(false);
         let call = || {
             ran.set(true);
-            Ok(WORKING.lock().unwrap().contains(&"instagram"))
+            Ok(working().iter().any(|w| w.agent == "instagram" && w.tool == "a_test_tool"))
         };
-        assert!(run_as(agent, true, call).is_err());
+        let kept = std::cell::RefCell::new(Vec::new());
+        let keep = |work: &Work, error: Option<&str>| kept.borrow_mut().push((work.tool.clone(), error.map(str::to_owned)));
+        assert!(run_as(agent, "a_test_tool", true, call, &keep).is_err());
         assert!(!ran.get(), "refused before anything is read");
-        assert!(run_as(agent, false, call).unwrap(), "marked while it runs");
+        assert!(run_as(agent, "a_test_tool", false, call, &keep).unwrap(), "marked while it runs");
         assert!(ran.get());
-        assert!(!WORKING.lock().unwrap().contains(&"instagram"), "the mark goes when the call ends");
+        assert!(!working().iter().any(|w| w.tool == "a_test_tool"), "the mark goes when the call ends");
+        let failed = || -> Result<(), ToolError> { Err(ToolError::reason("mail.none", "no mail")) };
+        assert!(run_as(agent, "a_test_tool", false, failed, &keep).is_err());
+        assert_eq!(
+            *kept.borrow(),
+            [("a_test_tool".to_owned(), None), ("a_test_tool".to_owned(), Some("mail.none".to_owned()))],
+            "a refused call did nothing and is not kept"
+        );
         assert!(of_tool("page_read").is_none(), "a tool every turn uses is no agent's");
     }
 

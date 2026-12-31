@@ -124,7 +124,7 @@ pub(crate) struct Job {
 
 impl Job {
     /// What its next run is counted from: the start of its latest run, or the return of its agent when that came later.
-    fn counted_from(&self) -> Option<DateTime<Utc>> {
+    pub(crate) fn counted_from(&self) -> Option<DateTime<Utc>> {
         let at = |text: &Option<String>| Some(DateTime::parse_from_rfc3339(text.as_deref()?).ok()?.with_timezone(&Utc));
         at(&self.last_started).max(at(&self.back_at))
     }
@@ -371,12 +371,23 @@ pub(crate) fn pick_due(rows: &[Job], now: DateTime<Utc>, started_this_run: bool)
         .collect()
 }
 
-/// The jobs running now: (application, command).
-static BUSY: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+/// The jobs running now: application, command and when each began.
+static BUSY: Mutex<Vec<(String, String, DateTime<Utc>)>> = Mutex::new(Vec::new());
 
 /// Whether `command` of `application` is running now.
 pub(crate) fn is_running(application: &str, command: &str) -> bool {
-    BUSY.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().any(|(a, c)| a == application && c == command)
+    BUSY.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().any(|(a, c, _)| a == application && c == command)
+}
+
+/// The jobs of `application` running now: each one's command and when it began.
+pub(crate) fn running_of(application: &str) -> Vec<(String, DateTime<Utc>)> {
+    let running = BUSY.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    running.iter().filter(|(a, _, _)| a == application).map(|(_, command, since)| (command.clone(), *since)).collect()
+}
+
+/// Whether any job is running now.
+pub(crate) fn any_running() -> bool {
+    !BUSY.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_empty()
 }
 
 std::thread_local! {
@@ -396,10 +407,12 @@ impl Busy {
     /// Claims `command` of `application`; `None` when its previous run is still going.
     pub(crate) fn begin(application: &str, command: &str) -> Option<Busy> {
         let mut running = BUSY.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if running.iter().any(|(a, c)| a == application && c == command) {
+        if running.iter().any(|(a, c, _)| a == application && c == command) {
             return None;
         }
-        running.push((application.to_owned(), command.to_owned()));
+        running.push((application.to_owned(), command.to_owned(), Utc::now()));
+        drop(running);
+        crate::team_live::changed();
         IN_JOB.set(true);
         Some(Busy(application.to_owned(), command.to_owned()))
     }
@@ -409,7 +422,9 @@ impl Drop for Busy {
     fn drop(&mut self) {
         IN_JOB.set(false);
         let mut running = BUSY.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        running.retain(|(a, c)| !(a == &self.0 && c == &self.1));
+        running.retain(|(a, c, _)| !(a == &self.0 && c == &self.1));
+        drop(running);
+        crate::team_live::changed();
     }
 }
 

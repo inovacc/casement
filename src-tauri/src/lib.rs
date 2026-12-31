@@ -126,6 +126,7 @@ mod stores;
 mod supervisor;
 mod tabs;
 mod team;
+mod team_live;
 mod teams_read;
 mod theme;
 mod toast;
@@ -807,6 +808,9 @@ pub fn run() {
             app_state::app_state_run,
             schedule::schedule_run,
             team::team_run,
+            team_live::team_states,
+            team_live::team_history,
+            team_live::team_archive,
             app_state::jobs_untold,
             app_state::jobs_told,
             measure::measure_summary,
@@ -1021,6 +1025,8 @@ pub fn run() {
             // The scheduler runs the jobs the `schedule` table holds: the rows marked at start once, the interval rows when due.
             // Instagram's collect, when set up here, is the row the table starts with (`schedule.rs`).
             schedule::start(app.handle());
+            // What Lumi's agents do, told to her panel as it changes.
+            team_live::start(app.handle());
             // The videos the platform was still processing when Casement closed.
             video_kb::take_up(app.handle());
             // `casement refine <file or text>` on this first start: the same run a second start hands in (`refine.rs`).
