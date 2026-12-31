@@ -148,6 +148,7 @@ mod tests {
     #[test]
     fn a_dropped_file_is_read_only_when_it_is_an_image_within_the_size() {
         let folder = crate::stores::TestFolder::new("dropped-image");
+        std::fs::create_dir_all(&folder.0).unwrap();
         let file = |name: &str, bytes: &[u8]| {
             let path = folder.0.join(name);
             std::fs::write(&path, bytes).unwrap();

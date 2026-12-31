@@ -365,6 +365,7 @@ mod tests {
     #[test]
     fn a_file_answers_for_one_mail_of_its_minute_and_subject() {
         let folder = crate::stores::TestFolder::new("outlook-range");
+        std::fs::create_dir_all(&folder.0).unwrap();
         let asked = parse("@outlook --since 2026-12-01").unwrap();
         let mut run = run(&asked, &folder.0);
         let when = "Ter, 22/12/2026 16:51";
