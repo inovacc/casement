@@ -659,8 +659,8 @@ Use /app <name> [words], or /app close <name>.`;
     {
       name: "team",
       aliases: ["equipo", "agentes"],
-      line: "Lists Lumi's agents: what each one does, whether it is working, idle or archived, and its jobs with their last run. Archives one, so that it does nothing at all, and brings it back.",
-      usage: "/team [list] | /team archive <agent> [why] | /team enable <agent> [why]",
+      line: "Lists Lumi's agents: what each one does, whether it is working, idle or archived, and its jobs with their last run. Makes one of your own, archives one so that it does nothing at all, brings it back, and deletes one you made.",
+      usage: "/team [list] | /team create <name> for <word>[, <word>...] [with <agent>[, <agent>...]]: <instruction> | /team archive <agent> [why] | /team enable <agent> [why] | /team delete <name>",
       kind: "action",
       run: async (args) => {
         try { return await invoke<string>("team_run", { args }); }

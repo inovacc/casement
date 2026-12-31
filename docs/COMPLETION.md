@@ -1,8 +1,8 @@
 # Casement: lo hecho y lo que falta
 
-<!-- rev:015 (RFC 3339) 2026-12-31T00:26:57Z -->
+<!-- rev:016 (RFC 3339) 2026-12-31T01:10:44Z -->
 
-**Dónde está el trabajo:** Lumi 3.0 dentro de Casement. En `main`: las imágenes adjuntas (C-05), las aplicaciones con `@` (C-07) y los arreglos que pidió la corrida en una máquina limpia. En verificación en otra máquina, juntas en un solo cambio: la primera parte de los agentes (C-08), leer pestañas por su número y la respuesta que no deja archivo. Lo siguiente: crear y borrar agentes, y el arranque desde la línea de comandos. La voz (C-06) espera a la librería.
+**Dónde está el trabajo:** Lumi 3.0 dentro de Casement. En `main`: las imágenes adjuntas (C-05), las aplicaciones con `@` (C-07), la primera parte de los agentes (C-08), leer pestañas por su número y la respuesta que no deja archivo. Escrito y sin verificar (PR 148): crear y borrar agentes, y el arranque desde la línea de comandos. En marcha en una máquina limpia: la corrida de C-10. La voz (C-06) espera a la librería.
 
 ## Request
 
@@ -30,7 +30,7 @@ Las líneas de *Lumi 3.0* y de *Instalación y prueba* tachadas, `task check` co
 - [x] ~~**C-05 · new** (agent) las imágenes adjuntas — done-signal: `attachments` conectado con su límite de tamaño~~ — done 2026-12-30: PR 144, `task check` exit 0 en otra máquina (self-verified (same-model); Codex: revisión, dos hallazgos aplicados); no visto en una ventana
 - [!] **C-06 · new** (agent) la voz, sin guardar el audio — done-signal: `voice` conectado — bloqueado por: la librería de Lumi no puede registrar la salida del audio cuando todavía no hay una pregunta guardada; pedido a su repositorio el 2026-12-30
 - [x] ~~**C-07 · new** (agent) las menciones con @ — done-signal: `mentions` conectado~~ — done 2026-12-30: PR 144, `task check` exit 0 en otra máquina (self-verified (same-model); Codex: revisión); ofrece las aplicaciones de Casement, no personas; no visto en una ventana
-- [~] **C-08 · agente.** Los agentes en el panel. Primera parte escrita, sin compilar: `/team` lista los cinco (correo, Instagram, `hunter`, otros Lumi, páginas web) con lo que hacen, si trabajan, están parados o archivados, y sus trabajos con la última corrida; `/team archive` y `/team enable`. Archivado: ni instrucción ni herramientas en el turno, llamada rechazada también a mitad de un turno, trabajos sin correr; al volver no recupera lo vencido. Un trabajo ya empezado termina antes de su siguiente paso. Falta: compilarla, verla en una ventana, y la segunda parte, crear y borrar agentes.
+- [~] **C-08 · new** (agent) los agentes en el panel — done-signal: se listan, se archivan, se crean y se borran, vistos en una ventana — since 2026-12-30. Primera parte en `main`: PR 145, `task check` exit 0 en otra máquina (self-verified (same-model); Codex: revisión); no vista en una ventana. Segunda parte escrita en el PR 148: `/team create` y `/team delete`; el nombre de un agente borrado no se vuelve a usar. Fuera a propósito: que Lumi cree agentes por su cuenta (lo leído en una página o un correo quedaría como instrucción), los trabajos programados de los agentes creados y editarlos.
 - [x] ~~**C-12 · new** (agent) fuentes también para los demás lectores — done-signal: cada lector deja su fuente~~ — done 2026-12-30: correos buscados, ChatGPT, consultas, documentos de repositorios, expedientes, publicaciones y páginas; `task check` exit 0 (self-verified (same-model); Codex: revisión, dos hallazgos aplicados); no visto en una ventana
 
 ## Instalación y prueba
