@@ -589,6 +589,8 @@ pub fn run() {
     if let Some(code) = serve::ensure(std::env::args().skip(1)) {
         std::process::exit(code);
     }
+    // From here until its pipe is there, no client starts another one (`serve.rs`).
+    let mark = serve::starting(std::env::args().skip(1));
     // This run's clock starts here, and whether it was started to show no window (`shell.rs`).
     let started = std::time::Instant::now();
     let hidden = shell::starts_hidden(std::env::args().skip(1));
@@ -834,7 +836,7 @@ pub fn run() {
             // This is the first instance: its clients are told from here that it is starting, and "serve ok" only once the
             // start is over (`serve.rs`). The lines they hand over join the second starts, in the order they arrive.
             let handle = app.handle().clone();
-            serve::listen(move |args| {
+            serve::listen(mark, move |args| {
                 let args = std::iter::once(String::new()).chain(args).collect();
                 lines.send((handle.clone(), args, String::new())).is_ok()
             });

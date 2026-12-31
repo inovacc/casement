@@ -11,8 +11,9 @@
 //! The pipe answers from the moment the first instance is set up, with "starting" until the start is over, so a client
 //! can tell a Casement that is starting from none (BUGS `B-client-says-none-serves-while-one-starts`).
 //!
-//! Two clients that find no server may both start one: the second `casement serve` hands itself to the first and ends
-//! (the single-instance plugin), so one instance remains.
+//! One of the clients that find no server starts it: whoever starts one holds a mark ([`Mark`]) until the pipe is there, and the others wait
+//! for that pipe (BUGS `B-every-line-of-a-cold-start-starts-a-casement`). Should two start all the same, the second `casement serve` hands
+//! itself to the first and ends (the single-instance plugin), so one instance remains.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -104,26 +105,72 @@ const BUSY_PAUSE: Duration = Duration::from_millis(20);
 #[cfg(windows)]
 const PIPE_BUSY: i32 = 231;
 
-/// The pipe of this user's serving Casement. The user's name is kept to letters and digits, 40 at most.
+/// The user's name as it goes in the names below: its letters and digits, 40 at most.
+fn user() -> String {
+    std::env::var("USERNAME").unwrap_or_default().chars().filter(char::is_ascii_alphanumeric).take(40).collect()
+}
+
+/// The pipe of this user's serving Casement.
 pub(crate) fn pipe_name() -> String {
-    let user: String = std::env::var("USERNAME").unwrap_or_default().chars().filter(char::is_ascii_alphanumeric).take(40).collect();
-    format!(r"\\.\pipe\casement-serve-{user}")
+    format!(r"\\.\pipe\casement-serve-{}", user())
+}
+
+/// A start under way: a named object of this Windows session, there for as long as a program holds it, so it goes with a start that dies.
+#[cfg(windows)]
+pub(crate) type Mark = std::os::windows::io::OwnedHandle;
+#[cfg(not(windows))]
+pub(crate) type Mark = ();
+
+#[cfg(windows)]
+fn mark_name() -> String {
+    format!(r"Local\casement-start-{}", user())
+}
+
+/// The mark `name`, and whether another program had it before. `None` when Windows gives none.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn mark(name: &str) -> Option<(Mark, bool)> {
+    use std::os::windows::io::FromRawHandle as _;
+    use windows::core::HSTRING;
+    use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+    use windows::Win32::System::Threading::CreateMutexW;
+    let name = HSTRING::from(name);
+    // SAFETY: the name is alive for the call; the handle that comes back is this program's own, and only the mark holds it.
+    unsafe {
+        let handle = CreateMutexW(None, false, &name).ok()?;
+        let before = GetLastError() == ERROR_ALREADY_EXISTS;
+        Some((Mark::from_raw_handle(handle.0), before))
+    }
+}
+
+/// Marks this start, unless it is a client's. [`listen`] lets the mark go once its pipe is there.
+#[cfg(windows)]
+pub(crate) fn starting(args: impl Iterator<Item = String>) -> Option<Mark> {
+    if crate::agent_lumi::asked(args).is_some() {
+        return None;
+    }
+    mark(&mark_name()).map(|(mark, _)| mark)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn starting(_args: impl Iterator<Item = String>) -> Option<Mark> {
+    None
 }
 
 /// The serving side: answers every connection on the pipe, for as long as Casement runs, and gives `take` the arguments a client
 /// hands over; `take` says whether Casement has them. A pipe that cannot be made is said once; Casement runs on, and clients
 /// then find no server to ask.
 #[cfg(windows)]
-pub(crate) fn listen(take: impl Fn(Vec<String>) -> bool + Send + Sync + 'static) {
-    tauri::async_runtime::spawn(answer_clients(pipe_name(), std::sync::Arc::new(take)));
+pub(crate) fn listen(mark: Option<Mark>, take: impl Fn(Vec<String>) -> bool + Send + Sync + 'static) {
+    tauri::async_runtime::spawn(answer_clients(pipe_name(), mark, std::sync::Arc::new(take)));
 }
 
 #[cfg(not(windows))]
-pub(crate) fn listen(_take: impl Fn(Vec<String>) -> bool + Send + Sync + 'static) {}
+pub(crate) fn listen(_mark: Option<Mark>, _take: impl Fn(Vec<String>) -> bool + Send + Sync + 'static) {}
 
 /// Each client is answered on its own, so a slow one keeps no other waiting.
 #[cfg(windows)]
-async fn answer_clients(name: String, take: std::sync::Arc<impl Fn(Vec<String>) -> bool + Send + Sync + 'static>) {
+async fn answer_clients(name: String, mark: Option<Mark>, take: std::sync::Arc<impl Fn(Vec<String>) -> bool + Send + Sync + 'static>) {
     use tokio::net::windows::named_pipe::ServerOptions;
     let mut free = match ServerOptions::new().first_pipe_instance(true).create(&name) {
         Ok(pipe) => pipe,
@@ -132,6 +179,7 @@ async fn answer_clients(name: String, take: std::sync::Arc<impl Fn(Vec<String>) 
             return;
         }
     };
+    drop(mark);
     loop {
         let came = free.connect().await;
         // The next one is there before this client is answered and gone: with none, a client would read that no Casement is open.
@@ -297,51 +345,61 @@ pub(crate) fn ensure(args: impl Iterator<Item = String>) -> Option<i32> {
 
     let args: Vec<String> = args.collect();
     let (line, _) = crate::agent_lumi::asked(args.iter())?;
-    let mut server = match handed(&args) {
-        Ok(code) => return Some(code),
-        Err(Health::Serving) => return None,
-        // One is on its way: no second one is started.
-        Err(Health::Starting) => None,
-        // Nothing is started to be closed: the hand-over in `lib.rs` finds a Casement with no pipe, or says that none is open.
-        Err(Health::Silent) if crate::agent_lumi::asks_quit(&line) => return None,
-        Err(Health::Silent) => {
-            let exe = std::env::current_exe().ok()?;
-            keep_std_handles();
-            let child = Command::new(exe)
-                .arg(SERVE_WORD)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .creation_flags(DETACHED)
-                .spawn()
-                .map_err(|e| eprintln!("casement: `casement serve` could not be started: {e}"))
-                .ok()?;
-            eprintln!("casement: no Casement was serving; started `casement serve`, waiting for it");
-            Some(child)
-        }
-    };
     let began = Instant::now();
-    let mut said_starting = false;
+    // The Casement this client started, and the mark of that start, held until this client ends.
+    let (mut server, mut ours) = (None, None);
+    let (mut seen, mut told) = (false, false);
     loop {
         match handed(&args) {
             Ok(code) => {
-                if code == 0 {
+                if code == 0 && told {
                     eprintln!("casement: Casement has the line ({} s)", began.elapsed().as_secs());
                 }
                 return Some(code);
             }
-            Err(Health::Serving) => {
-                eprintln!("casement: Casement serves now ({} s)", began.elapsed().as_secs());
-                return None;
+            Err(Health::Serving) => return None,
+            Err(Health::Starting) => {
+                if !seen {
+                    eprintln!("casement: Casement is starting; waiting for it");
+                }
+                (seen, told) = (true, true);
             }
-            Err(Health::Starting) if !said_starting => {
-                said_starting = true;
-                eprintln!("casement: Casement is starting; waiting for it");
-            }
-            Err(Health::Starting) => {}
+            Err(Health::Silent) if server.is_some() => {}
             // The one that was starting is gone and this client started none: the hand-over in `lib.rs` says what is there.
-            Err(Health::Silent) if server.is_none() => return None,
-            Err(Health::Silent) => {}
+            Err(Health::Silent) if seen => return None,
+            // Nothing is started to be closed: the hand-over in `lib.rs` finds a Casement with no pipe, or says that none is open.
+            Err(Health::Silent) if crate::agent_lumi::asks_quit(&line) => return None,
+            Err(Health::Silent) if ours.is_none() => match mark(&mark_name()) {
+                // Another program is starting one, and its pipe is not there yet.
+                Some((_, true)) => {
+                    if !told {
+                        eprintln!("casement: another start of Casement is under way; waiting for it");
+                    }
+                    told = true;
+                }
+                Some((mark, false)) => {
+                    // Looked at once more: a start may have ended between the look and the mark.
+                    ours = Some(mark);
+                    continue;
+                }
+                None => return None,
+            },
+            Err(Health::Silent) => {
+                let exe = std::env::current_exe().ok()?;
+                keep_std_handles();
+                let child = Command::new(exe)
+                    .arg(SERVE_WORD)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .creation_flags(DETACHED)
+                    .spawn()
+                    .map_err(|e| eprintln!("casement: `casement serve` could not be started: {e}"))
+                    .ok()?;
+                eprintln!("casement: no Casement was serving; started `casement serve`, waiting for it");
+                server = Some(child);
+                told = true;
+            }
         }
         if let Some(Ok(Some(ended))) = server.as_mut().map(std::process::Child::try_wait) {
             // Looked at once more after a pause: between two answers the pipe is not there for a moment.
@@ -364,7 +422,7 @@ pub(crate) fn ensure(args: impl Iterator<Item = String>) -> Option<i32> {
         }
         std::thread::sleep(LOOK_EVERY);
     }
-    if said_starting {
+    if seen {
         // It is there and takes a line while it starts: handed over, not refused.
         eprintln!("casement: Casement is still starting after {} s; handing it the line", START_WAIT.as_secs());
         return None;
@@ -434,6 +492,24 @@ mod tests {
     }
 
     #[cfg(windows)]
+    #[test]
+    fn a_start_is_marked_until_its_pipe_is_there() {
+        let name = format!(r"Local\casement-test-start-{}", std::process::id());
+        let (first, before) = mark(&name).unwrap();
+        assert!(!before);
+        assert!(mark(&name).unwrap().1, "a second start does not see the first");
+        let pipe = pipe_of("mark");
+        tauri::async_runtime::spawn(answer_clients(pipe.clone(), Some(first), std::sync::Arc::new(|_: Vec<String>| true)));
+        assert_eq!(offered(&pipe, &["--lumi".to_owned(), "/tab url".to_owned()]), Handed::Taken);
+        assert!(!mark(&name).unwrap().1, "the mark outlived the start");
+    }
+
+    #[test]
+    fn a_client_marks_no_start() {
+        assert!(starting(["--lumi".to_owned(), "/tab url".to_owned()].into_iter()).is_none());
+    }
+
+    #[cfg(windows)]
     fn pipe_of(test: &str) -> String {
         format!(r"\\.\pipe\casement-test-{test}-{}", std::process::id())
     }
@@ -458,6 +534,7 @@ mod tests {
         let tell = std::sync::Mutex::new(tell);
         tauri::async_runtime::spawn(answer_clients(
             name.clone(),
+            None,
             std::sync::Arc::new(move |args: Vec<String>| tell.lock().unwrap().send(args).is_ok()),
         ));
         // The longest line there is, with characters that grow as JSON.
@@ -486,7 +563,7 @@ mod tests {
     #[test]
     fn a_line_that_casement_could_not_keep_is_not_told_as_taken() {
         let name = pipe_of("refused");
-        tauri::async_runtime::spawn(answer_clients(name.clone(), std::sync::Arc::new(|_: Vec<String>| false)));
+        tauri::async_runtime::spawn(answer_clients(name.clone(), None, std::sync::Arc::new(|_: Vec<String>| false)));
         assert_eq!(offered(&name, &["--lumi".to_owned(), "/tab url".to_owned()]), Handed::Unknown);
     }
 
