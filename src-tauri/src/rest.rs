@@ -135,9 +135,10 @@ pub(crate) fn told(limits: Option<(u64, u64)>) -> String {
 }
 
 /// Whether anything is typed or chosen in the page's own fields. A field that came filled counts too: its page is then kept.
+/// The first option of a drop-down is chosen without the page having said so, so it counts only in a list that shows several.
 pub(crate) const TYPED: &str = r#"[...document.querySelectorAll("textarea, input, select, [contenteditable]")].some((e) => {
     if (e.isContentEditable) return e.textContent.trim() !== "";
-    if (e.matches("select")) return [...e.options].some((o) => o.selected !== o.defaultSelected && o.index > 0);
+    if (e.matches("select")) return [...e.options].some((o) => o.selected !== o.defaultSelected && (o.index > 0 || e.multiple || e.size > 1));
     if (e.matches("input[type=checkbox], input[type=radio]")) return e.checked !== e.defaultChecked;
     return !e.matches("input[type=hidden], input[type=button], input[type=submit], input[type=reset], input[type=image], input[type=range], input[type=color]") && e.value !== "";
 })"#;

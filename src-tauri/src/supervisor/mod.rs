@@ -1268,7 +1268,7 @@ fn beat(
             }
             Beat::Resumed => {
                 resumed = true;
-                inner.log(domain, "the machine was suspended: the heartbeat count starts again");
+                inner.log(domain, "the machine was suspended, or too busy to count: the heartbeat count starts again");
             }
             Beat::Send => {}
         }
