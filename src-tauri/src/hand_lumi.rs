@@ -165,6 +165,8 @@ fn run_recipe(app: &AppHandle, recipe: &str) -> Result<ReadOutput, ToolError> {
         let raw = rx
             .recv_timeout(std::time::Duration::from_secs(3))
             .map_err(|_| ToolError::reason("page.unreadable", "page observation timed out"))?;
+        // The person may have typed a value in the page since it was taken (`page_value.rs`).
+        crate::page_value::may_read(page.label()).map_err(|_| ToolError::reason("page.withheld", crate::page_value::WITHHELD))?;
         outputs.push(serde_json::from_str::<Value>(&raw).unwrap_or(Value::Null));
     }
     let site =
