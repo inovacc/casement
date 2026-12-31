@@ -8,12 +8,12 @@
 //! How a report leaves a remote page. The page webview carries remote content and has no IPC (its address is not one the app's
 //! capabilities name), so the reporter posts `{kind, origin, at}` with `navigator.sendBeacon` (a `fetch` in no-cors mode when the beacon
 //! is refused) to a custom URI scheme of the app, `lumi-watch` (`http://lumi-watch.localhost/report` on Windows). The handler below answers
-//! 204, takes the request only from the webview labelled `page`, checks that the kind is one of the seven and that the origin is only an
+//! 204, takes the request only from a webview that carries a page, checks that the kind is one of the seven and that the origin is only an
 //! origin, rate-limits, and writes one `Permission` measurement with the outcome `Hit` (caught). The page can forge a report, which only
 //! raises its own count; it can read none. A page whose Content-Security-Policy forbids the beacon and the fetch (`connect-src`) loses
 //! the report, not the refusal. Not run: this is written and not driven.
 //!
-//! The webview that carries a page is the one labelled `page`.
+//! The webviews that carry a page are the ones labelled `page-<number of the tab>`.
 //!
 //! The `uncaught` outcome (a request the watchers missed, seen by the browser layer, 27.4): [`browser_layer`] is the page webviews'
 //! permission handler (`on_permission_request`, WebView2's `PermissionRequested` event on Windows). A request reaches it only when no
@@ -70,9 +70,9 @@ fn accept(webview_label: &str, body: &[u8]) -> Option<(String, Option<String>)> 
     Some((report.kind, measure::origin(&report.origin)))
 }
 
-/// Whether a webview label is the one that carries a page.
+/// Whether a webview label is one that carries a page: `page-` and the number of its tab (`tabs.rs`).
 fn carries_pages(label: &str) -> bool {
-    label == "page"
+    label.strip_prefix("page-").is_some_and(|tab| tab.parse::<u32>().is_ok())
 }
 
 /// The kind a browser-layer request is recorded under: the watchers' word where a watcher exists for it, else the request's own name.
@@ -324,18 +324,19 @@ mod tests {
     #[test]
     fn a_report_from_the_page_keeps_its_kind_and_only_the_origin() {
         let body = br#"{"kind":"camera","origin":"https://page.example:8443/not/kept?x=1","at":1}"#;
-        assert_eq!(accept("page", body), Some(("camera".to_owned(), Some("https://page.example:8443".to_owned()))));
+        assert_eq!(accept("page-7", body), Some(("camera".to_owned(), Some("https://page.example:8443".to_owned()))));
     }
 
     #[test]
     fn a_report_from_another_webview_or_of_another_kind_or_too_long_is_dropped() {
         let ok = br#"{"kind":"window","origin":"https://page.example","at":1}"#;
-        assert!(accept("page", ok).is_some());
+        assert!(accept("page-7", ok).is_some());
         assert!(accept("lumi", ok).is_none());
-        assert!(accept("page", br#"{"kind":"files","origin":"https://page.example","at":1}"#).is_none());
-        assert!(accept("page", b"not json").is_none());
+        assert!(accept("page", ok).is_none() && accept("page-", ok).is_none() && accept("page-x", ok).is_none());
+        assert!(accept("page-7", br#"{"kind":"files","origin":"https://page.example","at":1}"#).is_none());
+        assert!(accept("page-7", b"not json").is_none());
         let long = format!(r#"{{"kind":"window","origin":"https://page.example/{}","at":1}}"#, "a".repeat(600));
-        assert!(accept("page", long.as_bytes()).is_none());
+        assert!(accept("page-7", long.as_bytes()).is_none());
     }
 
     #[test]
@@ -626,7 +627,7 @@ mod tests {
 
     #[test]
     fn an_opaque_origin_is_kept_as_none() {
-        assert_eq!(accept("page", br#"{"kind":"window","origin":"","at":1}"#), Some(("window".to_owned(), None)));
+        assert_eq!(accept("page-7", br#"{"kind":"window","origin":"","at":1}"#), Some(("window".to_owned(), None)));
     }
 
     #[test]

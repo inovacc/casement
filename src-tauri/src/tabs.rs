@@ -1242,7 +1242,8 @@ fn rest_now(app: &AppHandle) -> Result<(), String> {
         match decide(facts, limits) {
             Act::Keep => {}
             Act::Sleep => {
-                if crate::rest::plays(&view) {
+                let aloud = || crate::site_map::run::read(&view, crate::rest::ALOUD).is_ok_and(|on| on == serde_json::Value::Bool(true));
+                if crate::rest::plays(&view) || aloud() {
                     continue;
                 }
                 // Read while it is awake: a sleeping page answers nothing.
