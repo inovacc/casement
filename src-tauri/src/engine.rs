@@ -89,6 +89,8 @@ fn read_page(page: &Webview, tab: u32, seen: impl FnOnce(&str) -> Option<Value>)
     // What the shell read itself of the page when it loaded (`page_context.rs`), for the address just read: the page's
     // own text, like the title.
     let seen = seen(&url);
+    // Without its query while that may hold a value the person typed (`page_value.rs`).
+    let url = if crate::page_value::bare(tab) { crate::page_value::without_query(&url).to_owned() } else { url };
     let mut value = json!({"url": url, "title": title, "text": text});
     // The page's title and text are the site's: cleaned and checked before the model reads them (`guard.rs`).
     crate::guard::field(&mut value, "title");

@@ -67,6 +67,8 @@ pub(crate) const MIGRATIONS: &[&str] = &["
 const GONE: &str = "[redacted]";
 /// The note of a form's call.
 const FORM: &str = "a form: what was typed and the answer are not kept";
+/// Written beside a call of a page in which the person typed a value through Casement.
+const TYPED: &str = "a value was typed in this page: what was sent and answered is not kept";
 /// Bytes of an answer kept, after the secrets are out.
 const ANSWER_MAX: usize = 8 * 1024 * 1024;
 /// Characters of base64 that hold [`ANSWER_MAX`] bytes. A body longer than this is never decoded whole: a page that sends or
@@ -652,6 +654,26 @@ impl Row {
     }
 }
 
+/// Takes out of a call what a value the person typed in the page through Casement may have left in it (`page_value.rs`): of the calls of
+/// the document that held it, everything but the method, the address up to its path and how it ended; of every later one, the page's
+/// address, which a form may have given the value.
+fn withhold(mut call: Call, typed: crate::page_value::Typed) -> Call {
+    if call.began < typed.at {
+        return call;
+    }
+    call.page = crate::page_value::without_query(&call.page).to_owned();
+    if let Some(headers) = call.sent_headers.as_object_mut() {
+        headers.retain(|name, _| !name.eq_ignore_ascii_case("referer"));
+    }
+    if !typed.covers(call.began) {
+        return call;
+    }
+    call.url = crate::page_value::without_query(&call.url).to_owned();
+    (call.sent, call.packed, call.answer) = (None, None, None);
+    (call.sent_headers, call.headers) = (Value::Null, Value::Null);
+    call.noted(TYPED)
+}
+
 /// The way to the writer thread, held by the application.
 pub(crate) struct Calls {
     to: SyncSender<Told>,
@@ -692,12 +714,15 @@ fn write_all(app: &AppHandle, from: &Receiver<Told>) {
     while let Ok(first) = from.recv() {
         std::thread::sleep(Duration::from_millis(300));
         let mut rows = Vec::new();
-        for told in std::iter::once(first).chain(from.try_iter().take(BATCH - 1)) {
+        for mut told in std::iter::once(first).chain(from.try_iter().take(BATCH - 1)) {
             if crate::tabs::closed_tab(app, told.tab) {
                 continue;
             }
             if let Some(id) = crate::tabs::app_for_page_label(app, &format!("page-{}", told.tab)) {
                 apps.insert(told.tab, id);
+            }
+            if let Some(typed) = crate::page_value::last_in(told.tab) {
+                told.call = withhold(told.call, typed);
             }
             let id = apps.get(&told.tab).cloned().unwrap_or_default();
             rows.push(Row::of(told, id));
@@ -1391,6 +1416,37 @@ mod tests {
         call.answer = Some(json!({ "body": "b", "base64Encoded": false }).to_string());
         let row = Row::of(Told { tab: 1, at: "t".into(), call }, "x".into());
         assert!(row.sent.is_none() && row.answer.is_none() && row.note.contains("sign-in"));
+    }
+
+    #[test]
+    fn a_call_of_a_page_where_the_person_typed_a_value_keeps_nothing_that_could_hold_it() {
+        let mut typed = crate::page_value::Typed::new(Instant::now());
+        let call = || {
+            let mut call = Call::new("XHR", "https://site.test/in?otp=marca-1#marca-1");
+            call.page = "https://site.test/login?otp=marca-1".into();
+            call.sent = Some(r#"{"pin":"marca-1"}"#.into());
+            call.answer = Some("you wrote marca-1".into());
+            call.sent_headers = json!({ "Referer": "https://site.test/login?otp=marca-1", "x-pin": "marca-1" });
+            call.headers = json!({ "location": "/home?otp=marca-1" });
+            call
+        };
+        let held = withhold(call(), typed);
+        assert!(!format!("{held:?}").contains("marca-1"), "{held:?}");
+        assert_eq!((held.url.as_str(), held.note.as_str()), ("https://site.test/in", TYPED));
+        // The document that followed: its calls are kept, without the address the form gave it.
+        let gone = Instant::now();
+        typed.next(gone);
+        let mut later = call();
+        later.began = gone + Duration::from_millis(1);
+        let later = withhold(later, typed);
+        assert_eq!((later.page.as_str(), later.sent_headers.get("Referer")), ("https://site.test/login", None));
+        assert!(later.sent.is_some() && later.answer.is_some() && later.note.is_empty());
+        // One made before the value was written is left as it was.
+        let mut before = call();
+        before.began = typed.at.checked_sub(Duration::from_millis(1)).unwrap_or(typed.at);
+        if before.began < typed.at {
+            assert!(withhold(before, typed).page.contains("otp"));
+        }
     }
 
     /// BUGS `B-typed-access-code-kept-with-the-calls`: a tax portal's form, its field names as read in the live page on 2026-12-31.
