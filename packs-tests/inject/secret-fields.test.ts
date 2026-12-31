@@ -47,7 +47,7 @@ describe("the fields for a password or a code", () => {
     expect(told).toEqual(["1", "1", "1"]);
     type("#pass", "");
     vi.advanceTimersByTime(1000);
-    expect(told.at(-1)).toBe("0");
+    expect(told[told.length - 1]).toBe("0");
     vi.advanceTimersByTime(5000);
     expect(told).toHaveLength(4);
   });
@@ -56,14 +56,14 @@ describe("the fields for a password or a code", () => {
     type("#pass", "in");
     field("#pass").type = "text";
     vi.advanceTimersByTime(1000);
-    expect(told.at(-1)).toBe("1");
+    expect(told[told.length - 1]).toBe("1");
     type("#pass", "");
     vi.advanceTimersByTime(1000);
     type("#pass", "otra");
-    expect(told.at(-1)).toBe("1");
+    expect(told[told.length - 1]).toBe("1");
     field("#pass").remove();
     vi.advanceTimersByTime(1000);
-    expect(told.at(-1)).toBe("0");
+    expect(told[told.length - 1]).toBe("0");
   });
 
   it("goes on while any of them holds something", () => {
@@ -74,7 +74,7 @@ describe("the fields for a password or a code", () => {
     expect(told).toEqual(["1", "1"]);
     type("#code", "");
     vi.advanceTimersByTime(1000);
-    expect(told.at(-1)).toBe("0");
+    expect(told[told.length - 1]).toBe("0");
   });
 
   it("tells of a code, and ends when the page goes", () => {
