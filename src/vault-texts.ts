@@ -20,7 +20,7 @@ type VaultTexts = {
   save: string;
   needsBank: string;
   needsPage: string;
-  needsREDACTED: string;
+  needsPassword: string;
 };
 
 export const VAULT: Record<HostLocale, VaultTexts> = {
@@ -33,17 +33,17 @@ export const VAULT: Record<HostLocale, VaultTexts> = {
     pageHint: "address of the site",
     kept: "Typed here, kept by Casement's vault: never sent to Lumi, the model, the chat or a log.",
     agency: "Agency",
-    account: "REDACTED",
-    digits: "REDACTED digits",
+    account: "Account",
+    digits: "Password digits",
     verification: "Verification key",
-    user: "REDACTED",
-    password: "REDACTED",
+    user: "User name",
+    password: "Password",
     notNow: "Not now",
     cancel: "Cancel",
     save: "Save in the vault",
     needsBank: "Write the agency and the account.",
     needsPage: "Write the page: the address of the site.",
-    needsREDACTED: "REDACTED",
+    needsPassword: "Write the password.",
   },
   es: {
     mark: "De la aplicación, no de la IA",
@@ -54,17 +54,17 @@ export const VAULT: Record<HostLocale, VaultTexts> = {
     pageHint: "dirección del sitio",
     kept: "Se escribe aquí y lo guarda el baúl de Casement: nunca va a Lumi, al modelo, al chat ni a un registro.",
     agency: "Agencia",
-    account: "REDACTED",
+    account: "Cuenta",
     digits: "Dígitos de la clave",
     verification: "Clave de verificación",
-    user: "REDACTED",
-    password: "REDACTED",
+    user: "Usuario",
+    password: "Contraseña",
     notNow: "Ahora no",
     cancel: "Cancelar",
     save: "Guardar en el baúl",
     needsBank: "Escribe la agencia y la cuenta.",
     needsPage: "Escribe la página: la dirección del sitio.",
-    needsREDACTED: "REDACTED",
+    needsPassword: "Escribe la contraseña.",
   },
   "pt-BR": {
     mark: "Do aplicativo, não da IA",
@@ -75,16 +75,16 @@ export const VAULT: Record<HostLocale, VaultTexts> = {
     pageHint: "endereço do site",
     kept: "Digitado aqui e guardado no cofre do Casement: nunca vai para a Lumi, o modelo, o chat ou um registro.",
     agency: "Agência",
-    account: "REDACTED",
+    account: "Conta",
     digits: "Dígitos da senha",
     verification: "Chave de verificação",
-    user: "REDACTED",
-    password: "REDACTED",
+    user: "Usuário",
+    password: "Senha",
     notNow: "Agora não",
     cancel: "Cancelar",
     save: "Salvar no cofre",
     needsBank: "Escreva a agência e a conta.",
     needsPage: "Escreva a página: o endereço do site.",
-    needsREDACTED: "REDACTED",
+    needsPassword: "Escreva a senha.",
   },
 };
