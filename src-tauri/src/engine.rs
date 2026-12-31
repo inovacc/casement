@@ -13,17 +13,21 @@ use crate::https::HttpsPost;
 use crate::platform_config;
 use crate::registry::Domains;
 use crate::seam::FilterSeam;
+use crate::voice::Speech;
 use lumi::host::presence::Waiting;
 use lumi::host::progress::Progress;
 use lumi::host::registry::{Impact, Labels, Operation, Registry, Scope, Tool, ToolKind};
 use lumi::platform::{Binding, InovaCc, Operation as WireOperation};
-use lumi::records::Time;
+use lumi::records::{Id, Store, Time};
 use lumi::tools::{Catalogue, Entry, HostData, ReadOutput, ToolError};
-use lumi::transport::{Cancel, Clock, CredentialState, OpIds, Wire};
+use lumi::transport::{Cancel, Clock, CredentialSource, CredentialState, OpIds, Wire};
 use lumi::turn::instruction::CatalogueOrder;
-use lumi::turn::{Config, ContextFacts, Deps, Engine, Fact, HostFacts, Marked, ModelRoute, Screen, SendInput, Sent, Words};
+use lumi::turn::{
+    Config, ContextFacts, Deps, Dictated, Engine, Fact, HostFacts, Marked, ModelRoute, Recording, Screen, SendInput, Sent, Words,
+};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -35,10 +39,12 @@ pub(crate) const PAGE_READ: &str = "page_read";
 /// The one context of this host: the open browser.
 const CONTEXT: u64 = 1;
 
-/// What the engine's thread is asked: a turn with the person's text and the image that goes with it, or the decision of a card (`approvals.rs`).
+/// What the engine's thread is asked: a turn with the person's text and the image that goes with it, the decision of a card
+/// (`approvals.rs`), or the words of a recording (`voice.rs`).
 pub(crate) enum Work {
     Turn(String, Option<lumi::turn::Attachment>),
     Decide(crate::approvals::Ask),
+    Voice(Speech),
 }
 
 /// One job and where its answer goes.
@@ -285,10 +291,9 @@ pub(crate) fn words() -> Words {
 }
 
 /// The panel's answer shape (`TurnAnswer` in `core/web/panel/src/host.ts`).
-/// Points the engine's `infer` at `route`: the earlier application `engine.rs:1155-1169`: the route's name is the model, the wire
+/// Points `r`, the engine's `infer`, at `route`: the earlier application `engine.rs:1155-1169`: the route's name is the model, the wire
 /// is the binding's path for the route, the credential goes in the binding's header, the operation id in its own.
-fn point_route<S: lumi::records::Store>(engine: &mut Engine<S>, cfg: &lumi::platform::Config, route: Option<&str>) {
-    let r = &mut engine.config_mut().route;
+fn point_route(r: &mut ModelRoute, cfg: &lumi::platform::Config, route: Option<&str>) {
     r.credential_state = CredentialState::Configured;
     r.model = route.unwrap_or("none").to_owned();
     r.route = route.map(str::to_owned);
@@ -317,6 +322,66 @@ fn readiness(credentials: &PlatformCredential, route: bool) -> Result<(), &'stat
         State::Present if !route => Err("transport.no_route"),
         State::Present => Ok(()),
     }
+}
+
+/// A route Casement chose that the platform refused is not chosen again, and `r` is pointed at the next listed one.
+/// `false` when no other is left.
+fn next_route(app: &AppHandle, cfg: &lumi::platform::Config, infer: &mut Option<String>, r: &mut ModelRoute) -> bool {
+    let Some(refused) = infer.take() else { return false };
+    crate::platform_setup::refuse(&refused);
+    *infer = crate::platform_setup::route(app);
+    match infer.as_deref() {
+        Some(next) if next != refused => {
+            point_route(r, cfg, Some(next));
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Sends one recording for its words (`spec/03` section 5): the library's own request and upload row, under the route,
+/// credential, seam, post, clock and ids of a turn. No session is opened, no episode, no agent. Stopped before its turn came,
+/// nothing is sent. `next` points the route at another one after a refusal a turn passes over, or says there is none.
+fn hear<S: Store>(
+    deps: &mut lumi::transport::Deps<'_, S>,
+    route: &mut ModelRoute,
+    credentials: &dyn CredentialSource,
+    session: Option<Id>,
+    speech: &Speech,
+    mut next: impl FnMut(&mut ModelRoute) -> bool,
+) -> Dictated {
+    loop {
+        if speech.cancel.is_cancelled() {
+            return Dictated::Cancelled;
+        }
+        let recording =
+            Recording { context_id: CONTEXT, session_id: session, audio: &speech.audio, mime: crate::voice::MIME, locale: &speech.locale };
+        let said = lumi::turn::transcribe(deps, route, credentials, &recording, &speech.cancel);
+        let passed_over = matches!(&said, Dictated::Failed(code) if crate::platform_setup::passes_over(code));
+        if !(passed_over && next(route)) {
+            return said;
+        }
+    }
+}
+
+/// [`hear`] under the route a turn would take now: read from `platform.json`, else from the platform's list (`run`).
+fn voiced<S: Store>(
+    app: &AppHandle,
+    platform_file: Option<&Path>,
+    credentials: &PlatformCredential,
+    deps: &mut lumi::transport::Deps<'_, S>,
+    mut route: ModelRoute,
+    session: Option<Id>,
+    speech: &Speech,
+) -> Dictated {
+    let cfg = platform_file.map(platform_config::read).unwrap_or_default();
+    let mut infer = cfg.routes.infer.clone().filter(|r| !r.is_empty()).or_else(|| crate::platform_setup::route(app));
+    if let Err(code) = readiness(credentials, infer.is_some()) {
+        return Dictated::Failed(code.to_owned());
+    }
+    point_route(&mut route, &cfg, infer.as_deref());
+    let chosen = cfg.routes.infer.as_deref().is_none_or(str::is_empty);
+    hear(deps, &mut route, credentials, session, speech, |r| chosen && next_route(app, &cfg, &mut infer, r))
 }
 
 /// The engine thread: assembles the engine once, then runs one `send` per job. The route and the credential's state are read at each turn,
@@ -396,6 +461,20 @@ pub fn run(app: AppHandle, jobs: Receiver<Job>) {
                 let _ = job.reply.send(crate::approvals::decide(&app, &mut engine, &registry, ask));
                 continue;
             }
+            Work::Voice(speech) => {
+                let route = engine.config().route.clone();
+                let mut deps = lumi::transport::Deps {
+                    records: engine.records_mut(),
+                    filter: &filter,
+                    seam: &mut seam,
+                    post: &mut model,
+                    clock: &mut clock,
+                    ids: &mut ids,
+                };
+                let said = voiced(&app, platform_file.as_deref(), &credentials, &mut deps, route, current.get(), speech);
+                let _ = job.reply.send(crate::voice::spoken(&said));
+                continue;
+            }
         };
         let cfg = platform_file.as_deref().map(platform_config::read).unwrap_or_default();
         // The route the person wrote, else the first one `/v1/models` lists for the stored key (`platform_setup.rs`).
@@ -405,7 +484,7 @@ pub fn run(app: AppHandle, jobs: Receiver<Job>) {
             continue;
         }
         let mut infer = infer;
-        point_route(&mut engine, &cfg, infer.as_deref());
+        point_route(&mut engine.config_mut().route, &cfg, infer.as_deref());
         // An archived agent is not in the turn: neither its instruction nor its tools. The person's own agents join it, read
         // at each turn, so one just made takes the next question.
         let (awake, withheld) = crate::team::in_turn(&app, &everyone);
@@ -491,12 +570,8 @@ pub fn run(app: AppHandle, jobs: Receiver<Job>) {
             if tools_ran || !(chosen && failed.as_deref().is_some_and(crate::platform_setup::passes_over)) {
                 break (answer, failed);
             }
-            let Some(refused) = infer.take() else { break (answer, failed) };
-            crate::platform_setup::refuse(&refused);
-            infer = crate::platform_setup::route(&app);
-            match infer.as_deref() {
-                Some(next) if next != refused => point_route(&mut engine, &cfg, Some(next)),
-                _ => break (answer, failed),
+            if !next_route(&app, &cfg, &mut infer, &mut engine.config_mut().route) {
+                break (answer, failed);
             }
         };
         // The episode's end: `done`, or `failed` with the code the turn answered. A write that fails leaves it with no end.
@@ -505,6 +580,77 @@ pub fn run(app: AppHandle, jobs: Receiver<Job>) {
         let _ = job.reply.send(answer);
         // The turn may have proposed a change, or refused an older one.
         let _ = app.emit_to("lumi", crate::approvals::CHANGED, ());
+    }
+}
+
+#[cfg(test)]
+mod voice_tests {
+    use super::*;
+    use lumi::records::{MemoryStore, Records};
+    use lumi::transport::fake::{FakeClock, FakeSeam, FixedCredential, SeqIds};
+    use lumi::transport::HttpReply;
+    use lumi::turn::fake::{text_reply, ModelDouble};
+
+    /// One recording through [`hear`] against the library's doubles; answers what was said, the model double and the rows.
+    fn heard(
+        script: ModelDouble,
+        cancelled: bool,
+        next: impl FnMut(&mut ModelRoute) -> bool,
+    ) -> (Dictated, ModelDouble, Vec<lumi::records::UploadRow>) {
+        let mut model = script;
+        let mut records = Records::start(MemoryStore::new(), Time(0)).expect("an empty store");
+        records.open_context(CONTEXT);
+        let (filter, mut seam) = (crate::secret_rules::filter(), FakeSeam::pass());
+        let (mut clock, mut ids) = (FakeClock::at(Time(0)), SeqIds(0));
+        let mut deps = lumi::transport::Deps {
+            records: &mut records,
+            filter: &filter,
+            seam: &mut seam,
+            post: &mut model,
+            clock: &mut clock,
+            ids: &mut ids,
+        };
+        let mut route = ModelRoute {
+            provider: "platform".into(),
+            model: "route-a1".into(),
+            route: Some("route-a1".into()),
+            wire: Wire::new("https://api.example.test/ai", "/v1/rounds"),
+            credential_state: CredentialState::Configured,
+        };
+        let speech = Speech { audio: vec![9; 64], locale: "es".into(), cancel: Cancel::new() };
+        if cancelled {
+            speech.cancel.cancel();
+        }
+        let credentials = FixedCredential::new("made-up");
+        let said = hear(&mut deps, &mut route, &credentials, None, &speech, next);
+        let rows = records.store().uploads();
+        (said, model, rows)
+    }
+
+    #[test]
+    fn a_recording_answers_its_words_and_leaves_only_its_row() {
+        let (said, model, rows) = heard(ModelDouble::answering(vec![text_reply("open items")]), false, |_| false);
+        assert!(said == Dictated::Words("open items".into()), "{said:?}");
+        assert_eq!((model.calls(), rows.len()), (1, 1));
+        assert_eq!((rows[0].session_id, rows[0].question_message_id), (None, None));
+    }
+
+    #[test]
+    fn a_recording_stopped_before_its_turn_came_is_never_sent() {
+        let (said, model, rows) = heard(ModelDouble::answering(Vec::new()), true, |_| false);
+        assert_eq!((said, model.calls(), rows.len()), (Dictated::Cancelled, 0, 0));
+    }
+
+    #[test]
+    fn a_refused_route_is_passed_over_and_any_other_failure_is_not() {
+        let refusal = |code: &str| Ok(HttpReply::new(403, &format!("{{\"error\":{{\"code\":\"{code}\"}}}}")));
+        let script = ModelDouble::answering(vec![refusal("route_forbidden"), text_reply("yes")]);
+        let (said, model, _) = heard(script, false, |_| true);
+        assert!(said == Dictated::Words("yes".into()), "{said:?}");
+        assert_eq!(model.calls(), 2);
+        let script = ModelDouble::answering(vec![refusal("capability_not_enabled")]);
+        let (said, model, _) = heard(script, false, |_| true);
+        assert_eq!((said, model.calls()), (Dictated::Failed("platform.capability_not_enabled".into()), 1));
     }
 }
 

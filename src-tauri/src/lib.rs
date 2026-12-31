@@ -127,6 +127,7 @@ mod unread;
 mod updates;
 mod vault;
 mod video_kb;
+mod voice;
 mod watchers;
 mod web;
 mod web_pages_lumi;
@@ -592,6 +593,8 @@ pub fn run() {
         .manage(agent_lumi::Pending::default())
         .manage(held::HeldMessages::default())
         .manage(images::Images::default())
+        // The stop signal of each recording whose words are awaited (`voice.rs`).
+        .manage(voice::Voices::default())
         // The calibration lab (`calibration/`, B-140): empty until the person types `/calibrate on`; nothing starts at launch.
         .manage(calibration::Lab::default())
         // The companion page (`companion/`): empty until the person types `/companion on`; nothing starts at launch.
@@ -636,6 +639,8 @@ pub fn run() {
             sources::source_open,
             images::image_read,
             images::image_forget,
+            voice::voice_words,
+            voice::voice_cancel,
             approvals::approvals_list,
             approvals::approvals_decide,
             approvals::approvals_decline,
