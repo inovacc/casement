@@ -101,6 +101,7 @@ mod postings;
 mod preferences;
 mod progress;
 mod protocol;
+mod quote;
 mod recruiters;
 mod refine;
 mod refine_story;
@@ -383,6 +384,7 @@ async fn lumi_collapse(collapsed: bool, panes: State<'_, Panes>) -> Result<(), S
 async fn lumi_send(
     text: String,
     image: Option<String>,
+    quote: Option<quote::Quote>,
     webview: Webview,
     app: AppHandle,
     link: State<'_, Link>,
@@ -394,7 +396,7 @@ async fn lumi_send(
     if let Some(code) = held_code(&text) {
         return Ok(serde_json::json!({"kind": "failure", "code": code}));
     }
-    if webview.label() == "lumi" && image.is_none() && vault::fill::requested_by(&text) {
+    if webview.label() == "lumi" && image.is_none() && quote.is_none() && vault::fill::requested_by(&text) {
         if app.try_state::<shell::Shell>().is_some_and(|shell| shell.quitting()) {
             return Err("Casement is closing: nothing was sent.".to_owned());
         }
@@ -403,7 +405,7 @@ async fn lumi_send(
         return Ok(serde_json::json!({"kind": "text", "text": outcome.unwrap_or_else(|error| error)}));
     }
     // An order to look for work is computed by the application, not sent to a model (`job_sources.rs`).
-    if webview.label() == "lumi" && image.is_none() {
+    if webview.label() == "lumi" && image.is_none() && quote.is_none() {
         if let Some(words) = job_sources::find_words(&text) {
             let outcome =
                 tauri::async_runtime::spawn_blocking(move || job_sources::find(&app, &words)).await.map_err(|error| error.to_string())?;
@@ -421,7 +423,7 @@ async fn lumi_send(
     }
     // Every turn is measured (spec/26 section 27.1, H-168): from this call to the answer, whatever the answer is.
     let started = std::time::Instant::now();
-    let outcome = send_turn(text, attached, &app, &link).await;
+    let outcome = send_turn(text, attached, quote, &app, &link).await;
     if let Some(id) = &image {
         app.state::<images::Images>().settle(id, &outcome);
     }
@@ -441,7 +443,7 @@ pub(crate) async fn phone_turn(app: &AppHandle, text: String) {
         Err("Casement is closing: nothing was sent.".to_owned())
     } else {
         let link = app.state::<Link>();
-        send_turn(text, None, app, &link).await
+        send_turn(text, None, None, app, &link).await
     };
     measure::turn_done(app, started, &outcome);
     if let Some(companion) = app.try_state::<companion::Companion>() {
@@ -480,6 +482,7 @@ pub(crate) fn composer_screen(text: &str) -> Result<(), String> {
 async fn send_turn(
     text: String,
     image: Option<lumi::turn::Attachment>,
+    quote: Option<quote::Quote>,
     _app: &AppHandle,
     link: &State<'_, Link>,
 ) -> Result<serde_json::Value, String> {
@@ -488,7 +491,7 @@ async fn send_turn(
     link.0
         .lock()
         .map_err(|_| "the engine is unavailable".to_owned())?
-        .send(engine::Job { work: engine::Work::Turn(text, image), reply })
+        .send(engine::Job { work: engine::Work::Turn(text, image, quote), reply })
         .map_err(|_| "the engine is unavailable".to_owned())?;
     // The turn can take seconds (the page read waits on the page webview), so it is waited for off the async workers.
     tauri::async_runtime::spawn_blocking(move || answer.recv()).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())

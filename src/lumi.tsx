@@ -30,7 +30,6 @@ import { voice } from "./voice";
 import { appMentions, type NamedApp } from "./mentions";
 import { jobNotes } from "./jobs";
 import { dropNotes } from "./drop";
-import { putQuote, type Quote } from "./quote";
 import { DIAGNOSE_ACT_USAGE, parseAct, splitCommand } from "./diagnose";
 import { parseSchedule, SCHEDULE_USAGE } from "./schedule";
 import { appNames, completeApp, pickTarget, type AppRow } from "./sites";
@@ -41,7 +40,7 @@ import { endPageValue, openPageValue, PageValue, type ValueAsk } from "./page-va
 import { codeWords } from "./code-words";
 import { openPlatformSetup, PlatformSetup, READY } from "./setup-form";
 import { useEffect, useState } from "react";
-import { LumiPanel, type HostCommand, type NoteEvent, type PanelHost, type ProgressEvent, type StoredMessage, type TurnAnswer } from "lumi";
+import { LumiPanel, type HostCommand, type NoteEvent, type PanelHost, type ProgressEvent, type Quote, type StoredMessage, type TurnAnswer } from "lumi";
 import { answerInWords, debugText, inWords, keepTechnical, switchDebug } from "./errors";
 import { keepKeyboardInField } from "./keyboard";
 
@@ -72,12 +71,14 @@ function showLast() {
 const host: PanelHost = {
   // `/setup` (spec/13 R-13.31): the card that takes the platform key (`setup-form.tsx`).
   openSetup: () => openPlatformSetup(),
-  send: async (text, image) => {
+  send: async (text, image, quote) => {
     if (debugOn) console.debug("[Lumi debug] turn started", { characters: text.length });
-    const answer = await invoke<TurnAnswer>("lumi_send", { text, image: image ?? null });
+    const answer = await invoke<TurnAnswer>("lumi_send", { text, image: image ?? null, quote: quote ?? null });
     if (debugOn) console.debug("[Lumi debug] turn ended", answer.kind === "failure" ? { kind: answer.kind, code: answer.code } : { kind: answer.kind });
     return withSourceWords(answer);
   },
+  // What the person marked in a page and sent with its right click (`src-tauri/src/page_menu.rs`, `quote.rs`): a card over the question box.
+  onHanded: (listener) => subscribe<Quote>("page-quote", listener),
   openSource: (id) => invoke("source_open", { id }),
   // What an `@` offers: the applications (`mentions.ts`).
   mentions: async () => appMentions(await invoke<NamedApp[]>("app_list")),
@@ -151,12 +152,10 @@ const host: PanelHost = {
     const offJobs = jobNotes(listener);
     // A file dropped on the panel (`src/drop.ts`): a recording starts `/kb video`, minutes or a transcript `/kb add file`.
     const offDrop = dropNotes(listener);
-    // The right click of a page (`src-tauri/src/page_menu.rs`): what was marked goes to the question box; a tool that could not do its part says so.
+    // The right click of a page (`src-tauri/src/page_menu.rs`): a tool that could not do its part says so.
     const pageMenu = (text: string) => listener({ kind: "show", note: { id: "page-menu", text, mark: hostTexts().pageMenu.mark } });
-    const offQuote = subscribe<Quote>("page-quote", (quote) => {
-      void putQuote(quote).then((why) => why && pageMenu(hostTexts().pageMenu[why]));
-    });
-    const offCopy = subscribe<string>("page-menu-failed", (why) => pageMenu(hostTexts().pageMenu.failed(why)));
+    const offQuote = subscribe<string>("page-quote-failed", (why) => pageMenu(hostTexts().pageMenu.notHanded(why)));
+    const offCopy = subscribe<string>("page-copy-failed", (why) => pageMenu(hostTexts().pageMenu.notCopied(why)));
     // The vault at a sign-in page (`src-tauri/src/vault/fill.rs`): it filled the form, or the page has no login saved and one can be. A host and an entry name, never a value.
     // A bank's page loaded and the vault holds nothing for that bank: the form is offered by itself.
     const offBank = subscribe<Bank>("vault-bank-offer", (bank) => openVaultBank(bank));

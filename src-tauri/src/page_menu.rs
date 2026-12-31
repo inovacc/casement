@@ -4,7 +4,7 @@
 //!
 //! What is handed on is a [`Reference`]: the text the person marked, and the name and address of where it comes from. With nothing
 //! marked it is the link or the picture under the pointer, or else the page. The tools differ in the form they give it:
-//! - **Lumi** puts it in the question box of the panel (`src/quote.ts`), for the person to add the question and send;
+//! - **Lumi** puts it over the question box of the panel as a card (`quote.rs`), for the person to write the question and send;
 //! - **Reference** copies it as plain text;
 //! - **AI** copies it as Markdown, with the source before the place where the question goes;
 //! - **Teams** copies it as formatted text (a quote and a link), with the plain text beside it for a place that takes no format.
@@ -13,15 +13,15 @@
 //! policy can refuse it and the page cannot see it. A page that draws a menu of its own in place of the engine's shows no
 //! Casement group there. Nothing is sent by any tool.
 
-use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, Url, Webview};
 
-/// The panel takes a reference into its question box.
+use crate::quote::Quote;
+
+/// The panel takes a quote (its host's `onHanded`, `src/lumi.tsx`).
 const QUOTE: &str = "page-quote";
-/// The panel says why a copy was not made.
-const FAILED: &str = "page-menu-failed";
-/// The panel's box holds 4,000 characters (R-13.7) and `src/quote.ts` cuts to what is free; more than this is never handed over.
-const QUOTE_MAX: usize = 8_000;
+/// The panel says that nothing was copied, or that Lumi got nothing, and why.
+const COPY_FAILED: &str = "page-copy-failed";
+const QUOTE_FAILED: &str = "page-quote-failed";
 
 /// What was right-clicked, as the engine tells it; a part that is not there is empty.
 #[derive(Debug, Clone, Default)]
@@ -150,20 +150,12 @@ fn locale(app: &AppHandle) -> String {
         .unwrap_or_else(|| "en".to_owned())
 }
 
-#[derive(Clone, Serialize)]
-struct Quote {
-    text: String,
-    title: String,
-    url: String,
-}
-
-/// Lumi's box takes it, and the keyboard goes to the panel so the question is typed next.
+/// The panel takes it, and the keyboard goes to the panel so the question is typed next. With nothing marked the address is the text:
+/// of an address the panel and the model get only the host name.
 fn hand_to_lumi(app: &AppHandle, of: &Reference) -> Result<(), String> {
-    let quote = Quote {
-        text: of.text.chars().take(QUOTE_MAX).collect(),
-        title: of.title.clone(),
-        url: of.url.as_ref().map(crate::tabs::told_address).unwrap_or_default(),
-    };
+    let address = of.url.as_ref().map(crate::tabs::told_address);
+    let text = if of.text.is_empty() { address.as_deref().unwrap_or_default() } else { of.text.as_str() };
+    let quote = Quote::of(text, &of.title, address.clone()).ok_or("the secret filter could not run")?;
     if let Some(panel) = app.get_webview("lumi") {
         let _ = panel.set_focus();
     }
@@ -194,7 +186,7 @@ fn run(app: &AppHandle, tool: Tool, clicked: &Clicked) {
         };
         if let Err(e) = done {
             eprintln!("page menu: {tool:?} was not done: {e}");
-            let _ = app.emit_to("lumi", FAILED, e);
+            let _ = app.emit_to("lumi", if tool == Tool::Lumi { QUOTE_FAILED } else { COPY_FAILED }, e);
         }
     });
 }
