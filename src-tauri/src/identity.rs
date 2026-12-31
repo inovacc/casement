@@ -45,11 +45,13 @@ pub(crate) fn kind(identifier: &str) -> Kind {
     }
 }
 
-/// What Home shows about the data: M-1 in a Development build, nothing in a Permanent one (R-4).
-pub(crate) fn home_line(identifier: &str) -> Option<&'static str> {
+/// What Home shows about the data: M-1 in a Development build compiled for debugging, nothing in any other (R-4). A release build
+/// under the development identifier is an installed Casement, and its person has no use for the name of a folder (BUGS
+/// `B-home-shows-an-internal-folder-name`); `/measure` says it.
+pub(crate) fn home_line(identifier: &str, debug: bool) -> Option<&'static str> {
     match kind(identifier) {
-        Kind::Development => Some(DEVELOPMENT_DATA),
-        Kind::Permanent => None,
+        Kind::Development if debug => Some(DEVELOPMENT_DATA),
+        _ => None,
     }
 }
 
@@ -63,13 +65,19 @@ pub(crate) struct Status {
     pub data: Option<String>,
     /// The local data folder, or none when the system did not name one.
     pub local: Option<String>,
-    /// M-1 in a Development build; none in a Permanent one.
+    /// M-1 in a Development build compiled for debugging; none in any other.
     pub home: Option<&'static str>,
 }
 
 /// The status of a build under `identifier` with these two folders.
 pub(crate) fn status(identifier: &str, data: Option<String>, local: Option<String>) -> Status {
-    Status { identifier: identifier.to_owned(), kind: kind(identifier).word(), data, local, home: home_line(identifier) }
+    Status {
+        identifier: identifier.to_owned(),
+        kind: kind(identifier).word(),
+        data,
+        local,
+        home: home_line(identifier, cfg!(debug_assertions)),
+    }
 }
 
 /// This build's identity, for `/measure` and Home. It runs no turn.
@@ -95,10 +103,11 @@ mod tests {
     }
 
     #[test]
-    fn home_says_development_data_in_a_development_build_only() {
-        assert_eq!(home_line(DEVELOPMENT), Some(DEVELOPMENT_DATA));
-        assert_eq!(home_line("some.other.identifier"), Some(DEVELOPMENT_DATA));
-        assert_eq!(home_line(PERMANENT), None);
+    fn home_says_development_data_in_a_debug_build_of_development_only() {
+        assert_eq!(home_line(DEVELOPMENT, true), Some(DEVELOPMENT_DATA));
+        assert_eq!(home_line("some.other.identifier", true), Some(DEVELOPMENT_DATA));
+        assert_eq!(home_line(PERMANENT, true), None);
+        assert_eq!(home_line(DEVELOPMENT, false), None, "an installed release says nothing of it");
         assert!(DEVELOPMENT_DATA.contains(DEVELOPMENT), "M-1 names the folder the data is under");
     }
 
@@ -107,7 +116,7 @@ mod tests {
         let s = status(DEVELOPMENT, Some("R".into()), Some("L".into()));
         assert_eq!(
             (s.identifier.as_str(), s.kind, s.data.as_deref(), s.local.as_deref(), s.home),
-            (DEVELOPMENT, "development", Some("R"), Some("L"), Some(DEVELOPMENT_DATA))
+            (DEVELOPMENT, "development", Some("R"), Some("L"), cfg!(debug_assertions).then_some(DEVELOPMENT_DATA))
         );
         let p = status(PERMANENT, None, None);
         assert_eq!((p.kind, p.home, p.data), ("permanent", None, None));

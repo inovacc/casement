@@ -1,5 +1,5 @@
 # SP-D1: stored identity and data layout
-<!-- rev:003 (RFC 3339) 2026-12-09T17:39:42Z -->
+<!-- rev:004 (RFC 3339) 2026-12-31T09:38:13Z -->
 
 *   **Author:** the operator (owner of the decisions); drafted by the Casement session
 *   **Date:** 2026-11-22
@@ -96,8 +96,9 @@ the exact command.
     permanent constant and `Kind::Development` for every other value. The compile profile is not part of it. The
     guard (R-5), the Home line (R-4), `/startup` (R-6), `/measure` and the seeding (R-13) read this function and
     nothing else to learn the kind.
-*   **R-4. Home says which data it is.** In every build of kind Development, Home shows message M-1 under the status
-    lines, always. A Permanent build shows nothing.
+*   **R-4. Home says which data it is.** In a build of kind Development compiled for debugging, Home shows message M-1 under
+    the status lines. A Permanent build shows nothing, and so does a release build of today, which is what a person installs
+    (2026-12-31, BUGS `B-home-shows-an-internal-folder-name`); there `/measure` says it.
 *   **R-5. The guard (P3b-2).** A build of kind Permanent that was compiled with debug assertions ends at start with
     message M-2, as the first statement of `run()`, before `tauri::Builder` exists and so before any file, folder,
     mutex or window. It learns its identifier from the configuration compiled into the binary
@@ -255,7 +256,7 @@ bound to its target; `seal_none` and `Plain::open` take the application label an
 
 | Id | Text | Where it shows | Process exit |
 |---|---|---|---|
-| M-1 | `Development data: this build keeps its data under dev.inovacc.casement.` | Home, under the status lines, in every Development build | runs |
+| M-1 | `Development data: this build keeps its data under dev.inovacc.casement.` | Home, under the status lines, in a Development build compiled for debugging | runs |
 | M-2 | `This is a debug build running under the permanent identifier "<permanent>". It will not open the owner's data. Build it without the release configuration.` | native message box and standard error | 2 |
 | M-3 | `Start with Windows belongs to the released Casement. This is a development build, so it was not registered.` | the panel, from the app | runs |
 | M-4 | `The vault is locked: its file is here, but the key that opens it is not in this Windows account. Nothing was changed.` | Home, the vault line | runs |
@@ -400,7 +401,7 @@ Each has the default this document proceeds on. None of the defaults deletes or 
 | D-4 | Shared Credential Manager targets, guarded by R-10 | yes; no `Dev` targets | no entry is created or written by P3b-1 | add separate targets later, with a raw copy written for it |
 | D-5 | ST-45 leaves SP-D1 and P3b | yes; its set goes to the `jobs` data specification | P3b's size | put the kinds back into P3b |
 | D-6 | Site profiles stay under Roaming | yes, as built | size of the roaming profile | a later copy to Local |
-| D-7 | M-1 shows on Home in every Development build, always | yes | one line on Home in the build of today | drop the line; `/measure` still says it |
+| D-7 | M-1 shows on Home in a Development build compiled for debugging (until 2026-12-31: in every one) | yes | one line on Home in the build of today | drop the line; `/measure` still says it |
 | D-8 | P3b-2, and with it S-11 to S-13 on the real data | not started; waits for the operator | the first copy of the real folders | R-19 |
 
 ## What this document contradicts

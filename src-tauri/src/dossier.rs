@@ -123,6 +123,7 @@ pub(crate) fn save(
     mail: &[mail_store::Seen],
     chats: &BTreeMap<String, (Vec<Value>, bool, String)>,
     attached: &[Value],
+    archive: &Value,
 ) -> std::io::Result<Saved> {
     std::fs::create_dir_all(dir.join("mail"))?;
     std::fs::create_dir_all(dir.join("whatsapp"))?;
@@ -160,6 +161,7 @@ pub(crate) fn save(
     let index = json!({
         "saved_at": Utc::now().to_rfc3339(),
         "sources": src,
+        "archive": archive,
         "mail": mail_index,
         "chats": chat_index,
         "missing_chats": saved.missing_chats,
@@ -214,6 +216,18 @@ pub(crate) fn attachments(dir: &Path, title: &str, zip: &Path) -> std::io::Resul
         out.push(json!({ "chat": title, "file": format!("anexos/{folder}/{name}"), "bytes": entry.size(), "from": zip.file_name().map(|n| n.to_string_lossy().into_owned()) }));
     }
     Ok(out)
+}
+
+/// What the archive held when the dossier was saved, and what of the matching mail is not in it: with no such words an absence
+/// here reads as an absence in the mailbox (BUGS `B-dossier-does-not-say-what-it-covers`).
+fn covered((messages, span): (u64, Option<(i64, i64)>), before_since: usize) -> Value {
+    json!({
+        "messages": messages,
+        "first": span.map(|(first, _)| day(first)),
+        "last": span.map(|(_, last)| day(last)),
+        "matching_left_out": { "before_since": before_since },
+        "rule": "a mail is here when its sender's domain is one of mail_domains, exactly, or its subject, sender or text holds one of mail_phrases; a mail sent to those domains is here only by a phrase",
+    })
 }
 
 fn since_of(src: &Sources) -> i64 {
@@ -299,12 +313,18 @@ pub(crate) fn run(app: &AppHandle, args: &str) -> String {
             let Some(src) = sources(&root, rest) else { return format!("{rest} has no sources yet. {}", usage()) };
             let Some(broker) = app.try_state::<Arc<Broker>>() else { return "This application's stores are not ready.".to_owned() };
             let domains: Vec<String> = src.mail_domains.iter().map(|d| d.to_lowercase()).collect();
-            let mail = match broker.shell_read(crate::stores::MAIL, |conn| {
-                mail_store::mentioning(conn, &domains, &src.mail_phrases, since_of(&src)).map_err(|e| e.to_string())
+            let (mut mail, held) = match broker.shell_read(crate::stores::MAIL, |conn| {
+                let mail = mail_store::mentioning(conn, &domains, &src.mail_phrases, i64::MIN).map_err(|e| e.to_string())?;
+                Ok((mail, mail_store::counts(conn).map_err(|e| e.to_string())?))
             }) {
-                Ok(m) => m,
+                Ok(read) => read,
                 Err(e) => return format!("The mail could not be read: {e}"),
             };
+            // Oldest first: the ones before the date asked are counted, not written.
+            let since = since_of(&src);
+            let before = if src.since.is_some() { mail.partition_point(|m| m.received_at < since) } else { 0 };
+            mail.drain(..before);
+            let archive = covered(held, before);
             let chats = match received_chats(app, &src.chats) {
                 Ok(c) => c,
                 Err(e) => return format!("The chats received from the peer cannot be read: {e}."),
@@ -320,7 +340,7 @@ pub(crate) fn run(app: &AppHandle, args: &str) -> String {
                     Err(e) => return format!("The attachments of “{title}” could not be read from {}: {e}", zip.display()),
                 }
             }
-            match save(&dir_of(&root, rest), &src, &mail, &chats, &attached) {
+            match save(&dir_of(&root, rest), &src, &mail, &chats, &attached, &archive) {
                 Ok(s) => {
                     let chats = s
                         .chats
@@ -333,8 +353,17 @@ pub(crate) fn run(app: &AppHandle, args: &str) -> String {
                     } else {
                         format!(" Not received from the peer yet: {} (ask Lumi to bring each one).", s.missing_chats.join(", "))
                     };
+                    let left_out = if before == 0 {
+                        String::new()
+                    } else {
+                        format!(" {before} older matching messages are left out by the date of the sources.")
+                    };
+                    let held = match held.1 {
+                        Some((from, to)) => format!(" The mail archive goes from {} to {} today.", day(from), day(to)),
+                        None => " The mail archive is empty.".to_owned(),
+                    };
                     format!(
-                        "Saved {rest} in {}: {} messages ({first} to {last}); chats: {}; {} documents of the chats in anexos\\.{missing}",
+                        "Saved {rest} in {}: {} messages ({first} to {last}); chats: {}; {} documents of the chats in anexos\\.{missing}{left_out}{held}",
                         dir_of(&root, rest).display(),
                         s.mail,
                         if chats.is_empty() { "none".to_owned() } else { chats },
@@ -408,7 +437,7 @@ pub(crate) fn read(root: &Path, name: &str, ask: &Ask<'_>) -> Result<Value, Tool
                 *by_chat.entry(a["chat"].as_str().unwrap_or_default().to_owned()).or_default() += 1;
             }
             return Ok(json!({
-                "saved_at": index["saved_at"], "sources": index["sources"],
+                "saved_at": index["saved_at"], "sources": index["sources"], "archive": index["archive"],
                 "mail": { "count": mail.len(), "first": mail.first().map(|m| m["date"].clone()), "last": mail.last().map(|m| m["date"].clone()) },
                 "chats": list("chats"), "missing_chats": index["missing_chats"],
                 "attachments": { "count": list("attachments").len(), "by_chat": by_chat },
@@ -510,10 +539,13 @@ mod tests {
                 "2026-11-27T00:00:00Z".to_owned(),
             ),
         );
-        let s = save(&root.join("empresa"), &src, &mail, &chats, &[]).unwrap();
+        let archive = covered((9, Some((1_000_000_000, 1_795_000_000))), 2);
+        let s = save(&root.join("empresa"), &src, &mail, &chats, &[], &archive).unwrap();
         assert_eq!((s.mail, s.chats.len(), s.missing_chats.clone()), (1, 1, vec!["Contador".to_owned()]));
         let summary = read(&root, "empresa", &Ask::default()).unwrap();
         assert_eq!(summary["mail"]["count"], 1);
+        assert_eq!((summary["archive"]["first"].as_str(), summary["archive"]["last"].as_str()), (Some("2001-09-09"), Some("2026-11-18")));
+        assert_eq!(summary["archive"]["matching_left_out"]["before_since"], 2);
         let page = read(&root, "empresa", &Ask { part: Some("mail"), query: Some("pagamento"), ..Ask::default() }).unwrap();
         assert_eq!(page["matched"], 1);
         assert_eq!(read(&root, "empresa", &Ask { part: Some("mail"), query: Some("nada"), ..Ask::default() }).unwrap()["matched"], 0);
@@ -533,7 +565,7 @@ mod tests {
                 && read(&root, "Empresa", &Ask::default()).is_err()
         );
         // a second save writes the same files
-        save(&root.join("empresa"), &src, &mail, &chats, &[]).unwrap();
+        save(&root.join("empresa"), &src, &mail, &chats, &[], &archive).unwrap();
         assert_eq!(std::fs::read_dir(root.join("empresa").join("mail")).unwrap().count(), 1);
         std::fs::remove_dir_all(root).ok();
     }

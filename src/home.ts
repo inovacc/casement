@@ -208,7 +208,7 @@ export async function startHome(onError: (message: string) => void): Promise<voi
   }
   const vault = el("p", "apps__vault", "Vault: …");
   const words = el("div", "apps__words");
-  // Which data this build keeps: a development build says so, always; the released one shows nothing.
+  // Which data this build keeps: a development build says so; an installed one shows nothing.
   const data = el("p", "apps__vault", "");
   root.replaceChildren(title, categoryBar, grid, vault, data, words);
   invoke<Identity>("identity_status")
